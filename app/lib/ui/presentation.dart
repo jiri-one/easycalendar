@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 import '../core/calendar.dart';
+import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
 import '../l10n/app_localizations.dart';
+import 'calendar_display.dart';
 
 const ink = Color(0xff141414);
 const rule = Color(0xffd1d1d1);
@@ -99,25 +101,75 @@ class _InstantPageTransition extends PageTransitionsBuilder {
 }
 
 class Dates {
-  Dates(BuildContext context)
-    : l10n = AppLocalizations.of(context),
-      locale = Localizations.localeOf(context).toLanguageTag(),
-      firstWeekday =
-          (MaterialLocalizations.of(context).firstDayOfWeekIndex + 6) % 7 + 1;
+  factory Dates(BuildContext context) {
+    final display = CalendarDisplay.of(context);
+    final desktop = display?.desktop;
+    final preferences = display?.preferences ?? const CalendarPreferences();
+    final ui = Localizations.localeOf(context).toLanguageTag();
+    final system = preferences.formats == CalendarFormats.system
+        ? dateLocale(desktop?.timeLocale)
+        : null;
+    final locale = system ?? ui;
+    final symbols = DateFormat.yMd(locale).dateSymbols;
+    final firstWeekday =
+        preferences.firstWeekday.day ??
+        (system == null ? null : desktop?.firstWeekday) ??
+        symbols.FIRSTDAYOFWEEK + 1;
+    final minimumDays = system == null ? null : desktop?.minimumDays;
+    return Dates._(
+      AppLocalizations.of(context),
+      locale,
+      firstWeekday,
+      minimumDays != null && minimumDays >= 1 && minimumDays <= 7
+          ? minimumDays
+          : symbols.FIRSTWEEKCUTOFFDAY == 3
+          ? 4
+          : 1,
+      preferences.weekNumbers,
+    );
+  }
+
+  const Dates._(
+    this.l10n,
+    this.locale,
+    this.firstWeekday,
+    this.minimumDays,
+    this.weekNumbers,
+  );
 
   final AppLocalizations l10n;
   final String locale;
   final int firstWeekday;
+  final int minimumDays;
+  final bool weekNumbers;
 
   String _format(String pattern, DateTime date) =>
       DateFormat(pattern, locale).format(date);
 
-  String time(DateTime date) => _format('HH:mm', date);
-  String month(DateTime date) => _format('LLLL', date);
+  DateFormat get dateFormat => DateFormat.yMd(locale);
+  DateFormat get clockFormat {
+    final format = DateFormat.jm(locale);
+    return format.pattern!.contains('a') ? format : DateFormat('HH:mm', locale);
+  }
+
+  String time(DateTime date) => clockFormat.format(date);
+  String shortDate(DateTime date) => dateFormat.format(date);
   String monthYear(DateTime date) => _format('LLLL yyyy', date);
   String weekday(DateTime date) => _format('EEE', date);
   String fullDay(DateTime date) => DateFormat.MMMMEEEEd(locale).format(date);
   String shortDay(DateTime date) => DateFormat.MMMd(locale).format(date);
+  int weekNumber(DateTime date) =>
+      calendarWeekNumber(date, firstWeekday, minimumDays);
+
+  String period(DateTime first, DateTime last) {
+    if (first.year != last.year) {
+      return '${shortDate(first)} – ${shortDate(last)}';
+    }
+    if (Intl.shortLocale(locale) == 'cs') {
+      return '${_format('d. M.', first)} – ${_format('d. M. y', last)}';
+    }
+    return '${shortDay(first)} – ${DateFormat.yMMMd(locale).format(last)}';
+  }
 
   String capitalized(String value) =>
       value.isEmpty ? value : value[0].toUpperCase() + value.substring(1);
@@ -147,6 +199,31 @@ class Dates {
         ? '$first, $from'
         : '$first, $from–$to';
   }
+}
+
+double layoutScale(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(14) / 14;
+
+double scaledExtent(BuildContext context, double extent) {
+  final scale = layoutScale(context);
+  return extent * (scale < 1 ? 1 : scale);
+}
+
+class WeekNumber extends StatelessWidget {
+  const WeekNumber(this.number, {super.key});
+
+  final int number;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Tooltip(
+      message: Dates(context).l10n.weekNumberLabel(number),
+      child: Text(
+        '$number',
+        style: const TextStyle(color: secondaryInk, fontSize: 11),
+      ),
+    ),
+  );
 }
 
 String eventTitle(CalendarEvent event, AppLocalizations l10n) =>

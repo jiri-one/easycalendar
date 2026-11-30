@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
@@ -25,30 +26,44 @@ Widget editorPanel(Widget child, {double width = 590}) => Center(
   ),
 );
 
-String dateInput(DateTime date) => date.toIso8601String().substring(0, 10);
-String timeInput(DateTime date) => date.toIso8601String().substring(11, 16);
-
-DateTime? parseDateInput(String input) {
+DateTime? parseDateInput(String input, Dates dates) {
   final value = input.trim();
+  if (value.isEmpty) return null;
   final iso = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})$').firstMatch(value);
-  final local = RegExp(r'^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})$')
-      .firstMatch(value);
-  if (iso == null && local == null) return null;
-  final year = int.parse(iso?[1] ?? local![3]!);
-  final month = int.parse(iso?[2] ?? local![2]!);
-  final day = int.parse(iso?[3] ?? local![1]!);
-  final date = DateTime.utc(year, month, day);
-  return year > 0 && date.month == month && date.day == day ? date : null;
+  if (iso != null) {
+    final year = int.parse(iso[1]!);
+    final month = int.parse(iso[2]!);
+    final day = int.parse(iso[3]!);
+    final date = DateTime.utc(year, month, day);
+    return year > 0 && date.month == month && date.day == day ? date : null;
+  }
+  final format = dates.dateFormat;
+  final normalized = format.pattern!.contains('. ')
+      ? value.replaceAllMapped(RegExp(r'\.\s*(?=\d)'), (_) => '. ')
+      : value;
+  try {
+    return format.parseStrict(normalized, true);
+  } on FormatException {
+    return null;
+  }
 }
 
-Duration? parseTimeInput(String input) {
-  final match = RegExp(r'^(\d{1,2}):?(\d{2})$').firstMatch(input.trim());
-  if (match == null) return null;
-  final hour = int.parse(match[1]!);
-  final minute = int.parse(match[2]!);
-  return hour < 24 && minute < 60
-      ? Duration(hours: hour, minutes: minute)
-      : null;
+Duration? parseTimeInput(String input, Dates dates) {
+  final value = input.trim();
+  final match = RegExp(r'^(\d{1,2}):?(\d{2})$').firstMatch(value);
+  if (match != null) {
+    final hour = int.parse(match[1]!);
+    final minute = int.parse(match[2]!);
+    return hour < 24 && minute < 60
+        ? Duration(hours: hour, minutes: minute)
+        : null;
+  }
+  try {
+    final parsed = dates.clockFormat.parseStrict(value, true);
+    return Duration(hours: parsed.hour, minutes: parsed.minute);
+  } on FormatException {
+    return null;
+  }
 }
 
 const _presets = [
@@ -118,9 +133,17 @@ String alarmLabel(BuildContext context, EventAlarm alarm, bool allDay) {
   }
   final iso = RegExp(r'^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$')
       .firstMatch(raw);
-  final time = iso == null
-      ? raw
-      : '${iso[1]}-${iso[2]}-${iso[3]} ${iso[4]}:${iso[5]}${iso[7] == 'Z' ? ' UTC' : ''}';
+  var time = raw;
+  if (iso != null) {
+    try {
+      final date = IcalDate.parse(raw, tz.UTC).wall;
+      final formats = Dates(context);
+      time =
+          '${formats.shortDate(date)} ${formats.time(date)}${iso[7] == 'Z' ? ' UTC' : ''}';
+    } on FormatException {
+      return '$action · ${l.absoluteReminder} · $raw';
+    }
+  }
   return '$action · ${l.absoluteReminder} · $time';
 }
 
@@ -130,7 +153,7 @@ String _beforeLabel(BuildContext context, Duration before, bool allDay) {
   if (allDay && before.inSeconds % 86400 != 0 && before.inSeconds % 60 == 0) {
     final days = (before.inMinutes + 1439) ~/ 1440;
     final time = DateTime.utc(2000).add(Duration(days: days) - before);
-    return l.reminderAtTime(l.dayOffsetLabel(days), timeInput(time));
+    return l.reminderAtTime(l.dayOffsetLabel(days), Dates(context).time(time));
   }
   return l.reminderBefore(_offsetText(l, before));
 }
@@ -183,6 +206,7 @@ class ReminderList extends StatelessWidget {
               ),
             ],
           ),
+        if (alarms.isNotEmpty) const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () => _change(context),
           icon: const Icon(Icons.add),
@@ -203,9 +227,18 @@ class _ReminderPicker extends StatefulWidget {
 
 class _ReminderPickerState extends State<_ReminderPicker> {
   final _amount = TextEditingController(text: '1');
-  final _time = TextEditingController(text: '09:00');
+  final _time = TextEditingController();
+  bool _initialized = false;
   int _mode = 0;
   int _unit = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    _time.text = Dates(context).time(DateTime.utc(2000, 1, 1, 9));
+  }
 
   @override
   void dispose() {
@@ -221,7 +254,7 @@ class _ReminderPickerState extends State<_ReminderPicker> {
     if (_mode == _presets.length) {
       return Duration(minutes: amount * const [1, 60, 1440, 10080][_unit]);
     }
-    final time = parseTimeInput(_time.text);
+    final time = parseTimeInput(_time.text, Dates(context));
     return time == null ? null : Duration(days: amount) - time;
   }
 
@@ -268,7 +301,7 @@ class _ReminderPickerState extends State<_ReminderPicker> {
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
                     labelText: l.reminderTime,
-                    hintText: '09:00',
+                    hintText: Dates(context).time(DateTime.utc(2000, 1, 1, 9)),
                   ),
                 )
               else
@@ -280,14 +313,15 @@ class _ReminderPickerState extends State<_ReminderPicker> {
                 ], (value) => setState(() => _unit = value)),
             ],
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 TextButton(
                   onPressed: () => Navigator.pop(context),
                   child: Text(l.cancel),
                 ),
-                const SizedBox(width: 8),
                 FilledButton(
                   onPressed: offset == null
                       ? null

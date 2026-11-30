@@ -178,5 +178,31 @@
         "type": "int"
       }
     }
+  },
+  "settings": "Settings",
+  "systemSetting": "System",
+  "languageSetting": "Language",
+  "dateTimeSetting": "Date and time format",
+  "appLanguageSetting": "App language",
+  "firstWeekdaySetting": "First day of the week",
+  "mondaySetting": "Monday",
+  "sundaySetting": "Sunday",
+  "saturdaySetting": "Saturday",
+  "showWeekNumbers": "Show week numbers",
+  "weekNumberLabel": "Week {number}",
+  "fontSetting": "Font",
+  "customSetting": "Custom",
+  "fontFamilySetting": "Font family",
+  "fontSizeSetting": "Font size (points)",
+  "expandAgendaWeek": "Show week bar",
+  "collapseAgendaWeek": "Hide week bar",
+  "previousWeek": "Previous week",
+  "nextWeek": "Next week",
+  "@weekNumberLabel": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
   }
 }

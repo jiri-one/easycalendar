@@ -2,6 +2,10 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/platform/desktop.dart';
+import 'package:easycalendar/ui/presentation.dart';
+import 'package:easycalendar/ui/settings_screen.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/main.dart';
@@ -16,16 +20,17 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'support/ical_fixtures.dart';
 
 const _shots = String.fromEnvironment('EASYCALENDAR_SCREENSHOTS');
-const _fontName = 'EasyCalendar Test';
+const _fontName = 'Liberation Sans';
 const _fontDir = String.fromEnvironment(
   'EASYCALENDAR_FONT_DIR',
-  defaultValue: '/usr/share/fonts/noto',
+  defaultValue: '/usr/share/fonts/liberation',
 );
 final _frame = GlobalKey();
 final _now = DateTime.utc(2026, 9, 16, 9, 20);
@@ -159,7 +164,10 @@ Future<void> _size(
 Future<void> _paint(
   WidgetTester tester,
   Widget child, {
-  Locale locale = const Locale('cs'),
+  Locale? locale = const Locale('cs'),
+  DesktopAppearance desktop = const DesktopAppearance(),
+  ValueNotifier<CalendarPreferences>? preferences,
+  Future<void> Function(Map<String, String>)? savePreferences,
   VoidCallback? onClose,
 }) async {
   await tester.pumpWidget(
@@ -169,6 +177,9 @@ Future<void> _paint(
         home: child,
         font: _shots.isEmpty ? null : _fontName,
         locale: locale,
+        desktop: desktop,
+        preferences: preferences,
+        savePreferences: savePreferences,
         onClose: onClose,
       ),
     ),
@@ -222,13 +233,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late tz.Location prague;
   setUpAll(() async {
+    await initializeDateFormatting();
     zones.initializeTimeZones();
     prague = tz.getLocation('Europe/Prague');
     if (_shots.isNotEmpty) {
       final font = FontLoader(_fontName);
       for (final weight in ['Regular', 'Bold']) {
         font.addFont(
-          File('$_fontDir/NotoSans-$weight.ttf')
+          File('$_fontDir/LiberationSans-$weight.ttf')
               .readAsBytes()
               .then((bytes) => ByteData.sublistView(bytes)),
         );
@@ -245,6 +257,7 @@ void main() {
     void Function(Uri, bool)? toggle,
     CalendarEditing? editing,
     GlobalKey<CalendarScreenState>? key,
+    DateTime? now,
   }) {
     final snapshot = _sample();
     return CalendarScreen(
@@ -255,7 +268,7 @@ void main() {
       sync: sync ?? () {},
       toggleCalendar: toggle ?? (_, _) {},
       openAccount: () {},
-      now: () => _now,
+      now: () => now ?? _now,
       status: SyncStatus.done,
     );
   }
@@ -410,8 +423,8 @@ void main() {
     await _size(tester, const Size(640, 480));
     await _paint(tester, screen(), locale: const Locale('en', 'US'));
     expect(find.text('Today'), findsOneWidget);
-    expect(find.text('September 2026'), findsNWidgets(2));
-    expect(find.text('Sun'), findsNWidgets(2));
+    expect(find.text('September 2026'), findsOneWidget);
+    expect(find.text('Sun'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   Future<void> tapText(WidgetTester tester, String text) async {
@@ -740,6 +753,9 @@ void main() {
       ),
     );
     await _press(tester, LogicalKeyboardKey.f10);
+    await tapText(tester, 'Nastavení');
+    final reminders = find.text('Výchozí připomenutí');
+    await tester.scrollUntilVisible(reminders, 150);
     await tapText(tester, 'Výchozí připomenutí');
     expect(find.text('30 minut předem'), findsOneWidget);
     final buttons = find.text('Přidat připomenutí').hitTestable();
@@ -757,4 +773,274 @@ void main() {
     expect(saved?.$1.single.before, const Duration(minutes: 30));
     expect(saved?.$2.single.before, const Duration(hours: 15));
   });
+  for (final points in [12.0, 18.0]) {
+    for (final full in [false, true]) {
+      final tag = '${points.toInt()}pt-${full ? 'full' : 'min'}';
+      testWidgets('mixed desktop locales at $tag', (tester) async {
+        await _size(
+          tester,
+          full ? const Size(1440, 1020) : const Size(640, 480),
+        );
+        final prefs = ValueNotifier(
+          const CalendarPreferences({'weekNumbers': 'true'}),
+        );
+        addTearDown(prefs.dispose);
+        EventDraft? created;
+        await _paint(
+          tester,
+          screen(
+            now: full ? DateTime.utc(2026, 11, 30, 11) : null,
+            editing: CalendarEditing(
+              create: (draft) async => created = draft,
+              update: (_, _, _, _) async {},
+              saveDefaults: (_, _) async {},
+              defaults: (
+                [
+                  const EventAlarm.before(Duration(minutes: 30)),
+                  const EventAlarm.before(Duration(days: 3)),
+                ],
+                [],
+              ),
+            ),
+          ),
+          locale: null,
+          desktop: DesktopAppearance(
+            points: points,
+            family: _fontName,
+            messages: 'en_GB.UTF-8',
+            timeLocale: 'cs_CZ.UTF-8',
+            firstWeekday: DateTime.monday,
+            minimumDays: 4,
+          ),
+          preferences: prefs,
+          savePreferences: (changes) async {
+            prefs.value = CalendarPreferences({
+              ...prefs.value.values,
+              ...changes,
+            });
+          },
+        );
+        expect(find.text('Today'), findsOneWidget);
+        final month = find.byType(MonthView);
+        expect(
+          find.descendant(of: month, matching: find.text('Po')),
+          findsOneWidget,
+        );
+        expect(find.byType(WeekNumber), findsNWidgets(full ? 12 : 6));
+        expect(
+          Theme.of(tester.element(month)).textTheme.bodyMedium?.fontFamily,
+          _fontName,
+        );
+        expect(
+          MediaQuery.textScalerOf(tester.element(month)).scale(14),
+          closeTo(points * 4 / 3, 0.001),
+        );
+        await _shot(tester, 'month-$tag');
+
+        await _press(
+          tester,
+          LogicalKeyboardKey.digit2,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        expect(find.text('Po ${full ? '30' : '14'}'), findsOneWidget);
+        expect(find.text('08:00').hitTestable(), findsOneWidget);
+        if (full)
+          expect(find.text('Week 49 · 30. 11. – 6. 12. 2026'), findsOneWidget);
+        await _shot(tester, 'week-$tag');
+
+        await _press(
+          tester,
+          LogicalKeyboardKey.keyN,
+          modifier: LogicalKeyboardKey.controlLeft,
+        );
+        await enterField(tester, 'Title', 'Coffee with Tereza');
+        await _shot(tester, 'quick-add-$tag');
+        await tapText(tester, 'Edit Details');
+        final editor = find.byType(EventEditor);
+        final fields = find.descendant(
+          of: editor,
+          matching: find.byType(TextField),
+        );
+        final title = fields.first;
+        final notes = fields.last;
+        final scroll = find
+            .descendant(
+              of: editor,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first;
+        expect(
+          tester.getTopLeft(title).dy - tester.getTopLeft(scroll).dy,
+          greaterThanOrEqualTo(12),
+        );
+        expect(
+          tester.widget<TextField>(fields.at(2)).controller?.text,
+          full ? '30. 11. 2026' : '16. 9. 2026',
+        );
+        await _shot(tester, 'editor-top-$tag');
+        await tester.ensureVisible(notes);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getBottomRight(notes).dy,
+          lessThan(tester.getTopLeft(find.text('Done')).dy),
+        );
+        expect(notes.hitTestable(), findsOneWidget);
+        final reminder = find.text('Add reminder').hitTestable();
+        if (reminder.evaluate().isNotEmpty) {
+          final previous = find.text('3 days before');
+          expect(
+            tester.getTopLeft(reminder).dy,
+            greaterThan(tester.getBottomRight(previous).dy + 7),
+          );
+        }
+        await _shot(tester, 'editor-notes-$tag');
+        await tester.enterText(notes, 'Bring the calendar notes.');
+        await tapText(tester, 'Done');
+        expect(created?.notes, 'Bring the calendar notes.');
+        expect(created?.times.start.day, full ? 30 : 16);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('settings and agenda update immediately and retain choices', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 480));
+    final prefs = ValueNotifier(const CalendarPreferences());
+    addTearDown(prefs.dispose);
+    await _paint(
+      tester,
+      screen(),
+      locale: null,
+      desktop: const DesktopAppearance(
+        family: _fontName,
+        points: 18,
+        textScale: 1.05,
+        messages: 'en_GB.UTF-8',
+        timeLocale: 'cs_CZ.UTF-8',
+        firstWeekday: DateTime.monday,
+        minimumDays: 4,
+        families: [_fontName, 'Liberation Serif'],
+      ),
+      preferences: prefs,
+      savePreferences: (changes) async {
+        prefs.value = CalendarPreferences({...prefs.value.values, ...changes});
+      },
+    );
+    expect(
+      MediaQuery.textScalerOf(tester.element(find.byType(MonthView))).scale(14),
+      closeTo(25.2, 0.001),
+    );
+    await _press(
+      tester,
+      LogicalKeyboardKey.comma,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    expect(find.byType(CalendarSettingsScreen), findsOneWidget);
+    await _shot(tester, 'settings-18pt');
+    await tester.tap(find.byTooltip('Language'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Čeština');
+    expect(find.text('Nastavení'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byType(Switch), 100);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(prefs.value.weekNumbers, isTrue);
+    final font = find.byTooltip('Písmo');
+    await tester.scrollUntilVisible(font, 100);
+    await tester.tap(font);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Vlastní');
+    final family = find.byTooltip('Rodina písma');
+    await tester.scrollUntilVisible(family, 100);
+    await tester.tap(family);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Liberation Serif');
+    expect(prefs.value.fontFamily, 'Liberation Serif');
+    final size = find.byTooltip('Velikost písma (body)');
+    await tester.scrollUntilVisible(size, 100);
+    await tester.tap(size);
+    await tester.pumpAndSettle();
+    final sixteen = find.text('16');
+    await tester.scrollUntilVisible(
+      sixteen,
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tapText(tester, '16');
+    expect(prefs.value.fontPoints, 16);
+    expect(
+      Theme.of(tester.element(find.byType(CalendarSettingsScreen)))
+          .textTheme
+          .bodyMedium
+          ?.fontFamily,
+      'Liberation Serif',
+    );
+    final fontMode = find.byTooltip('Písmo');
+    await tester.scrollUntilVisible(fontMode, -100);
+    await tester.tap(fontMode);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Systémové');
+    await tester.tap(find.byTooltip('Zavřít'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dnes'), findsOneWidget);
+    await _press(
+      tester,
+      LogicalKeyboardKey.digit3,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    final strip = find.byKey(const Key('agenda-week-days'));
+    expect(strip, findsOneWidget);
+    expect(find.textContaining('Týden 38 ·'), findsOneWidget);
+    expect(
+      find.descendant(of: strip, matching: find.text('Po')),
+      findsOneWidget,
+    );
+    await _shot(tester, 'agenda-expanded-cs');
+    await tester.tap(find.descendant(of: strip, matching: find.text('17')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Zítra ·').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Skrýt lištu týdne'));
+    await tester.pumpAndSettle();
+    expect(strip, findsNothing);
+    expect(prefs.value.agendaCollapsed, isTrue);
+    await _shot(tester, 'agenda-collapsed-cs');
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(find.textContaining('Týden 39 ·'), findsOneWidget);
+    await _press(
+      tester,
+      LogicalKeyboardKey.digit1,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    await _press(
+      tester,
+      LogicalKeyboardKey.digit3,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    expect(strip, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final fallback in ['C', 'POSIX']) {
+    testWidgets('Czech UI supplies the time format for $fallback', (
+      tester,
+    ) async {
+      await _size(tester);
+      await _paint(
+        tester,
+        screen(),
+        locale: null,
+        desktop: DesktopAppearance(
+          messages: 'cs_CZ.UTF-8',
+          timeLocale: fallback,
+          firstWeekday: DateTime.sunday,
+        ),
+      );
+      expect(find.text('Dnes'), findsOneWidget);
+      final dates = Dates(tester.element(find.byType(MonthView)));
+      expect(dates.firstWeekday, DateTime.monday);
+      expect(dates.shortDate(DateTime.utc(2026, 11, 30)), '30. 11. 2026');
+    });
+  }
 }

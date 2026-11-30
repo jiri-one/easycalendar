@@ -1,0 +1,83 @@
+import 'package:intl/intl.dart';
+
+enum CalendarLanguage { system, cs, en }
+
+enum CalendarFormats { system, language }
+
+enum FirstWeekday {
+  system(null),
+  monday(DateTime.monday),
+  sunday(DateTime.sunday),
+  saturday(DateTime.saturday);
+
+  const FirstWeekday(this.day);
+  final int? day;
+}
+
+class CalendarPreferences {
+  const CalendarPreferences([this.values = const {}]);
+
+  final Map<String, String> values;
+
+  CalendarLanguage get language =>
+      CalendarLanguage.values.asNameMap()[values['language']] ??
+      CalendarLanguage.system;
+  CalendarFormats get formats =>
+      CalendarFormats.values.asNameMap()[values['dateFormats']] ??
+      CalendarFormats.system;
+  FirstWeekday get firstWeekday =>
+      FirstWeekday.values.asNameMap()[values['firstWeekday']] ??
+      FirstWeekday.system;
+  bool get weekNumbers => values['weekNumbers'] == 'true';
+  bool get agendaCollapsed => values['agendaCollapsed'] == 'true';
+  String? get fontFamily =>
+      values['customFont'] == 'true' ? values['fontFamily'] : null;
+  double get fontPoints {
+    final value = double.tryParse(values['fontPoints'] ?? '');
+    return value != null && value >= 8 && value <= 24 ? value : 12;
+  }
+}
+
+String? dateLocale(String? posix) {
+  if (posix == null) return null;
+  final name = posix.split(RegExp(r'[.@]')).first.replaceAll('-', '_');
+  if (!RegExp(r'^[a-zA-Z]{2,3}(_[a-zA-Z]{2,4}){0,2}$').hasMatch(name)) {
+    return null;
+  }
+  return Intl.verifiedLocale(
+    name,
+    DateFormat.localeExists,
+    onFailure: (_) => null,
+  );
+}
+
+int? posixWeekday(int origin, int offset) {
+  if (offset < 1 || offset > 7) return null;
+  final originDay = switch (origin) {
+    19971130 => DateTime.sunday,
+    19971201 => DateTime.monday,
+    _ => null,
+  };
+  return originDay == null ? null : (originDay + offset - 2) % 7 + 1;
+}
+
+int calendarWeekNumber(DateTime date, int firstWeekday, int minimumDays) {
+  DateTime firstWeek(int year) {
+    final pivot = DateTime.utc(
+      year,
+      1,
+      firstWeekday == DateTime.monday ? 4 : minimumDays,
+    );
+    return DateTime.utc(
+      year,
+      1,
+      pivot.day - (pivot.weekday - firstWeekday) % 7,
+    );
+  }
+
+  final day = DateTime.utc(date.year, date.month, date.day);
+  final current = firstWeek(date.year);
+  if (!day.isBefore(firstWeek(date.year + 1))) return 1;
+  final first = day.isBefore(current) ? firstWeek(date.year - 1) : current;
+  return day.difference(first).inDays ~/ 7 + 1;
+}

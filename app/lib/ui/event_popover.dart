@@ -182,7 +182,12 @@ class EventRow extends StatelessWidget {
           CalendarMarker(event.calendar),
           const SizedBox(width: 12),
           SizedBox(
-            width: showEnd ? 112 : 76,
+            width: scaledExtent(
+              context,
+              dates.clockFormat.pattern!.contains('a')
+                  ? (showEnd ? 162 : 92)
+                  : (showEnd ? 112 : 76),
+            ),
             child: Text(
               event.allDay
                   ? dates.l10n.allDay
@@ -294,7 +299,8 @@ class EventChip extends StatelessWidget {
                   CalendarMarker(event.calendar, size: 7),
                   const SizedBox(width: 5),
                 ],
-                if (showTime && constraints.maxWidth > 75)
+                if (showTime &&
+                    constraints.maxWidth > scaledExtent(context, 75))
                   Padding(
                     padding: const EdgeInsets.only(right: 5),
                     child: Text(

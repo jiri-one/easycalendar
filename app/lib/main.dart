@@ -4,10 +4,12 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:path/path.dart' as path;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'core/calendar.dart';
+import 'core/calendar_preferences.dart';
 import 'core/event_index.dart';
 import 'core/event_edit.dart';
 import 'data/account_service.dart';
@@ -16,17 +18,29 @@ import 'l10n/app_localizations.dart';
 import 'platform/desktop.dart';
 import 'ui/account_screen.dart';
 import 'ui/calendar_screen.dart';
+import 'ui/calendar_display.dart';
 import 'ui/presentation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   setDesktopCloseHandler(null);
-  final (font, zone) = await (desktopFont(), systemZone()).wait;
+  final (desktop, zone, _) = await (
+    DesktopAppearance.read(),
+    systemZone(),
+    initializeDateFormatting(),
+  ).wait;
+  final preferences = _StoredPreferences();
   runApp(
     EasyCalendarApp(
-      font: font,
+      desktop: desktop,
+      preferences: preferences,
+      savePreferences: preferences.save,
       onClose: closeDesktopWindow,
-      home: _Startup(zone: zone ?? tz.UTC, timezoneUnknown: zone == null),
+      home: _Startup(
+        zone: zone ?? tz.UTC,
+        timezoneUnknown: zone == null,
+        preferences: preferences,
+      ),
     ),
   );
 }
@@ -36,47 +50,109 @@ class EasyCalendarApp extends StatelessWidget {
     super.key,
     required this.home,
     this.font,
+    this.desktop = const DesktopAppearance(),
+    this.preferences,
+    this.savePreferences,
     this.locale,
     this.onClose,
   });
 
   final Widget home;
   final String? font;
+  final DesktopAppearance desktop;
+  final ValueNotifier<CalendarPreferences>? preferences;
+  final Future<void> Function(Map<String, String>)? savePreferences;
   final Locale? locale;
   final VoidCallback? onClose;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false,
-    onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
-    localizationsDelegates: const [
-      AppLocalizations.delegate,
-      ...GlobalMaterialLocalizations.delegates,
-    ],
-    supportedLocales: AppLocalizations.supportedLocales,
-    locale: locale,
-    theme: calendarTheme(font),
-    themeAnimationDuration: Duration.zero,
-    builder: (context, child) => CallbackShortcuts(
-      bindings: {
-        if (onClose != null) ...{
-          const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
-              onClose!,
-          const SingleActivator(LogicalKeyboardKey.keyW, control: true):
-              onClose!,
-        },
-      },
-      child: child!,
-    ),
-    home: home,
-  );
+  Widget build(BuildContext context) {
+    final preferences = this.preferences;
+    if (preferences == null) return _app(const CalendarPreferences());
+    return ValueListenableBuilder(
+      valueListenable: preferences,
+      builder: (_, value, _) => _app(value),
+    );
+  }
+
+  Widget _app(CalendarPreferences preferences) {
+    final language = switch (preferences.language) {
+      CalendarLanguage.cs => const Locale('cs'),
+      CalendarLanguage.en => const Locale('en'),
+      CalendarLanguage.system =>
+        locale ??
+            switch (desktop.messages
+                ?.split(RegExp(r'[-_.@]'))
+                .first
+                .toLowerCase()) {
+              'cs' => const Locale('cs'),
+              null => null,
+              _ => const Locale('en'),
+            },
+    };
+    final family = preferences.fontFamily;
+    final points = family == null ? desktop.points : preferences.fontPoints;
+    final factor = points * (96 / 72) / 14 * desktop.textScale;
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      locale: language,
+      theme: calendarTheme(family ?? font ?? desktop.family),
+      themeAnimationDuration: Duration.zero,
+      builder: (context, child) => CalendarDisplay(
+        desktop: desktop,
+        preferences: preferences,
+        save: savePreferences,
+        child: MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(factor)),
+          child: CallbackShortcuts(
+            bindings: {
+              if (onClose != null) ...{
+                const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
+                    onClose!,
+                const SingleActivator(LogicalKeyboardKey.keyW, control: true):
+                    onClose!,
+              },
+            },
+            child: child!,
+          ),
+        ),
+      ),
+      home: home,
+    );
+  }
+}
+
+class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
+  _StoredPreferences() : super(const CalendarPreferences());
+
+  CalendarCache? cache;
+
+  Future<void> load() async =>
+      value = CalendarPreferences(await cache!.preferences());
+
+  Future<void> save(Map<String, String> changes) async {
+    await cache!.setPreferences(changes);
+    value = CalendarPreferences({...value.values, ...changes});
+  }
 }
 
 class _Startup extends StatefulWidget {
-  const _Startup({required this.zone, required this.timezoneUnknown});
+  const _Startup({
+    required this.zone,
+    required this.timezoneUnknown,
+    required this.preferences,
+  });
 
   final tz.Location zone;
   final bool timezoneUnknown;
+  final _StoredPreferences preferences;
 
   @override
   State<_Startup> createState() => _StartupState();
@@ -114,6 +190,7 @@ class _StartupState extends State<_Startup> {
       if (snapshot.data case final cache?) {
         return _CalendarRoot(
           cache: cache,
+          preferences: widget.preferences,
           zone: widget.zone,
           timezoneUnknown: widget.timezoneUnknown,
         );
@@ -126,6 +203,7 @@ class _StartupState extends State<_Startup> {
 class _CalendarRoot extends StatefulWidget {
   const _CalendarRoot({
     required this.cache,
+    required this.preferences,
     required this.zone,
     required this.timezoneUnknown,
   });
@@ -133,6 +211,7 @@ class _CalendarRoot extends StatefulWidget {
   final CalendarCache cache;
   final tz.Location zone;
   final bool timezoneUnknown;
+  final _StoredPreferences preferences;
 
   @override
   State<_CalendarRoot> createState() => _CalendarRootState();
@@ -142,7 +221,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   final _http = http.Client();
   final _screen = GlobalKey<CalendarScreenState>();
   Future<void>? _activeWrite;
-  Map<String, String> _preferences = {};
+  Map<String, String> get _preferences => widget.preferences.value.values;
   late final _service = CalendarService(
     widget.cache,
     const DesktopPasswords(),
@@ -161,6 +240,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   @override
   void initState() {
     super.initState();
+    widget.preferences.cache = widget.cache;
     setDesktopCloseHandler(() async {
       if (!(await _screen.currentState?.flushPendingDeletes() ?? true)) {
         return false;
@@ -188,6 +268,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Future<void> _load() async {
     try {
       final account = await widget.cache.account();
+      await widget.preferences.load();
       await _reload();
       if (mounted) setState(() => _account = account);
     } on Exception {
@@ -200,13 +281,11 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Future<void> _reload() async {
     final snapshot = await widget.cache.snapshot();
-    final preferences = await widget.cache.preferences();
     final index = EventIndex(snapshot, widget.zone);
     if (mounted) {
       setState(() {
         _calendars = snapshot.calendars;
         _index = index;
-        _preferences = preferences;
       });
     }
   }
@@ -225,6 +304,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       _account = account;
       _error = null;
     });
+    await widget.preferences.load();
     await _reload();
     _sync();
   }
@@ -325,10 +405,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
         allDay.map((alarm) => alarm.before!.inSeconds).toList(),
       ),
     };
-    await widget.cache.setPreferences(preferences);
-    if (mounted) {
-      setState(() => _preferences = {..._preferences, ...preferences});
-    }
+    await widget.preferences.save(preferences);
   }
 
   Future<void> _write(Future<void> operation, {Uri? remember}) async {
@@ -337,9 +414,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       await operation;
       if (mounted && remember != null) {
         try {
-          await widget.cache.setPreferences({
-            'lastCalendar': remember.toString(),
-          });
+          await widget.preferences.save({'lastCalendar': remember.toString()});
         } on Exception {
           if (mounted) setState(() => _error = CalendarError.storage);
         }
@@ -358,6 +433,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   @override
   Widget build(BuildContext context) {
+    CalendarDisplay.of(context);
     final l = AppLocalizations.of(context);
     if (_loading) return const Scaffold();
     if (_index == null) {

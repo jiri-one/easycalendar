@@ -13,6 +13,8 @@ import '../core/event_mutation.dart';
 import 'event_editor.dart';
 import 'event_reminders.dart';
 import 'calendar_views.dart';
+import 'calendar_display.dart';
+import 'settings_screen.dart';
 import 'event_popover.dart';
 import 'presentation.dart';
 
@@ -74,7 +76,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   DateTime get _today => dayOf(_now);
   final _menu = MenuController();
   CalendarView _view = CalendarView.month;
-  bool _sidebar = true;
+  bool? _sidebar;
+  int _agendaNavigation = 0;
+  final _agenda = GlobalKey<AgendaViewState>();
+  bool _agendaSaving = false;
   Timer? _clock;
   (EventIndex, DateTime, DateTime)? _eventRange;
   List<CalendarEvent> _visibleEvents = [];
@@ -103,9 +108,37 @@ class CalendarScreenState extends State<CalendarScreen> {
     super.dispose();
   }
 
-  void _select(DateTime date) => setState(() => _selected = date);
+  void _select(DateTime date) => setState(() {
+    _selected = date;
+    if (_view == CalendarView.agenda) {
+      _agendaNavigation++;
+    }
+  });
+
+  Future<void> _toggleAgenda() async {
+    final display = CalendarDisplay.of(context);
+    final save = display?.save;
+    if (save == null || _agendaSaving) return;
+    _agendaSaving = true;
+    try {
+      await save({
+        'agendaCollapsed': '${!display!.preferences.agendaCollapsed}',
+      });
+    } on Exception {
+      if (mounted) {
+        setState(() => _operationError = Dates(context).l10n.storageError);
+      }
+    } finally {
+      _agendaSaving = false;
+    }
+  }
+
   void _setView(CalendarView view) => setState(() => _view = view);
-  void _toggleSidebar() => setState(() => _sidebar = !_sidebar);
+  bool _sidebarFits(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= scaledExtent(context, 820);
+
+  void _toggleSidebar() =>
+      setState(() => _sidebar = !(_sidebar ?? _sidebarFits(context)));
   void _toggleMenu() => _menu.isOpen ? _menu.close() : _menu.open();
 
   void _stepView(int offset) => _setView(
@@ -117,10 +150,10 @@ class CalendarScreenState extends State<CalendarScreen> {
       final first = DateTime.utc(_selected.year, _selected.month + offset);
       final days = DateTime.utc(first.year, first.month + 1, 0).day;
       _select(shiftDays(first, math.min(_selected.day, days) - 1));
+    } else if (_view == CalendarView.agenda && _agenda.currentState != null) {
+      _agenda.currentState!.stepWeek(offset);
     } else {
-      _select(
-        shiftDays(_selected, offset * (_view == CalendarView.week ? 7 : 30)),
-      );
+      _select(shiftDays(_selected, offset * 7));
     }
   }
 
@@ -473,6 +506,18 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  void _openSettings() {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => CalendarSettingsScreen(
+            openReminders: widget.editing == null ? null : _openDefaults,
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _search() async {
     final result = await showGeneralDialog<CalendarEvent>(
       context: context,
@@ -569,6 +614,26 @@ class CalendarScreenState extends State<CalendarScreen> {
       l.shortcuts,
       Column(
         children: [
+          Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _openSettings();
+                    },
+                    child: Text(l.settings),
+                  ),
+                ),
+              ),
+              const Text(
+                'Ctrl+,',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
           for (final (label, key) in entries)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 5),
@@ -594,6 +659,8 @@ class CalendarScreenState extends State<CalendarScreen> {
   Widget build(BuildContext context) {
     final dates = Dates(context);
     final l = dates.l10n;
+    final preferences = CalendarDisplay.of(context)?.preferences;
+    final week = weekOf(_selected, dates.firstWeekday);
     final (first, last) = switch (_view) {
       CalendarView.month => switch (weekOf(
         DateTime.utc(_selected.year, _selected.month),
@@ -604,16 +671,21 @@ class CalendarScreenState extends State<CalendarScreen> {
       CalendarView.week => switch (weekOf(_selected, dates.firstWeekday)) {
         final first => (first, shiftDays(first, 7)),
       },
-      CalendarView.agenda => (_selected, shiftDays(_selected, 30)),
+      CalendarView.agenda => (week, shiftDays(week, 35)),
     };
     final range = (widget.index, first, last);
     if (_eventRange != range) {
       _eventRange = range;
       _visibleEvents = widget.index.between(first, last);
     }
-    final period = _view == CalendarView.month
-        ? dates.capitalized(dates.monthYear(_selected))
-        : '${dates.shortDay(first)} – ${dates.shortDay(shiftDays(last, -1))} ${shiftDays(last, -1).year}';
+    final period = switch (_view) {
+      CalendarView.month => dates.capitalized(dates.monthYear(_selected)),
+      CalendarView.week => [
+        if (dates.weekNumbers) l.weekNumberLabel(dates.weekNumber(first)),
+        dates.period(first, shiftDays(last, -1)),
+      ].join(' · '),
+      CalendarView.agenda => dates.period(week, shiftDays(week, 6)),
+    };
 
     final displayed = _pendingDeletes.isEmpty
         ? _visibleEvents
@@ -649,17 +721,24 @@ class CalendarScreenState extends State<CalendarScreen> {
         onMove: editing ? _move : null,
       ),
       CalendarView.agenda => AgendaView(
+        key: _agenda,
         first: first,
         last: last,
         today: _today,
+        selected: _selected,
+        navigation: _agendaNavigation,
+        collapsed: preferences?.agendaCollapsed ?? false,
+        onToggle: _toggleAgenda,
+        onSelect: _select,
         events: displayed,
         onEvent: _openEvent,
       ),
     };
-    final sidebar = _sidebar
+    final sidebarOpen = _sidebar ?? _sidebarFits(context);
+    final sidebar = sidebarOpen
         ? SizedBox(
             key: const Key('calendar-sidebar'),
-            width: 246,
+            width: scaledExtent(context, 246).clamp(246.0, 420.0),
             child: _Sidebar(
               selected: _selected,
               today: _today,
@@ -676,6 +755,8 @@ class CalendarScreenState extends State<CalendarScreen> {
           const SingleActivator(LogicalKeyboardKey.keyN, control: true):
               _createToday,
         const SingleActivator(LogicalKeyboardKey.f10): _toggleMenu,
+        const SingleActivator(LogicalKeyboardKey.comma, control: true):
+            _openSettings,
         const SingleActivator(LogicalKeyboardKey.f9): _toggleSidebar,
         const SingleActivator(LogicalKeyboardKey.f5): widget.sync,
         const SingleActivator(LogicalKeyboardKey.keyR, control: true):
@@ -711,6 +792,12 @@ class CalendarScreenState extends State<CalendarScreen> {
             _setView(CalendarView.week),
         const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
             _setView(CalendarView.agenda),
+        if (_view == CalendarView.agenda) ...{
+          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+              _stepPeriod(-1),
+          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+              _stepPeriod(1),
+        },
         if (_view == CalendarView.month) ...{
           const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
               _stepDay(-1),
@@ -728,14 +815,16 @@ class CalendarScreenState extends State<CalendarScreen> {
             children: [
               LayoutBuilder(
                 builder: (context, size) {
-                  final compact = size.maxWidth < 900;
+                  final compact =
+                      size.maxWidth <
+                      math.max(900, 620 + 390 * layoutScale(context));
                   final navigation = Row(
                     children: [
                       _icon(
                         l.sidebar,
                         Icons.view_sidebar_outlined,
                         _toggleSidebar,
-                        selected: _sidebar,
+                        selected: sidebarOpen,
                       ),
                       const SizedBox(width: 10),
                       if (editing) ...[
@@ -760,7 +849,7 @@ class CalendarScreenState extends State<CalendarScreen> {
                       Expanded(
                         child: Text(
                           period,
-                          maxLines: 1,
+                          maxLines: compact ? 2 : 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.headlineSmall
                               ?.copyWith(
@@ -803,12 +892,11 @@ class CalendarScreenState extends State<CalendarScreen> {
                             leadingIcon: const Icon(Icons.sync),
                             child: Text(l.sync),
                           ),
-                          if (editing)
-                            MenuItemButton(
-                              onPressed: _openDefaults,
-                              leadingIcon: const Icon(Icons.notifications_none),
-                              child: Text(l.defaultReminders),
-                            ),
+                          MenuItemButton(
+                            onPressed: _openSettings,
+                            leadingIcon: const Icon(Icons.settings_outlined),
+                            child: Text(l.settings),
+                          ),
                           MenuItemButton(
                             onPressed: widget.openAccount,
                             leadingIcon: const Icon(Icons.person_outline),
@@ -847,7 +935,12 @@ class CalendarScreenState extends State<CalendarScreen> {
                               const SizedBox(height: 5),
                               Row(
                                 children: [
-                                  Expanded(child: switcher),
+                                  Expanded(
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: switcher,
+                                    ),
+                                  ),
                                   trailing,
                                 ],
                               ),
@@ -872,7 +965,7 @@ class CalendarScreenState extends State<CalendarScreen> {
                 _Notice(Icons.schedule, notice),
               Expanded(
                 child: LayoutBuilder(
-                  builder: (context, size) => size.maxWidth >= 820
+                  builder: (context, size) => _sidebarFits(context)
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -1122,6 +1215,7 @@ class _Sidebar extends StatelessWidget {
             const SizedBox(height: 5),
             Row(
               children: [
+                if (dates.weekNumbers) const Spacer(),
                 for (var i = 0; i < 7; i++)
                   Expanded(
                     child: Center(
@@ -1141,6 +1235,12 @@ class _Sidebar extends StatelessWidget {
             for (var row = 0; row < 6; row++)
               Row(
                 children: [
+                  if (dates.weekNumbers)
+                    Expanded(
+                      child: WeekNumber(
+                        dates.weekNumber(shiftDays(first, row * 7)),
+                      ),
+                    ),
                   for (var column = 0; column < 7; column++)
                     Expanded(
                       child: _miniDay(
@@ -1354,8 +1454,7 @@ class _EditChoices<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => editorPanel(
-    Material(
-      color: Colors.white,
+    SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

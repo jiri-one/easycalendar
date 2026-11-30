@@ -5,17 +5,61 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_time.dart';
+import '../core/calendar_preferences.dart';
 import 'linux_time_zone.dart';
 
 const _channel = MethodChannel('easycalendar/desktop');
 
-Future<String?> desktopFont() async {
-  try {
-    return await _channel.invokeMethod<String>('getDesktopFont');
-  } on MissingPluginException {
-    return null;
-  } on PlatformException {
-    return null;
+class DesktopAppearance {
+  const DesktopAppearance({
+    this.family = 'Sans',
+    this.points = 10.5,
+    this.textScale = 1,
+    this.messages,
+    this.timeLocale,
+    this.firstWeekday,
+    this.minimumDays,
+    this.families = const [],
+  });
+
+  final String family;
+  final double points;
+  final double textScale;
+  final String? messages;
+  final String? timeLocale;
+  final int? firstWeekday;
+  final int? minimumDays;
+  final List<String> families;
+
+  static Future<DesktopAppearance> read() async {
+    try {
+      final data = await _channel.invokeMapMethod<String, Object?>(
+        'getAppearance',
+      );
+      if (data == null) return const DesktopAppearance();
+      final family = (data['family'] as String?)?.split(',').first.trim();
+      final size = (data['points'] as num?)?.toDouble();
+      final scale = (data['scale'] as num?)?.toDouble();
+      return DesktopAppearance(
+        family: family == null || family.isEmpty ? 'Sans' : family,
+        points: size != null && size.isFinite && size > 0 ? size : 10.5,
+        textScale: scale != null && scale.isFinite && scale > 0 ? scale : 1,
+        messages: data['messages'] as String?,
+        timeLocale: data['timeLocale'] as String?,
+        firstWeekday: posixWeekday(
+          data['weekOrigin'] as int? ?? 0,
+          data['firstWeekday'] as int? ?? 0,
+        ),
+        minimumDays: data['minimumDays'] as int?,
+        families: ((data['families'] as List?) ?? [])
+            .whereType<String>()
+            .toList(),
+      );
+    } on MissingPluginException {
+      return const DesktopAppearance();
+    } on PlatformException {
+      return const DesktopAppearance();
+    }
   }
 }
 

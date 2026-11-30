@@ -2,6 +2,10 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <glib/gstdio.h>
+#include <langinfo.h>
+#include <locale.h>
+#include <cstdint>
+#include <initializer_list>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -11,19 +15,79 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static const gchar* user_locale(const gchar* category) {
+  for (const auto* name : {"LC_ALL", category, "LANG"}) {
+    const auto* value = g_getenv(name);
+    if (value != nullptr && *value != '\0') return value;
+  }
+  return "C";
+}
+
+static FlValue* desktop_appearance(GtkWidget* window) {
+  FlValue* result = fl_value_new_map();
+  g_autofree gchar* name = nullptr;
+  GtkSettings* settings = gtk_widget_get_settings(window);
+  g_object_get(settings, "gtk-font-name", &name, nullptr);
+  if (name != nullptr) {
+    g_autoptr(PangoFontDescription) font =
+        pango_font_description_from_string(name);
+    const gchar* family = pango_font_description_get_family(font);
+    double points = pango_font_description_get_size(font) /
+                    static_cast<double>(PANGO_SCALE);
+    if (pango_font_description_get_size_is_absolute(font)) points *= 72.0 / 96.0;
+    if (family != nullptr && points > 0) {
+      fl_value_set_string_take(result, "family", fl_value_new_string(family));
+      fl_value_set_string_take(result, "points", fl_value_new_float(points));
+    }
+  }
+  auto* schema_source = g_settings_schema_source_get_default();
+  g_autoptr(GSettingsSchema) schema =
+      schema_source == nullptr ? nullptr : g_settings_schema_source_lookup(
+          schema_source, "org.gnome.desktop.interface", TRUE);
+  if (schema != nullptr && g_settings_schema_has_key(schema, "text-scaling-factor")) {
+    g_autoptr(GSettings) interface_settings =
+        g_settings_new_full(schema, nullptr, nullptr);
+    fl_value_set_string_take(result, "scale", fl_value_new_float(
+        g_settings_get_double(interface_settings, "text-scaling-factor")));
+  }
+
+  const gchar* time_locale = user_locale("LC_TIME");
+  fl_value_set_string_take(result, "messages",
+                           fl_value_new_string(user_locale("LC_MESSAGES")));
+  fl_value_set_string_take(result, "timeLocale", fl_value_new_string(time_locale));
+  locale_t calendar = newlocale(LC_TIME_MASK, time_locale, nullptr);
+  if (calendar != nullptr) {
+    // glibc returns the encoded date as a word in the pointer slot.
+    auto origin = reinterpret_cast<uintptr_t>(
+        nl_langinfo_l(_NL_TIME_WEEK_1STDAY, calendar));
+    fl_value_set_string_take(result, "weekOrigin", fl_value_new_int(origin));
+    fl_value_set_string_take(result, "firstWeekday",
+        fl_value_new_int(*nl_langinfo_l(_NL_TIME_FIRST_WEEKDAY, calendar)));
+    fl_value_set_string_take(result, "minimumDays",
+        fl_value_new_int(*nl_langinfo_l(_NL_TIME_WEEK_1STWEEK, calendar)));
+    freelocale(calendar);
+  }
+
+  gint count = 0;
+  PangoFontFamily** families = nullptr;
+  pango_font_map_list_families(
+      pango_context_get_font_map(gtk_widget_get_pango_context(window)),
+      &families, &count);
+  FlValue* names = fl_value_new_list();
+  for (gint i = 0; i < count; ++i) {
+    fl_value_append_take(names,
+                        fl_value_new_string(pango_font_family_get_name(families[i])));
+  }
+  g_free(families);
+  fl_value_set_string_take(result, "families", names);
+  return result;
+}
+
 static void desktop_method_call(FlMethodChannel*, FlMethodCall* call,
                                 gpointer window) {
   const gchar* method = fl_method_call_get_name(call);
-  if (g_str_equal(method, "getDesktopFont")) {
-    g_autofree gchar* name = nullptr;
-    g_object_get(gtk_widget_get_settings(GTK_WIDGET(window)), "gtk-font-name",
-                 &name, nullptr);
-    g_autoptr(PangoFontDescription) font =
-        name == nullptr ? nullptr : pango_font_description_from_string(name);
-    const gchar* family =
-        font == nullptr ? nullptr : pango_font_description_get_family(font);
-    g_autoptr(FlValue) value =
-        family == nullptr ? fl_value_new_null() : fl_value_new_string(family);
+  if (g_str_equal(method, "getAppearance")) {
+    g_autoptr(FlValue) value = desktop_appearance(GTK_WIDGET(window));
     fl_method_call_respond_success(call, value, nullptr);
   } else if (g_str_equal(method, "getTimeZone")) {
     g_autoptr(GTimeZone) zone = g_time_zone_new_local();

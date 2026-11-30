@@ -177,35 +177,13 @@ class _EventEditorState extends State<EventEditor> {
   late final _title = TextEditingController(text: widget.initial.title);
   late final _location = TextEditingController(text: widget.initial.location);
   late final _notes = TextEditingController(text: widget.initial.notes);
-  late final _startDate = TextEditingController(
-    text: dateInput(widget.initial.times.start),
-  );
-  late final _endDate = TextEditingController(
-    text: dateInput(
-      widget.initial.times.allDay
-          ? shiftDays(widget.initial.times.end, -1)
-          : widget.initial.times.end,
-    ),
-  );
-  late final _startTime = TextEditingController(
-    text: timeInput(
-      widget.initial.times.allDay
-          ? DateTime.utc(2000, 1, 1, 9)
-          : widget.initial.times.start,
-    ),
-  );
-  late final _endTime = TextEditingController(
-    text: timeInput(
-      widget.initial.times.allDay
-          ? DateTime.utc(2000, 1, 1, 10)
-          : widget.initial.times.end,
-    ),
-  );
-  late final _repeat = _RepeatFields(
-    widget.initial.rule,
-    widget.initial.times,
-    widget.zone,
-  );
+  late final Dates _dates;
+  final _startDate = TextEditingController();
+  final _endDate = TextEditingController();
+  final _startTime = TextEditingController();
+  final _endTime = TextEditingController();
+  late final _RepeatFields _repeat;
+  bool _initialized = false;
   late bool _allDay = widget.initial.times.allDay;
   late Uri _calendar = widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
@@ -213,6 +191,26 @@ class _EventEditorState extends State<EventEditor> {
   String? _error;
   bool _busy = false;
   bool _needsSync = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    _dates = Dates(context);
+    final times = widget.initial.times;
+    _startDate.text = _dates.shortDate(times.start);
+    _endDate.text = _dates.shortDate(
+      times.allDay ? shiftDays(times.end, -1) : times.end,
+    );
+    _startTime.text = _dates.time(
+      times.allDay ? DateTime.utc(2000, 1, 1, 9) : times.start,
+    );
+    _endTime.text = _dates.time(
+      times.allDay ? DateTime.utc(2000, 1, 1, 10) : times.end,
+    );
+    _repeat = _RepeatFields(widget.initial.rule, times, widget.zone, _dates);
+  }
 
   @override
   void dispose() {
@@ -232,8 +230,8 @@ class _EventEditorState extends State<EventEditor> {
   }
 
   EventTimes? _times() {
-    var from = parseDateInput(_startDate.text);
-    var to = parseDateInput(_endDate.text);
+    var from = parseDateInput(_startDate.text, _dates);
+    var to = parseDateInput(_endDate.text, _dates);
     if (from == null || to == null) return null;
     final initial = widget.initial.times;
     var utc = false;
@@ -241,16 +239,17 @@ class _EventEditorState extends State<EventEditor> {
     if (_allDay) {
       to = shiftDays(to, 1);
     } else {
-      final start = parseTimeInput(_startTime.text);
-      final end = parseTimeInput(_endTime.text);
+      final start = parseTimeInput(_startTime.text, _dates);
+      final end = parseTimeInput(_endTime.text, _dates);
       if (start == null || end == null) return null;
       from = from.add(start);
       to = to.add(end);
       if (!initial.allDay) {
-        if (timeInput(from) == timeInput(initial.start)) {
+        if (from.hour == initial.start.hour &&
+            from.minute == initial.start.minute) {
           from = from.add(Duration(seconds: initial.start.second));
         }
-        if (timeInput(to) == timeInput(initial.end)) {
+        if (to.hour == initial.end.hour && to.minute == initial.end.minute) {
           to = to.add(Duration(seconds: initial.end.second));
         }
       }
@@ -280,15 +279,15 @@ class _EventEditorState extends State<EventEditor> {
   }
 
   void _switchAllDay(bool allDay) {
-    final end = parseDateInput(_endDate.text);
-    final start = parseDateInput(_startDate.text);
+    final end = parseDateInput(_endDate.text, _dates);
+    final start = parseDateInput(_startDate.text, _dates);
     if (end != null &&
         start != null &&
-        parseTimeInput(_endTime.text) == Duration.zero) {
+        parseTimeInput(_endTime.text, _dates) == Duration.zero) {
       if (allDay && end.isAfter(start)) {
-        _endDate.text = dateInput(shiftDays(end, -1));
+        _endDate.text = _dates.shortDate(shiftDays(end, -1));
       } else if (!allDay && !end.isBefore(start)) {
-        _endDate.text = dateInput(shiftDays(end, 1));
+        _endDate.text = _dates.shortDate(shiftDays(end, 1));
       }
     }
     setState(() {
@@ -366,12 +365,12 @@ class _EventEditorState extends State<EventEditor> {
                 style: Theme.of(context).textTheme.headlineSmall
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 15),
+              const SizedBox(height: 3),
               Flexible(
                 child: SingleChildScrollView(
                   primary: true,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1),
+                    padding: const EdgeInsets.fromLTRB(1, 12, 12, 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -445,6 +444,7 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ),
+              const Divider(height: 1),
               if (_error case final error?)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
@@ -513,10 +513,22 @@ class _EventEditorState extends State<EventEditor> {
     String timeLabel,
   ) => Row(
     children: [
-      Expanded(child: _field(date, dateLabel, hint: 'YYYY-MM-DD')),
+      Expanded(
+        child: _field(
+          date,
+          dateLabel,
+          hint: _dates.shortDate(DateTime.utc(2026, 11, 30)),
+        ),
+      ),
       if (!_allDay) ...[
         const SizedBox(width: 10),
-        Expanded(child: _field(time, timeLabel, hint: '14:00')),
+        Expanded(
+          child: _field(
+            time,
+            timeLabel,
+            hint: _dates.time(DateTime.utc(2000, 1, 1, 14)),
+          ),
+        ),
       ],
     ],
   );
@@ -535,7 +547,12 @@ Widget _calendarField(
 }
 
 class _RepeatFields {
-  _RepeatFields(this.original, EventTimes times, tz.Location local) {
+  _RepeatFields(
+    this.original,
+    EventTimes times,
+    tz.Location local,
+    this._dates,
+  ) {
     if (original == null) return;
     final rule = original!.toUpperCase().split(';');
     final endings = rule
@@ -565,7 +582,7 @@ class _RepeatFields {
           final wall = until.allDay
               ? until.wall
               : wallClock(tz.TZDateTime.from(until.instant()!, zone));
-          _until.text = dateInput(wall);
+          _until.text = _dates.shortDate(wall);
         } on FormatException {
           _custom = true;
         }
@@ -582,6 +599,7 @@ class _RepeatFields {
     'FREQ=YEARLY',
   ];
   final String? original;
+  final Dates _dates;
   final _count = TextEditingController(text: '10');
   final _until = TextEditingController();
   bool _custom = false;
@@ -610,7 +628,7 @@ class _RepeatFields {
       final count = int.tryParse(_count.text.trim());
       return count == null || count < 1 ? null : ('$pattern;COUNT=$count',);
     }
-    final day = parseDateInput(_until.text);
+    final day = parseDateInput(_until.text, _dates);
     if (day == null || day.isBefore(dayOf(times.start))) return null;
     final last = day.add(const Duration(hours: 23, minutes: 59, seconds: 59));
     final zone = times.utc
