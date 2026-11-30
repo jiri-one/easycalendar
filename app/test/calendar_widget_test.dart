@@ -3077,4 +3077,179 @@ void main() {
       await _shot(tester, 'calendar-management');
     },
   );
+
+  testWidgets('only a day the user picks is marked in the month grid', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1440, 900));
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    final month = find.byType(MonthView);
+    final sidebar = find.byKey(const Key('calendar-sidebar'));
+    final markedCell = find.descendant(
+      of: month,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color == rule,
+      ),
+    );
+    List<String?> markedDays() => [
+      for (final text in tester.widgetList<Text>(
+        find.descendant(of: markedCell, matching: find.byType(Text)),
+      ))
+        text.data,
+    ];
+    int outlined(Finder scope) => tester
+        .widgetList<TextButton>(
+          find.descendant(of: scope, matching: find.byType(TextButton)),
+        )
+        .where(
+          (button) =>
+              button.child is Text &&
+              switch (button.style?.side?.resolve({})) {
+                final side? => side != BorderSide.none,
+                null => false,
+              },
+        )
+        .length;
+    ButtonStyle miniDay(Finder day) => tester
+        .widget<TextButton>(
+          find.ancestor(of: day, matching: find.byType(TextButton)).first,
+        )
+        .style!;
+    Future<void> tapIn(Finder scope, Finder target) async {
+      await tester.tap(find.descendant(of: scope, matching: target));
+      await tester.pumpAndSettle();
+    }
+
+    final sidebarThirtieth = find.descendant(
+      of: sidebar,
+      matching: find.text('30'),
+    );
+    expect(markedDays(), isEmpty);
+    expect(miniDay(sidebarThirtieth.last).backgroundColor?.resolve({}), ink);
+
+    void markedVisible() {
+      final viewport = tester.getRect(grid(MonthView));
+      final cell = tester.getRect(markedCell);
+      expect(cell.top, greaterThanOrEqualTo(viewport.top - 0.01));
+      expect(cell.bottom, lessThanOrEqualTo(viewport.bottom + 0.01));
+    }
+
+    await tapIn(header, find.byIcon(Icons.chevron_right));
+    expect(tester.widget<Text>(periodTitle).data, startsWith('Prosinec'));
+    expect(markedDays(), isEmpty);
+    expect(position(tester, MonthView).pixels, 0);
+    expect(outlined(month), 0);
+    expect(outlined(sidebar), 0);
+    expect(miniDay(sidebarThirtieth.first).backgroundColor?.resolve({}), ink);
+    expect(
+      miniDay(sidebarThirtieth.last).backgroundColor?.resolve({}),
+      isNot(ink),
+    );
+    await _shot(tester, 'selection-after-navigation');
+
+    await tapIn(month, find.text('15'));
+    expect(markedDays(), ['15']);
+    expect(outlined(month), 1);
+    expect(outlined(sidebar), 1);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(markedDays(), ['16']);
+    markedVisible();
+    await _shot(tester, 'selection-picked');
+
+    await tapIn(header, find.byIcon(Icons.chevron_right));
+    expect(markedDays(), isEmpty);
+    expect(position(tester, MonthView).pixels, 0);
+    await tapIn(header, find.byIcon(Icons.chevron_left));
+    expect(markedDays(), ['16']);
+    markedVisible();
+
+    await tapIn(sidebar, find.byIcon(Icons.chevron_right));
+    expect(tester.widget<Text>(periodTitle).data, startsWith('Leden'));
+    expect(markedDays(), isEmpty);
+    expect(outlined(sidebar), 0);
+    await tapIn(sidebar, find.text('20'));
+    expect(markedDays(), ['20']);
+    markedVisible();
+
+    await _press(tester, LogicalKeyboardKey.home);
+    expect(markedDays(), isEmpty);
+    final viewport = tester.getRect(grid(MonthView));
+    expect(
+      tester.getRect(todayCell).bottom,
+      lessThanOrEqualTo(viewport.bottom + 0.01),
+    );
+  });
+
+  for (final (width, points) in [
+    (1440.0, 12.0),
+    (1440.0, 18.0),
+    (640.0, 18.0),
+  ]) {
+    final tag = '${width.toInt()}-${points.toInt()}pt';
+    testWidgets('shortcut keys share one column at $tag', (tester) async {
+      await _size(tester, Size(width, 900));
+      await _paint(
+        tester,
+        screen(
+          editing: canEdit,
+          createCalendar: (name) async => CalendarInfo(
+            href: _local.resolve('new/'),
+            name: name,
+            readOnly: false,
+          ),
+        ),
+        locale: const Locale('en'),
+        desktop: DesktopAppearance(
+          points: points,
+          timeLocale: feedbackDesktop.timeLocale,
+          firstWeekday: feedbackDesktop.firstWeekday,
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keyboard shortcuts'));
+      await tester.pumpAndSettle();
+
+      final table = find.byKey(const Key('shortcuts-table'));
+      final texts = find.descendant(of: table, matching: find.byType(Text));
+      final count = texts.evaluate().length;
+      expect(count, 34);
+      expect(
+        find.descendant(of: table, matching: find.byType(TextButton)),
+        findsNothing,
+      );
+      final keyLeft = tester.getTopLeft(texts.at(1)).dx;
+      final tableRight = tester.getTopRight(table).dx;
+      for (var i = 0; i < count; i += 2) {
+        final label = tester.getRect(texts.at(i));
+        final key = tester.getRect(texts.at(i + 1));
+        expect(
+          tester.widget<Text>(texts.at(i + 1)).style?.fontWeight,
+          FontWeight.w700,
+        );
+        expect(key.left, closeTo(keyLeft, 0.01));
+        expect(key.right, lessThanOrEqualTo(tableRight + 0.01));
+        expect(label.right, lessThanOrEqualTo(key.left));
+        expect(key.top, closeTo(label.top, 1));
+      }
+      expect(tester.widget<Text>(texts.at(0)).data, 'Settings');
+      expect(tester.widget<Text>(texts.at(1)).data, 'Ctrl+,');
+      final panel = tester.getRect(find.byType(OutlinedPanel).last);
+      expect(panel.left, greaterThanOrEqualTo(0));
+      expect(panel.right, lessThanOrEqualTo(width));
+      await _shot(
+        tester,
+        'shortcuts-$tag',
+        crop: find.byType(OutlinedPanel).last,
+      );
+    });
+  }
 }

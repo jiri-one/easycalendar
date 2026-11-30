@@ -163,6 +163,7 @@ class MonthView extends StatefulWidget {
     required this.events,
     required this.onSelect,
     required this.onEvent,
+    this.markSelected = true,
     this.navigation = 0,
     this.zoom,
     this.onZoom,
@@ -173,6 +174,8 @@ class MonthView extends StatefulWidget {
 
   final DateTime first;
   final DateTime selected;
+  // Period navigation moves the selection to a date the user did not choose.
+  final bool markSelected;
   final DateTime today;
   final List<CalendarEvent> events;
   final ValueChanged<DateTime> onSelect;
@@ -268,7 +271,16 @@ class _MonthViewState extends State<MonthView> {
                 navigation: (widget.navigation, first, widget.selected),
                 onZoom: widget.onZoom,
                 reveal: (position) {
-                  final week = widget.selected.difference(first).inDays ~/ 7;
+                  final todayOffset = widget.today.difference(first).inDays;
+                  final target = widget.markSelected
+                      ? widget.selected
+                      : todayOffset >= 0 && todayOffset < 42
+                      ? widget.today
+                      : DateTime.utc(
+                          widget.selected.year,
+                          widget.selected.month,
+                        );
+                  final week = target.difference(first).inDays ~/ 7;
                   final top = week.clamp(0, 5) * rowHeight;
                   if (rowHeight >= position.viewportDimension ||
                       top < position.pixels) {
@@ -357,6 +369,7 @@ class _MonthViewState extends State<MonthView> {
                                       first: shiftDays(first, week * 7),
                                       today: widget.today,
                                       selected: widget.selected,
+                                      markSelected: widget.markSelected,
                                       events: widget.events,
                                       laneHeight: laneHeight,
                                       layout: _monthLanes(
@@ -581,6 +594,7 @@ class _DayStrip extends StatelessWidget {
     required this.layout,
     required this.laneHeight,
     required this.onEvent,
+    this.markSelected = true,
     this.monthMeasurements,
     this.onSelect,
     this.onEdit,
@@ -595,6 +609,7 @@ class _DayStrip extends StatelessWidget {
   final List<CalendarEvent> events;
   final _StripLayout layout;
   final double laneHeight;
+  final bool markSelected;
   final MonthChipMeasurements? monthMeasurements;
   final EventTap onEvent;
   final ValueChanged<DateTime>? onSelect;
@@ -633,6 +648,7 @@ class _DayStrip extends StatelessWidget {
                         day: shiftDays(first, i),
                         today: today,
                         selected: selected,
+                        marked: markSelected && shiftDays(first, i) == selected,
                         onSelect: onSelect,
                         onEmpty: onEmpty,
                         drag: drag,
@@ -702,6 +718,7 @@ class _DayBackground extends StatelessWidget {
     required this.day,
     required this.today,
     required this.selected,
+    required this.marked,
     this.onSelect,
     this.onEmpty,
     this.drag,
@@ -710,6 +727,7 @@ class _DayBackground extends StatelessWidget {
   final DateTime day;
   final DateTime today;
   final DateTime selected;
+  final bool marked;
   final ValueChanged<DateTime>? onSelect;
   final void Function(DateTime, Offset)? onEmpty;
   final (DateTime, DateTime)? drag;
@@ -719,7 +737,6 @@ class _DayBackground extends StatelessWidget {
     final dates = Dates(context);
     final current = day == today;
     final highlight = current && onSelect != null;
-    final active = day == selected;
     final outside = day.month != selected.month;
     final dragging =
         drag != null &&
@@ -732,7 +749,7 @@ class _DayBackground extends StatelessWidget {
             ? rule
             : onSelect == null || current
             ? Colors.white
-            : active
+            : marked
             ? rule
             : Colors.white,
         border: highlight
@@ -757,7 +774,7 @@ class _DayBackground extends StatelessWidget {
                         ? secondaryInk
                         : ink,
                     backgroundColor: current ? ink : null,
-                    side: active && !current
+                    side: marked && !current
                         ? const BorderSide(color: ink)
                         : BorderSide.none,
                     minimumSize: Size(

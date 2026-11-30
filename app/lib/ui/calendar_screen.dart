@@ -120,6 +120,7 @@ class CalendarScreen extends StatefulWidget {
 
 class CalendarScreenState extends State<CalendarScreen> {
   late DateTime _selected = _today;
+  DateTime? _picked;
   DateTime get _now => widget.index.displayTime(widget.now());
   DateTime get _today => dayOf(_now);
   final _menu = MenuController();
@@ -161,11 +162,15 @@ class CalendarScreenState extends State<CalendarScreen> {
     super.dispose();
   }
 
-  void _select(DateTime date, {DateTime? time}) => setState(() {
-    _selected = date;
-    _selectedTime = time;
-    _navigation++;
-  });
+  void _select(DateTime date, {DateTime? time, bool pick = false}) =>
+      setState(() {
+        _selected = date;
+        _selectedTime = time;
+        if (pick) _picked = date;
+        _navigation++;
+      });
+
+  void _pick(DateTime date) => _select(date, pick: true);
 
   void _goToToday() => _select(_today);
 
@@ -247,7 +252,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   }
 
   void _stepDay(int offset) {
-    if (_view == CalendarView.month) _select(shiftDays(_selected, offset));
+    if (_view == CalendarView.month) _pick(shiftDays(_selected, offset));
   }
 
   void _openEvent(BuildContext anchor, CalendarEvent event) {
@@ -935,7 +940,11 @@ class CalendarScreenState extends State<CalendarScreen> {
       ),
     );
     if (mounted && result != null) {
-      _select(dayOf(result.start), time: result.allDay ? null : result.start);
+      _select(
+        dayOf(result.start),
+        time: result.allDay ? null : result.start,
+        pick: true,
+      );
     }
   }
 
@@ -954,7 +963,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           child: Padding(
             padding: const EdgeInsets.all(25),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 545),
+              constraints: BoxConstraints(maxWidth: scaledExtent(context, 545)),
               child: OutlinedPanel(
                 child: SingleChildScrollView(
                   child: Padding(
@@ -993,6 +1002,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   void _showShortcuts(Dates dates) {
     final l = dates.l10n;
     final entries = [
+      (l.settings, 'Ctrl+,'),
       (l.menu, 'F10'),
       (l.sidebar, 'F9'),
       if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
@@ -1012,43 +1022,24 @@ class CalendarScreenState extends State<CalendarScreen> {
     ];
     _dialog(
       l.shortcuts,
-      Column(
+      Table(
+        key: const Key('shortcuts-table'),
+        columnWidths: const {
+          0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(0.5)),
+          1: FlexColumnWidth(),
+        },
+        defaultVerticalAlignment: TableCellVerticalAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openSettings();
-                    },
-                    child: Text(l.settings),
-                  ),
-                ),
-              ),
-              const Text(
-                'Ctrl+,',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ],
-          ),
           for (final (label, key) in entries)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: Row(
-                children: [
-                  Expanded(child: Text(label)),
-                  Flexible(
-                    child: Text(
-                      key,
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ],
-              ),
+            TableRow(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 5, 20, 5),
+                  child: Text(label),
+                ),
+                Text(key, style: const TextStyle(fontWeight: FontWeight.w700)),
+              ],
             ),
         ],
       ),
@@ -1147,12 +1138,13 @@ class CalendarScreenState extends State<CalendarScreen> {
       CalendarView.month => MonthView(
         first: first,
         selected: _selected,
+        markSelected: _picked == _selected,
         today: _today,
         navigation: _navigation,
         zoom: _zoomLevel(GridZoom.month),
         onZoom: _changeZoom,
         events: displayed,
-        onSelect: _select,
+        onSelect: _pick,
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
         onEdit: editing ? _edit : null,
@@ -1198,9 +1190,11 @@ class CalendarScreenState extends State<CalendarScreen> {
             width: scaledExtent(context, 246).clamp(246.0, 420.0),
             child: _Sidebar(
               selected: _selected,
+              markSelected: _picked == _selected,
               today: _today,
               calendars: widget.calendars,
-              onSelect: _select,
+              onSelect: _pick,
+              onMonth: _select,
               onToggle: widget.toggleCalendar,
             ),
           )
@@ -1861,16 +1855,20 @@ class _ViewSwitcher extends StatelessWidget {
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.selected,
+    required this.markSelected,
     required this.today,
     required this.calendars,
     required this.onSelect,
+    required this.onMonth,
     required this.onToggle,
   });
 
   final DateTime selected;
+  final bool markSelected;
   final DateTime today;
   final List<CalendarInfo> calendars;
   final ValueChanged<DateTime> onSelect;
+  final ValueChanged<DateTime> onMonth;
   final void Function(Uri, bool) onToggle;
 
   @override
@@ -1902,14 +1900,14 @@ class _Sidebar extends StatelessWidget {
                 IconButton(
                   tooltip: l.previous,
                   onPressed: () =>
-                      onSelect(DateTime.utc(selected.year, selected.month - 1)),
+                      onMonth(DateTime.utc(selected.year, selected.month - 1)),
                   icon: const Icon(Icons.chevron_left, size: 17),
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
                   tooltip: l.next,
                   onPressed: () =>
-                      onSelect(DateTime.utc(selected.year, selected.month + 1)),
+                      onMonth(DateTime.utc(selected.year, selected.month + 1)),
                   icon: const Icon(Icons.chevron_right, size: 17),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1976,13 +1974,13 @@ class _Sidebar extends StatelessWidget {
       TextButton(
         onPressed: () => onSelect(day),
         style: TextButton.styleFrom(
-          foregroundColor: day == selected
+          foregroundColor: day == today
               ? Colors.white
               : day.month == selected.month
               ? ink
               : secondaryInk,
-          backgroundColor: day == selected ? ink : null,
-          side: day == today && day != selected
+          backgroundColor: day == today ? ink : null,
+          side: markSelected && day == selected && day != today
               ? const BorderSide(color: ink)
               : BorderSide.none,
           minimumSize: Size(0, scaledExtent(context, 29)),
