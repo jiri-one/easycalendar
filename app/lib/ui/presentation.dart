@@ -410,6 +410,16 @@ class CalendarMarker extends StatelessWidget {
   final double size;
   final bool announce;
 
+  static const horizontalInset = 4.0;
+  static const verticalInsets = 3.0;
+
+  static TextStyle textStyle(double size) => TextStyle(
+    fontSize: size < 12 ? 12 : size,
+    height: 1.05,
+    color: ink,
+    fontWeight: FontWeight.w800,
+  );
+
   @override
   Widget build(BuildContext context) {
     final raw = calendar.color;
@@ -422,7 +432,7 @@ class CalendarMarker extends StatelessWidget {
       announce: announce,
       child: ExcludeSemantics(
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
+          padding: const EdgeInsets.symmetric(horizontal: horizontalInset - 1),
           decoration: BoxDecoration(
             color: Colors.white,
             border: Border(
@@ -431,20 +441,11 @@ class CalendarMarker extends StatelessWidget {
               right: const BorderSide(color: ink),
               bottom: BorderSide(
                 color: hex == null ? ink : Color(0xff000000 | hex),
-                width: 2,
+                width: verticalInsets - 1,
               ),
             ),
           ),
-          child: Text(
-            calendar.markerText,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: size < 12 ? 12 : size,
-              height: 1.05,
-              color: ink,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
+          child: Text(calendar.markerText, maxLines: 1, style: textStyle(size)),
         ),
       ),
     );

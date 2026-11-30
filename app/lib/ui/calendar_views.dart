@@ -10,6 +10,7 @@ import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import 'event_popover.dart';
+import 'month_event_text.dart';
 import 'presentation.dart';
 
 typedef CreateOnGrid = void Function(
@@ -151,9 +152,6 @@ class _CalendarGridState extends State<_CalendarGrid> {
 double _stripHeader(BuildContext context, {required bool month}) =>
     month ? scaledExtent(context, 32) : 6;
 
-double _laneHeight(BuildContext context, {required bool narrow}) =>
-    scaledExtent(context, narrow ? 31 : 24);
-
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
 class MonthView extends StatefulWidget {
@@ -194,6 +192,13 @@ class _MonthViewState extends State<MonthView> {
   DateTime? _dragStart;
   DateTime? _dragEnd;
   Offset? _dragLocation;
+  MonthChipMeasurements? _measurements;
+
+  @override
+  void dispose() {
+    _measurements?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -205,12 +210,16 @@ class _MonthViewState extends State<MonthView> {
         final headingHeight = scaledExtent(context, 38);
         final gutter = dates.weekNumbers ? scaledExtent(context, 32) : 0.0;
         final width = (size.maxWidth - gutter) / 7;
-        final laneHeight = _laneHeight(
-          context,
-          narrow: width - 14 < scaledExtent(context, compactChipWidth),
-        );
-        final overhead =
-            _stripHeader(context, month: true) + _overflowHeight(context);
+        final style = MonthChipMeasurements.styleOf(context, width - 8);
+        if (_measurements?.style != style) {
+          _measurements?.dispose();
+          _measurements = MonthChipMeasurements(style);
+        }
+        final measurements = _measurements!;
+        final laneHeight = measurements.laneHeight;
+        final header = _stripHeader(context, month: true);
+        final overflowHeight = _overflowHeight(context);
+        final overhead = header + overflowHeight;
         double heightFor(int lanes) => overhead + laneHeight * lanes;
         const grid = GridZoom.month;
         final level = widget.zoom ?? grid.initial;
@@ -229,7 +238,6 @@ class _MonthViewState extends State<MonthView> {
                   (largest - standard) *
                       (level - grid.initial) /
                       (grid.max - grid.initial);
-        final lanes = ((rowHeight - overhead) / laneHeight + 0.0001).floor();
         return Column(
           children: [
             SizedBox(
@@ -349,11 +357,14 @@ class _MonthViewState extends State<MonthView> {
                                       selected: widget.selected,
                                       events: widget.events,
                                       laneHeight: laneHeight,
-                                      layout: _lanes(
+                                      layout: _monthLanes(
                                         shiftDays(first, week * 7),
                                         widget.events,
-                                        lanes,
+                                        rowHeight - header,
+                                        overflowHeight,
+                                        laneHeight,
                                       ),
+                                      monthMeasurements: measurements,
                                       onEvent: widget.onEvent,
                                       onSelect: widget.onSelect,
                                       onEdit: widget.onEdit,
@@ -401,12 +412,10 @@ class _StripItem {
 }
 
 typedef _StripLayout = ({List<_StripItem> items, List<int> hidden});
+typedef _StripSpan = ({CalendarEvent event, int from, int to});
 
-_StripLayout _lanes(DateTime first, List<CalendarEvent> events, int limit) {
+List<_StripSpan> _rankedWeek(DateTime first, List<CalendarEvent> events) {
   final days = List.generate(7, (i) => shiftDays(first, i));
-  final items = <_StripItem>[];
-  final hidden = List.filled(7, 0);
-  final lanes = List.filled(limit, 0);
   final ordered =
       [
         for (final (index, event) in events.indexed)
@@ -419,11 +428,31 @@ _StripLayout _lanes(DateTime first, List<CalendarEvent> events, int limit) {
         final start = a.event.start.compareTo(b.event.start);
         return start == 0 ? a.index.compareTo(b.index) : start;
       });
-  for (final entry in ordered) {
-    final event = entry.event;
-    final from = days.indexWhere((day) => onDay(event, day));
-    if (from < 0) continue;
-    final to = days.lastIndexWhere((day) => onDay(event, day));
+  return [
+    for (final entry in ordered)
+      if (days.indexWhere((day) => onDay(entry.event, day)) case final from
+          when from >= 0)
+        (
+          event: entry.event,
+          from: from,
+          to: days.lastIndexWhere((day) => onDay(entry.event, day)),
+        ),
+  ];
+}
+
+_StripLayout _lanes(
+  List<_StripSpan> spans,
+  int limit, {
+  int overflowDays = 0,
+  int overflowLimit = 0,
+}) {
+  final items = <_StripItem>[];
+  final hidden = List.filled(7, 0);
+  final lanes = List.generate(
+    limit,
+    (i) => i < overflowLimit ? 0 : overflowDays,
+  );
+  for (final (:event, :from, :to) in spans) {
     final mask = ((1 << (to - from + 1)) - 1) << from;
     final lane = lanes.indexWhere((occupied) => occupied & mask == 0);
     if (lane < 0) {
@@ -436,6 +465,99 @@ _StripLayout _lanes(DateTime first, List<CalendarEvent> events, int limit) {
     items.add(_StripItem(event, from, to, lane));
   }
   return (items: items, hidden: hidden);
+}
+
+_StripLayout _monthLanes(
+  DateTime first,
+  List<CalendarEvent> events,
+  double available,
+  double overflowHeight,
+  double laneHeight,
+) {
+  final limit = (available / laneHeight + 0.0001).floor();
+  final overflowLimit = ((available - overflowHeight) / laneHeight + 0.0001)
+      .floor();
+  final spans = _rankedWeek(first, events);
+  var overflowDays = 0;
+  while (true) {
+    final layout = _lanes(
+      spans,
+      limit,
+      overflowDays: overflowDays,
+      overflowLimit: overflowLimit,
+    );
+    var days = overflowDays;
+    for (final (day, count) in layout.hidden.indexed) {
+      if (count > 0) days |= 1 << day;
+    }
+    if (days == overflowDays || limit == overflowLimit) return layout;
+    overflowDays = days;
+  }
+}
+
+typedef _MonthChip = ({double top, double height, Widget? label});
+
+List<_MonthChip> _monthChips(
+  _StripLayout layout,
+  MonthChipMeasurements measurements,
+  Dates dates,
+  double available,
+  double overflowHeight,
+) {
+  final (:items, :hidden) = layout;
+  final laneHeight = measurements.laneHeight;
+  final limits = [
+    for (final count in hidden) available - (count > 0 ? overflowHeight : 0),
+  ];
+  final laneOrder = List.generate(items.length, (i) => i)
+    ..sort((a, b) => items[a].lane.compareTo(items[b].lane));
+  final tops = [for (final item in items) item.lane * laneHeight];
+  final heights = List.filled(items.length, laneHeight);
+  final labels = List<Widget?>.filled(items.length, null);
+  final latestBottoms = List.filled(items.length, 0.0);
+  var needsBounds = true;
+
+  for (final (i, item) in items.indexed) {
+    if (onDay(item.event, shiftDays(dayOf(item.event.start), 1))) continue;
+    final label = measurements.label(item.event, dates);
+    if (needsBounds) {
+      final nextTops = [...limits];
+      // A bar shares the tightest bound of the days it crosses.
+      for (final j in laneOrder.reversed) {
+        final next = items[j];
+        var bottom = nextTops[next.from];
+        for (var day = next.from + 1; day <= next.to; day++) {
+          bottom = math.min(bottom, nextTops[day]);
+        }
+        latestBottoms[j] = bottom;
+        for (var day = next.from; day <= next.to; day++) {
+          nextTops[day] = bottom - heights[j];
+        }
+      }
+      needsBounds = false;
+    }
+    final spare = math.max(0.0, latestBottoms[i] - tops[i] - heights[i]);
+    final lineHeight = measurements.lineHeight;
+    final count = label.linesUpTo(1 + (spare / lineHeight + 0.0001).floor());
+    labels[i] = label.display(count);
+    if (count == 1) continue;
+    heights[i] += (count - 1) * lineHeight;
+    final previousBottoms = List.filled(7, 0.0);
+    for (final j in laneOrder) {
+      final placed = items[j];
+      for (var day = placed.from; day <= placed.to; day++) {
+        tops[j] = math.max(tops[j], previousBottoms[day]);
+      }
+      for (var day = placed.from; day <= placed.to; day++) {
+        previousBottoms[day] = tops[j] + heights[j];
+      }
+    }
+    needsBounds = true;
+  }
+  return [
+    for (var i = 0; i < items.length; i++)
+      (top: tops[i], height: heights[i], label: labels[i]),
+  ];
 }
 
 int _stripRank(CalendarEvent event) =>
@@ -457,6 +579,7 @@ class _DayStrip extends StatelessWidget {
     required this.layout,
     required this.laneHeight,
     required this.onEvent,
+    this.monthMeasurements,
     this.onSelect,
     this.onEdit,
     this.onEmpty,
@@ -470,6 +593,7 @@ class _DayStrip extends StatelessWidget {
   final List<CalendarEvent> events;
   final _StripLayout layout;
   final double laneHeight;
+  final MonthChipMeasurements? monthMeasurements;
   final EventTap onEvent;
   final ValueChanged<DateTime>? onSelect;
   final ValueChanged<CalendarEvent>? onEdit;
@@ -486,6 +610,16 @@ class _DayStrip extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth / 7;
+        final chips = switch (monthMeasurements) {
+          final measurements? => _monthChips(
+            layout,
+            measurements,
+            dates,
+            size.maxHeight - header,
+            _overflowHeight(context),
+          ),
+          null => null,
+        };
         return Stack(
           children: [
             Positioned.fill(
@@ -505,18 +639,19 @@ class _DayStrip extends StatelessWidget {
                 ],
               ),
             ),
-            for (final item in items)
+            for (final (i, item) in items.indexed)
               Positioned(
-                top: header + item.lane * laneHeight,
+                top: header + (chips?[i].top ?? item.lane * laneHeight),
                 left: item.from * width + 4,
                 width: (item.to - item.from + 1) * width - 8,
-                height: laneHeight - 2,
+                height: (chips?[i].height ?? laneHeight) - 2,
                 child: EventChip(
                   item.event,
                   onTap: onEvent,
                   canDrag: canDrag,
                   bar: spansDays(item.event),
                   showTime: !item.event.allDay,
+                  monthLabel: chips?[i].label,
                 ),
               ),
             for (var i = 0; i < 7; i++)
@@ -827,8 +962,8 @@ class _WeekViewState extends State<WeekView> {
     );
     final days = List.generate(7, (i) => shiftDays(widget.first, i));
     final bars = widget.events.where(spansDays).toList();
-    final layout = _lanes(widget.first, bars, 3);
-    final laneHeight = _laneHeight(context, narrow: false);
+    final layout = _lanes(_rankedWeek(widget.first, bars), 3);
+    final laneHeight = scaledExtent(context, 24);
     final barHeight =
         _stripHeader(context, month: false) +
         laneHeight *

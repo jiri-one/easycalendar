@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calendar.dart';
+import 'month_event_text.dart';
 import 'presentation.dart';
 
 typedef EventTap = void Function(BuildContext context, CalendarEvent event);
@@ -239,8 +240,6 @@ class EventRow extends StatelessWidget {
   }
 }
 
-const compactChipWidth = 72.0;
-
 class EventChip extends StatelessWidget {
   const EventChip(
     this.event, {
@@ -250,6 +249,7 @@ class EventChip extends StatelessWidget {
     this.showTime = false,
     this.vertical = false,
     this.canDrag = false,
+    this.monthLabel,
   });
 
   final CalendarEvent event;
@@ -258,6 +258,7 @@ class EventChip extends StatelessWidget {
   final bool showTime;
   final bool vertical;
   final bool canDrag;
+  final Widget? monthLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -280,92 +281,97 @@ class EventChip extends StatelessWidget {
           minimumSize: Size.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           padding: EdgeInsets.symmetric(
-            horizontal: vertical ? 5 : 3,
+            horizontal: vertical ? 5 : MonthChipMeasurements.padding,
             vertical: vertical ? 3 : 0,
           ),
           alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
           textStyle: controlText(context, 13, FontWeight.w600),
         ),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final marker =
-                constraints.maxWidth >=
-                scaledExtent(
-                  context,
-                  22.0 + 8 * event.calendar.markerText.runes.length,
-                );
-            final textHeight = MediaQuery.textScalerOf(context).scale(13);
-            if (vertical) {
-              final twoLines = constraints.maxHeight >= textHeight * 3.1;
-              final titleLines =
-                  (constraints.maxHeight ~/ (textHeight * 1.3) - 1).clamp(1, 3);
-              final firstLine = Row(
-                children: [
-                  if (marker) ...[
-                    CalendarMarker(event.calendar, size: 7),
-                    const SizedBox(width: 4),
-                  ],
-                  Expanded(
-                    child: Text(
-                      twoLines ? time : title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              );
-              return twoLines
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        firstLine,
-                        Text(
-                          title,
-                          maxLines: titleLines,
-                          style: const TextStyle(height: 1.22),
-                          overflow: TextOverflow.ellipsis,
-                        ),
+        child:
+            monthLabel ??
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final marker =
+                    constraints.maxWidth >=
+                    scaledExtent(
+                      context,
+                      22.0 + 8 * event.calendar.markerText.runes.length,
+                    );
+                final textHeight = MediaQuery.textScalerOf(context).scale(13);
+                if (vertical) {
+                  final twoLines = constraints.maxHeight >= textHeight * 3.1;
+                  final titleLines =
+                      (constraints.maxHeight ~/ (textHeight * 1.3) - 1).clamp(
+                        1,
+                        3,
+                      );
+                  final firstLine = Row(
+                    children: [
+                      if (marker) ...[
+                        CalendarMarker(event.calendar, size: 7),
+                        const SizedBox(width: 4),
                       ],
-                    )
-                  : firstLine;
-            }
-            final compact =
-                constraints.maxWidth < scaledExtent(context, compactChipWidth);
-            return Row(
-              crossAxisAlignment: compact
-                  ? CrossAxisAlignment.start
-                  : CrossAxisAlignment.center,
-              children: [
-                if (marker) ...[
-                  CalendarMarker(event.calendar, size: 7),
-                  SizedBox(width: compact ? 3 : 5),
-                ],
-                if (showTime &&
-                    constraints.maxWidth > scaledExtent(context, 120))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 5),
-                    child: Text(
-                      time,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w500,
-                        color: secondaryInk,
-                      ),
-                    ),
-                  ),
-                Expanded(
-                  child: compact
-                      ? _CompactTitle(title, maxHeight: constraints.maxHeight)
-                      : Text(
-                          title,
+                      Expanded(
+                        child: Text(
+                          twoLines ? time : title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                ),
-              ],
-            );
-          },
-        ),
+                      ),
+                    ],
+                  );
+                  return twoLines
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            firstLine,
+                            Text(
+                              title,
+                              maxLines: titleLines,
+                              style: const TextStyle(height: 1.22),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        )
+                      : firstLine;
+                }
+                final compact =
+                    constraints.maxWidth <
+                    scaledExtent(context, MonthChipMeasurements.compactWidth);
+                return Row(
+                  children: [
+                    if (marker) ...[
+                      CalendarMarker(event.calendar, size: 7),
+                      SizedBox(width: compact ? 3 : 5),
+                    ],
+                    if (showTime &&
+                        constraints.maxWidth > scaledExtent(context, 120))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: Text(
+                          time,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w500,
+                            color: secondaryInk,
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: compact
+                            ? const TextStyle(fontSize: 12, height: 1.12)
+                            : null,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
       ),
     );
     final chip = calendarTooltip(tooltip, announce: false, child: button);
@@ -398,81 +404,4 @@ class EventChip extends StatelessWidget {
       child: chip,
     );
   }
-}
-
-class _CompactTitle extends StatelessWidget {
-  const _CompactTitle(this.title, {required this.maxHeight});
-
-  final String title;
-  final double maxHeight;
-  static const _style = TextStyle(fontSize: 12, height: 1.12);
-  static final _spaces = RegExp(
-    r'[\t\n\r\f \u2000-\u2006\u2008-\u200a\u3000]+',
-  );
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, size) {
-      final painter = TextPainter(
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context),
-        maxLines: 1,
-      );
-      final style = DefaultTextStyle.of(context).style.merge(_style);
-      bool fits(String text) {
-        painter.text = TextSpan(text: text, style: style);
-        painter.layout();
-        return !painter.didExceedMaxLines && painter.width <= size.maxWidth;
-      }
-
-      var text = title;
-      var lines = 1;
-      if (!fits(title)) {
-        final twoLines = maxHeight >= 2 * painter.preferredLineHeight;
-        final words = title
-            .split(_spaces)
-            .where((word) => word.isNotEmpty)
-            .toList();
-        String line(int start, int end) => words.getRange(start, end).join(' ');
-
-        int lineEnd(int start) {
-          var end = start;
-          while (end < words.length && fits(line(start, end + 1))) {
-            end++;
-          }
-          return end;
-        }
-
-        String lastLine(int start, int end) {
-          if (end < words.length) {
-            for (var tail = end; tail > start; tail--) {
-              final shortened = '${line(start, tail)}…';
-              if (fits(shortened)) return shortened;
-            }
-          }
-          return line(start, end);
-        }
-
-        final split = lineEnd(0);
-        if (split > 0) {
-          final end = twoLines ? lineEnd(split) : split;
-          if (end > split) {
-            text = '${line(0, split)}\n${lastLine(split, end)}';
-            lines = 2;
-          } else {
-            text = lastLine(0, split);
-          }
-        }
-      }
-      painter.dispose();
-      return Text(
-        text,
-        maxLines: lines,
-        softWrap: false,
-        style: _style,
-        overflow: TextOverflow.ellipsis,
-      );
-    },
-  );
 }

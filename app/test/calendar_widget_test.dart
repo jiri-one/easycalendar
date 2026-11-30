@@ -449,6 +449,16 @@ void main() {
   Finder chip(String title) => find.byWidgetPredicate(
     (widget) => widget is EventChip && widget.event.title == title,
   );
+  Finder monthTitleLines(String title) => find.descendant(
+    of: chip(title),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is Text && widget.style?.fontWeight == FontWeight.w600,
+    ),
+  );
+  List<String> monthTitle(WidgetTester tester, String title) => [
+    for (final line in tester.widgetList<Text>(monthTitleLines(title)))
+      line.data!,
+  ];
   Finder hourTick(String time) => find.byWidgetPredicate(
     (widget) =>
         widget is Text && widget.data == time && widget.style?.fontSize == 12,
@@ -1008,39 +1018,32 @@ void main() {
             firstWeekday: DateTime.monday,
           ),
         );
-        Finder textOf(String title) => find.descendant(
-          of: chip(title),
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Text &&
-                widget.data?.startsWith(title.split(' ').first) == true,
-          ),
-        );
         const long = 'Doručování dokumentů';
-        final longText = tester.widget<Text>(textOf(long));
+        final longLine = monthTitleLines(long).first;
+        final longText = tester.widget<Text>(longLine);
         expect(longText.maxLines, 1);
         expect(longText.overflow, TextOverflow.ellipsis);
-        final longParagraph = tester.renderObject<RenderParagraph>(
-          textOf(long),
-        );
+        final longParagraph = tester.renderObject<RenderParagraph>(longLine);
         if (size.width == 640) {
           expect(longParagraph.didExceedMaxLines, isTrue);
-          final short = textOf('Skulkyho narozeniny');
-          final single = tester.renderObject<RenderParagraph>(
-            short.hitTestable(),
-          );
-          expect(single.maxLines, 1);
-          expect(single.didExceedMaxLines, isTrue);
+          final short = monthTitleLines('Skulkyho narozeniny').hitTestable();
+          expect(short, findsWidgets);
+          for (final line in tester.renderObjectList<RenderParagraph>(short)) {
+            expect(line.maxLines, 1);
+            expect(line.didExceedMaxLines, isTrue);
+          }
         }
         const words = 'Den boje za svobodu';
-        final title = tester.widget<Text>(textOf(words));
         if (size.width == 640) {
-          expect(title.maxLines, 2);
-          final lines = title.data!.replaceAll('…', '').split('\n');
-          expect(lines, hasLength(2));
-          expect(words.startsWith(lines.join(' ')), isTrue);
-          expect(words.split(' '), contains(lines.last.split(' ').last));
-          final paragraph = tester.renderObject<RenderParagraph>(textOf(words));
+          final lines = monthTitle(tester, words);
+          expect(lines.length, greaterThan(1));
+          expect(words.startsWith(lines.join(' ').replaceAll('…', '')), isTrue);
+          expect(
+            words.split(' '),
+            contains(lines.last.split(' ').last.replaceAll('…', '')),
+          );
+          final first = monthTitleLines(words).first;
+          final paragraph = tester.renderObject<RenderParagraph>(first);
           expect(paragraph.didExceedMaxLines, isFalse);
           final marker = find.descendant(
             of: chip(words),
@@ -1052,7 +1055,7 @@ void main() {
               )
               .single;
           final firstMid =
-              tester.getTopLeft(textOf(words)).dy +
+              tester.getTopLeft(first).dy +
               (firstLine.top + firstLine.bottom) / 2;
           expect(tester.getCenter(marker).dy, closeTo(firstMid, 4));
         }
@@ -1061,6 +1064,212 @@ void main() {
       });
     }
   }
+
+  final wrapCalendar = CalendarInfo(
+    href: _local.resolve('personal/'),
+    name: 'Kalendář',
+  );
+  CalendarEvent wrapEvent(String title, int day, {int? hour, int days = 1}) {
+    final date = DateTime.utc(2026, 11, day, hour ?? 0);
+    return CalendarEvent(
+      calendar: wrapCalendar,
+      start: date,
+      end: hour == null
+          ? DateTime.utc(2026, 11, day + days)
+          : date.add(const Duration(hours: 1)),
+      allDay: hour == null,
+      title: title,
+    );
+  }
+
+  final november = DateTime.utc(2026, 11, 2);
+  Future<void> wrapMonth(
+    WidgetTester tester,
+    List<CalendarEvent> events, {
+    required int zoom,
+    required double points,
+    DateTime? first,
+  }) => _paint(
+    tester,
+    Scaffold(
+      body: MonthView(
+        first: first ?? november,
+        selected: first ?? november,
+        today: november,
+        events: events,
+        zoom: zoom,
+        onSelect: (_) {},
+        onEvent: (_, _) {},
+      ),
+    ),
+    desktop: DesktopAppearance(
+      family: _fontName,
+      points: points,
+      timeLocale: 'cs_CZ.UTF-8',
+      firstWeekday: DateTime.monday,
+    ),
+  );
+
+  for (final (width, points) in [
+    (1440.0, 12.0),
+    (1600.0, 18.0),
+    (640.0, 18.0),
+  ]) {
+    final tag = '${width.toInt()}-${points.toInt()}pt';
+    testWidgets('month titles use the extra zoom height at $tag', (
+      tester,
+    ) async {
+      await _size(tester, Size(width, 840));
+      final (early, late) = width == 640
+          ? ('Den boje za mír a za lepší svět', 'Jít do lesa a pak zase zpět')
+          : (
+              'Den boje za svobodu a demokracii s večerním setkáním na náměstí',
+              'Elinka do Taškentu na návštěvu a potom večer zpátky domů za rodinou',
+            );
+      final events = [
+        for (var day = -5; day < 37; day++)
+          wrapEvent(
+            '${day < 9 ? early : late} ${day + 6}',
+            day,
+            hour: day.isEven ? 11 : null,
+          ),
+      ];
+      const zoomedIn = 8;
+      const zoomedOut = 1;
+      await wrapMonth(
+        tester,
+        events,
+        zoom: zoomedIn,
+        points: points,
+        first: leadingWeek,
+      );
+      expect(find.byType(EventChip), findsNWidgets(events.length));
+      for (final event in events) {
+        final lines = monthTitle(tester, event.title);
+        expect(lines.length, greaterThan(1));
+        expect(lines.join(' '), event.title);
+        for (final line in tester.renderObjectList<RenderParagraph>(
+          monthTitleLines(event.title),
+        )) {
+          expect(line.didExceedMaxLines, isFalse, reason: event.title);
+        }
+      }
+      final timed = find.descendant(
+        of: chip(events[1].title),
+        matching: find.text('11:00'),
+      );
+      expect(timed, width == 640 ? findsNothing : findsOneWidget);
+      expect(find.text('+1'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _shot(tester, 'month-titles-in-$tag');
+
+      await wrapMonth(
+        tester,
+        events,
+        zoom: zoomedOut,
+        points: points,
+        first: leadingWeek,
+      );
+      expect(find.byType(EventChip), findsNWidgets(events.length));
+      expect(find.text('+1'), findsNothing);
+      for (final event in events) {
+        expect(monthTitle(tester, event.title).join(' '), isNot(event.title));
+      }
+      expect(tester.takeException(), isNull);
+      await _shot(tester, 'month-titles-out-$tag');
+    });
+  }
+
+  testWidgets('month gives three ranked events one line before wrapping', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1440, 460));
+    const first = 'Kontrola vozidla a výměna předních brzd v servisu';
+    const second = 'Odpolední schůzka v knihovně a setkání s organizátory';
+    const third = 'Celodenní návštěva přátel z Olomouce a okolí';
+    final events = [
+      wrapEvent(third, 3),
+      wrapEvent(second, 3, hour: 13),
+      wrapEvent(first, 3, hour: 9),
+    ];
+    await wrapMonth(tester, events, zoom: 3, points: 12);
+    expect(monthTitle(tester, first), hasLength(2));
+    expect(monthTitle(tester, second), hasLength(1));
+    expect(monthTitle(tester, third), hasLength(1));
+    expect(find.text('+1'), findsNothing);
+    expect(
+      tester.getBottomLeft(chip(first)).dy,
+      lessThan(tester.getTopLeft(chip(second)).dy),
+    );
+    expect(
+      tester.getBottomLeft(chip(second)).dy,
+      lessThan(tester.getTopLeft(chip(third)).dy),
+    );
+    await _shot(tester, 'month-ranked-three');
+
+    await wrapMonth(tester, events, zoom: 1, points: 12);
+    expect(chip(first), findsOneWidget);
+    expect(chip(second), findsNothing);
+    expect(chip(third), findsNothing);
+    expect(find.text('+2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _shot(tester, 'month-ranked-overflow');
+  });
+
+  testWidgets('month keeps a spanning bar aligned beside wrapped titles', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 760));
+    const before = 'Jít s lidmi do kina dnes';
+    const after = 'Den boje za mír';
+    const bar = 'Návštěva delegace a několik dnů společného programu v Plzni';
+    const overlong = 'Nejnezobhospodařovávatelnější pole';
+    await wrapMonth(
+      tester,
+      [
+        wrapEvent(before, 3, hour: 9),
+        wrapEvent('Čaj', 4, hour: 12),
+        wrapEvent(bar, 3, days: 2),
+        wrapEvent(after, 4),
+        wrapEvent(overlong, 5),
+      ],
+      zoom: 8,
+      points: 18,
+    );
+    expect(monthTitle(tester, before).join(' '), before);
+    expect(monthTitle(tester, after).join(' '), after);
+    for (final title in [before, after]) {
+      for (final line in tester.renderObjectList<RenderParagraph>(
+        monthTitleLines(title),
+      )) {
+        expect(line.didExceedMaxLines, isFalse, reason: title);
+      }
+    }
+    final barTitle = find.descendant(of: chip(bar), matching: find.text(bar));
+    final barParagraph = tester.renderObject<RenderParagraph>(barTitle);
+    expect(barParagraph.maxLines, 1);
+    expect(barParagraph.didExceedMaxLines, isTrue);
+    final barRect = tester.getRect(chip(bar));
+    final beforeRect = tester.getRect(chip(before));
+    final afterRect = tester.getRect(chip(after));
+    expect(barRect.left, beforeRect.left);
+    expect(barRect.right, closeTo(afterRect.right, 0.01));
+    expect(beforeRect.bottom, lessThan(barRect.top));
+    expect(afterRect.top, greaterThan(barRect.bottom));
+    final longLines = monthTitleLines(overlong);
+    expect(longLines, findsNWidgets(2));
+    expect(
+      tester.renderObject<RenderParagraph>(longLines.first).didExceedMaxLines,
+      isTrue,
+    );
+    expect(
+      tester.widget<Text>(longLines.first).overflow,
+      TextOverflow.ellipsis,
+    );
+    expect(tester.widget<Text>(longLines.last).data, 'pole');
+    expect(tester.takeException(), isNull);
+    await _shot(tester, 'month-bar-and-wrapped-titles-640-18pt');
+  });
 
   testWidgets(
     'wheel and keyboard zoom preserve the week time and save each grid level',
@@ -1549,7 +1758,7 @@ void main() {
       ),
       locale: const Locale('en'),
     );
-    await tester.tap(find.text('Project review').hitTestable().last);
+    await tester.tap(chip('Project review').hitTestable().last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Edit event').hitTestable().last);
     await tester.pumpAndSettle();
@@ -1603,7 +1812,7 @@ void main() {
       locale: const Locale('en'),
       desktop: const DesktopAppearance(points: 18, timeLocale: 'cs_CZ'),
     );
-    await tester.tap(find.text('Project review'));
+    await tester.tap(chip('Project review'));
     await tester.pumpAndSettle();
     expect(find.text('Attendees'), findsOneWidget);
     final maybe = find.widgetWithText(OutlinedButton, 'Maybe');
@@ -1722,7 +1931,7 @@ void main() {
     expect(find.byType(MonthView), findsOneWidget);
     expect(find.text('Září 2026'), findsNWidgets(2));
     expect(find.text('Po'), findsOneWidget);
-    expect(find.text('Plánování sprintu'), findsOneWidget);
+    expect(chip('Plánování sprintu'), findsOneWidget);
     expect(find.text('Kalendáře'), findsOneWidget);
     final more = find.textContaining(RegExp(r'^\+\d+$'));
     expect(more, findsWidgets);
@@ -1739,7 +1948,7 @@ void main() {
     await _shot(tester, 'overflow');
     await tester.tap(find.byTooltip('Zavřít'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Konzultace k rozpočtu'));
+    await tester.tap(chip('Konzultace k rozpočtu'));
     await tester.pumpAndSettle();
     expect(find.byType(EventDetails), findsOneWidget);
     expect(find.text('Zítra, 14:00–15:00'), findsOneWidget);
@@ -2087,10 +2296,10 @@ void main() {
       await tapText(tester, 'Smazat událost');
       await tapText(tester, 'Všechny události');
       expect(find.text('Událost smazána'), findsOneWidget);
-      expect(find.text('Týdenní porada'), findsNothing);
+      expect(chip('Týdenní porada'), findsNothing);
       await _shot(tester, 'undo');
       await tapText(tester, 'Zpět');
-      expect(find.text('Týdenní porada'), findsWidgets);
+      expect(chip('Týdenní porada'), findsWidgets);
       expect(writes, hasLength(2));
 
       await openEditor(tester, 'Týdenní porada');
@@ -2108,7 +2317,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(writes.last, ('only', false, null));
 
-      await tester.tap(find.text('Den české státnosti').hitTestable().first);
+      await tester.tap(chip('Den české státnosti').hitTestable().first);
       await tester.pumpAndSettle();
       expect(
         find.text(
@@ -2136,7 +2345,7 @@ void main() {
       ),
     );
     Future<void> dragFromEvent(String title, Offset target) async {
-      final from = tester.getCenter(find.text(title).hitTestable().first);
+      final from = tester.getCenter(chip(title).hitTestable().first);
       final drag = await tester.startGesture(
         from,
         kind: PointerDeviceKind.mouse,
@@ -2291,12 +2500,14 @@ void main() {
           closeTo(points * 4 / 3, 0.001),
         );
         if (points == 18 && !full) {
-          final title = find
-              .descendant(of: month, matching: find.text('Týdenní porada'))
-              .hitTestable();
-          final paragraph = tester.renderObject<RenderParagraph>(title.first);
-          expect(paragraph.maxLines, 1);
-          expect(paragraph.didExceedMaxLines, isTrue);
+          final title = monthTitleLines('Týdenní porada').hitTestable();
+          expect(title, findsWidgets);
+          for (final paragraph in tester.renderObjectList<RenderParagraph>(
+            title,
+          )) {
+            expect(paragraph.maxLines, 1);
+            expect(paragraph.didExceedMaxLines, isTrue);
+          }
         }
         await _shot(tester, 'month-$tag');
 
