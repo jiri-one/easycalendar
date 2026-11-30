@@ -204,5 +204,31 @@
         "type": "int"
       }
     }
-  }
+  },
+  "importCalendarFile": "Import .ics File",
+  "importAction": "Import",
+  "exportCalendarFile": "Export Calendar",
+  "exportEventFile": "Export Event",
+  "exportAction": "Export",
+  "importCompleted": "Imported calendar resources: {count}",
+  "importStopped": "Import stopped. {count} calendar resources were saved.",
+  "invalidCalendarFile": "The .ics file could not be read.",
+  "@importCompleted": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@importStopped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "manageCalendars": "Manage Calendars",
+  "createCalendar": "Create Calendar",
+  "newCalendarName": "New calendar name",
+  "calendarHomeRequired": "Connect using the CalDAV server address to create calendars."
 }

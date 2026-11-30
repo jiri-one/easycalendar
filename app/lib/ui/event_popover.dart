@@ -52,11 +52,18 @@ Future<T?> calendarPopover<T>(
 }
 
 class EventDetails extends StatelessWidget {
-  const EventDetails(this.event, this.today, {super.key, this.onEdit});
+  const EventDetails(
+    this.event,
+    this.today, {
+    super.key,
+    this.onEdit,
+    this.onExport,
+  });
 
   final CalendarEvent event;
   final DateTime today;
   final ValueChanged<CalendarEvent>? onEdit;
+  final ValueChanged<CalendarEvent>? onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -115,16 +122,34 @@ class EventDetails extends StatelessWidget {
           if (event.calendar.readOnly) ...[
             const SizedBox(height: 12),
             _Detail(Icons.lock_outline, l10n.calendar, l10n.readOnlyEvent),
-          ] else if (event.source?.uid != null && onEdit != null) ...[
+          ],
+          if (event.source case final source?) ...[
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () {
-                final edit = onEdit!;
-                Navigator.pop(context);
-                edit(event);
-              },
-              icon: const Icon(Icons.edit_outlined),
-              label: Text(l10n.editEvent),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (!event.calendar.readOnly &&
+                    source.uid != null &&
+                    onEdit != null)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      onEdit!(event);
+                    },
+                    icon: const Icon(Icons.edit_outlined),
+                    label: Text(l10n.editEvent),
+                  ),
+                if (onExport != null)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      onExport!(event);
+                    },
+                    icon: const Icon(Icons.save_alt),
+                    label: Text(l10n.exportEventFile),
+                  ),
+              ],
             ),
           ],
         ],

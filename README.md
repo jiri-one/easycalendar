@@ -10,7 +10,10 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 - Sync on startup, every five minutes and on demand with F5 or Ctrl+R. The SQLite cache stores the iCalendar resource and its ETag. Edits use the current server copy and a conditional write.
 - Client-side recurrence, exceptions and all-day dates, with timed events shown in the system time zone.
 - Online event editing, recurring series scopes, drag-to-move and deletion with undo. Use **Ctrl+N** or select an empty date or time slot to create an event.
-- Preset and custom reminders, including reminders at a chosen time before an all-day event. Configure defaults for new events from the main menu.
+- Preset and custom reminders, including reminders at a chosen time before an all-day event. Configure defaults for new events in Settings.
+- Settings (`Ctrl+,`) offer independent interface language, date and time formats, first weekday, week numbers and font. The system defaults use Linux desktop font settings and the LC_MESSAGES and LC_TIME locale categories. Monday-first weeks use ISO 8601 numbering. Other starts use the date locale's minimum number of days in the first week.
+- The agenda has a pinned week bar with day selection and week navigation. Its collapsed state is saved.
+- Import .ics files from the menu or drop them onto the window. Each imported event or series gets a new UID. Export an event or series from its details, or a calendar from the menu. Use F8 to create calendars and change visibility.
 
 ## Build and run
 
@@ -37,12 +40,12 @@ flutter test
 ./integration_test_server/server.sh stop
 ```
 
-The integration tests use rootless Podman and a synthetic account at `127.0.0.1:18142`. Run the script with `reset` to recreate its database. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase2` to `flutter test`. These captures use Noto Sans from `/usr/share/fonts/noto`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
+The integration tests use rootless Podman and a synthetic account at `127.0.0.1:18142`. Run the script with `reset` to recreate its database. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase3` to `flutter test`. These captures use Liberation Sans from `/usr/share/fonts/liberation`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
 
 ## Limits
 
 Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
-Unknown custom time zones display in the system time zone. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. Complex rules are preserved as iCalendar and some series changes require a compatible recurrence pattern. Calendar management and import/export are outside this release.
+Unknown custom time zones display in the system time zone. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. Complex rules are preserved as iCalendar and some series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache. Calendar creation requires a server or principal URL. Renaming, changing color and deleting server calendars require conditional collection writes, which DAViCal Go does not support.
 
 GPL-3.0. See [LICENSE](LICENSE).

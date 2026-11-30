@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as path;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
+import '../core/calendar_file.dart';
+import '../platform/desktop.dart';
 import '../core/calendar_time.dart';
 import '../core/event_index.dart';
 import '../core/event_edit.dart';
@@ -14,6 +19,8 @@ import 'event_editor.dart';
 import 'event_reminders.dart';
 import 'calendar_views.dart';
 import 'calendar_display.dart';
+import 'calendar_file_dialog.dart';
+import 'calendar_management.dart';
 import 'settings_screen.dart';
 import 'event_popover.dart';
 import 'presentation.dart';
@@ -53,6 +60,10 @@ class CalendarScreen extends StatefulWidget {
     this.statusDetail,
     this.notice,
     this.editing,
+    this.importFile,
+    this.exportCalendar,
+    this.createCalendar,
+    this.setCalendarVisibility,
   });
 
   final EventIndex index;
@@ -65,6 +76,11 @@ class CalendarScreen extends StatefulWidget {
   final String? statusDetail;
   final String? notice;
   final CalendarEditing? editing;
+  final Future<int> Function(Uri calendar, List<int> bytes)? importFile;
+  final Future<String> Function(Uri calendar)? exportCalendar;
+  final Future<CalendarInfo> Function(String name)? createCalendar;
+  final Future<void> Function(Uri calendar, bool visible)?
+  setCalendarVisibility;
 
   @override
   CalendarScreenState createState() => CalendarScreenState();
@@ -80,6 +96,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   int _agendaNavigation = 0;
   final _agenda = GlobalKey<AgendaViewState>();
   bool _agendaSaving = false;
+  bool _usingFiles = false;
   Timer? _clock;
   (EventIndex, DateTime, DateTime)? _eventRange;
   List<CalendarEvent> _visibleEvents = [];
@@ -168,6 +185,104 @@ class CalendarScreenState extends State<CalendarScreen> {
         event,
         _today,
         onEdit: widget.editing == null ? null : _edit,
+        onExport: widget.exportCalendar == null ? null : _exportEvent,
+      ),
+    ),
+  );
+
+  Future<void> importCalendar([String? dropped]) async {
+    if (_usingFiles || ModalRoute.of(context)?.isCurrent != true) return;
+    final save = widget.importFile;
+    if (save == null) return;
+    final l = Dates(context).l10n;
+    final calendars = _writable;
+    if (calendars.isEmpty) {
+      _dialog(l.importCalendarFile, Text(l.noWritableCalendar));
+      return;
+    }
+    _usingFiles = true;
+    try {
+      final filename = dropped ?? await chooseCalendarFile();
+      if (filename == null || !mounted) return;
+      final bytes = await File(filename).readAsBytes();
+      importCalendarObjects(bytes);
+      if (!mounted) return;
+      final count = await editDialog<int>(
+        context,
+        CalendarFileDialog(
+          title: l.importCalendarFile,
+          action: l.importAction,
+          calendars: calendars,
+          selected: widget.editing?.lastCalendar,
+          filename: path.basename(filename),
+          run: (calendar) => save(calendar.href, bytes),
+        ),
+      );
+      if (mounted && count != null) {
+        _dialog(l.importCalendarFile, Text(l.importCompleted(count)));
+      }
+    } on Exception {
+      if (mounted) _dialog(l.importCalendarFile, Text(l.invalidCalendarFile));
+    } finally {
+      _usingFiles = false;
+    }
+  }
+
+  Future<bool?> _saveFile(String title, List<int> bytes) async {
+    final name = title.replaceAll(RegExp(r'[/\\\x00-\x1f]'), '_').trim();
+    final target = await chooseCalendarFile(
+      exportName: '${name.isEmpty ? 'calendar' : name}.ics',
+    );
+    if (target == null) return null;
+    final staging = await Directory(path.dirname(target))
+        .createTemp('.easycalendar-');
+    try {
+      final file = File(path.join(staging.path, 'export.ics'));
+      await file.writeAsBytes(bytes, flush: true);
+      await file.rename(target);
+    } finally {
+      await staging.delete(recursive: true);
+    }
+    return true;
+  }
+
+  Future<void> _exportEvent(CalendarEvent event) async {
+    final l = Dates(context).l10n;
+    try {
+      await _saveFile(eventTitle(event, l), event.source!.resource.bytes);
+    } on Exception {
+      if (mounted) _dialog(l.exportEventFile, Text(l.storageError));
+    }
+  }
+
+  Future<void> _exportCalendar() async {
+    final l = Dates(context).l10n;
+    if (widget.calendars.isEmpty) {
+      _dialog(l.exportCalendarFile, Text(l.noCalendars));
+      return;
+    }
+    await editDialog<bool>(
+      context,
+      CalendarFileDialog(
+        title: l.exportCalendarFile,
+        action: l.exportAction,
+        calendars: widget.calendars,
+        selected: widget.editing?.lastCalendar,
+        run: (calendar) async {
+          final data = await widget.exportCalendar!(calendar.href);
+          return _saveFile(calendar.name, utf8.encode(data));
+        },
+      ),
+    );
+  }
+
+  void _manageCalendars() => unawaited(
+    editDialog<void>(
+      context,
+      CalendarManagement(
+        calendars: widget.calendars,
+        create: widget.createCalendar!,
+        setVisible: widget.setCalendarVisibility!,
       ),
     ),
   );
@@ -598,6 +713,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     final entries = [
       (l.menu, 'F10'),
       (l.sidebar, 'F9'),
+      if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
       (l.sync, 'F5 / Ctrl+R'),
       if (widget.editing != null) (l.newEvent, 'Ctrl+N'),
       (l.close, 'Ctrl+Q / Ctrl+W'),
@@ -684,7 +800,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         if (dates.weekNumbers) l.weekNumberLabel(dates.weekNumber(first)),
         dates.period(first, shiftDays(last, -1)),
       ].join(' · '),
-      CalendarView.agenda => dates.period(week, shiftDays(week, 6)),
+      CalendarView.agenda => dates.capitalized(dates.monthYear(_selected)),
     };
 
     final displayed = _pendingDeletes.isEmpty
@@ -758,6 +874,8 @@ class CalendarScreenState extends State<CalendarScreen> {
         const SingleActivator(LogicalKeyboardKey.comma, control: true):
             _openSettings,
         const SingleActivator(LogicalKeyboardKey.f9): _toggleSidebar,
+        if (widget.createCalendar != null)
+          const SingleActivator(LogicalKeyboardKey.f8): _manageCalendars,
         const SingleActivator(LogicalKeyboardKey.f5): widget.sync,
         const SingleActivator(LogicalKeyboardKey.keyR, control: true):
             widget.sync,
@@ -897,6 +1015,26 @@ class CalendarScreenState extends State<CalendarScreen> {
                             leadingIcon: const Icon(Icons.settings_outlined),
                             child: Text(l.settings),
                           ),
+                          if (widget.createCalendar != null)
+                            MenuItemButton(
+                              onPressed: _manageCalendars,
+                              leadingIcon: const Icon(
+                                Icons.calendar_month_outlined,
+                              ),
+                              child: Text(l.manageCalendars),
+                            ),
+                          if (widget.importFile != null)
+                            MenuItemButton(
+                              onPressed: importCalendar,
+                              leadingIcon: const Icon(Icons.file_open_outlined),
+                              child: Text(l.importCalendarFile),
+                            ),
+                          if (widget.exportCalendar != null)
+                            MenuItemButton(
+                              onPressed: _exportCalendar,
+                              leadingIcon: const Icon(Icons.save_alt),
+                              child: Text(l.exportCalendarFile),
+                            ),
                           MenuItemButton(
                             onPressed: widget.openAccount,
                             leadingIcon: const Icon(Icons.person_outline),

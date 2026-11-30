@@ -145,5 +145,17 @@
   "expandAgendaWeek": "Zobrazit lištu týdne",
   "collapseAgendaWeek": "Skrýt lištu týdne",
   "previousWeek": "Předchozí týden",
-  "nextWeek": "Následující týden"
+  "nextWeek": "Následující týden",
+  "importCalendarFile": "Importovat soubor .ics",
+  "importAction": "Importovat",
+  "exportCalendarFile": "Exportovat kalendář",
+  "exportEventFile": "Exportovat událost",
+  "exportAction": "Exportovat",
+  "importCompleted": "Importované položky kalendáře: {count}",
+  "importStopped": "Import se zastavil. Uložené položky kalendáře: {count}.",
+  "invalidCalendarFile": "Soubor .ics se nepodařilo načíst.",
+  "manageCalendars": "Spravovat kalendáře",
+  "createCalendar": "Vytvořit kalendář",
+  "newCalendarName": "Název nového kalendáře",
+  "calendarHomeRequired": "Pro vytváření kalendářů se připojte pomocí adresy serveru CalDAV."
 }

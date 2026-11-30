@@ -17,6 +17,7 @@ enum CalendarError {
   protocol,
   origin,
   noCalendars,
+  calendarHomeRequired,
   secret,
   noPassword,
   storage,
@@ -104,14 +105,28 @@ class CalendarService {
     }),
   );
 
-  Future<void> write(
+  Future<CalendarInfo> createCalendar(Account account, String name) => _ordered(
+    () => _network(() async {
+      final calendar = await (await _client(account)).createCalendar(name);
+      try {
+        await cache.saveCalendars([calendar]);
+      } on Exception {
+        throw CalendarError.writeNeedsSync;
+      }
+      return calendar;
+    }),
+  );
+
+  Future<T> write<T>(
     Account account,
     tz.Location zone,
-    Future<void> Function(EventWriter) operation,
+    Future<T> Function(EventWriter) operation,
   ) => _ordered(
     () => _network(() async {
       try {
-        await operation(EventWriter(cache, await _client(account), zone));
+        return await operation(
+          EventWriter(cache, await _client(account), zone),
+        );
       } on UnsupportedEventEdit {
         throw CalendarError.unsupportedEdit;
       } on PartialCalendarWrite {
@@ -136,6 +151,12 @@ class CalendarService {
         throw CalendarError.authentication;
       }
       if (error.operation == 'origin') throw CalendarError.origin;
+      if (error.operation == 'MKCALENDAR verification') {
+        throw CalendarError.writeNeedsSync;
+      }
+      if (error.operation == 'calendar home required') {
+        throw CalendarError.calendarHomeRequired;
+      }
       if (error.operation == 'calendar discovery') {
         throw CalendarError.noCalendars;
       }

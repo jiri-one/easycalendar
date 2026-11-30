@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import '../core/calendar.dart';
+import '../core/event_edit.dart' show randomCalendarUid;
 
 const dav = 'DAV:';
 const caldav = 'urn:ietf:params:xml:ns:caldav';
@@ -350,6 +351,21 @@ class CalDavClient {
     if (entry == null) return null;
     final direct = _calendar(base, entry);
     if (direct != null) return [direct];
+    final homes = await _homeUrls(base, entry);
+    if (homes.isEmpty) return null;
+
+    final calendars = <Uri, CalendarInfo>{};
+    for (final home in homes) {
+      final (actual, listing) = await _props(home, _discoveryProperties, 1);
+      for (final item in listing.entries) {
+        final calendar = _calendar(actual, item);
+        if (calendar != null) calendars[calendar.href] = calendar;
+      }
+    }
+    return calendars.values.toList();
+  }
+
+  Future<Set<Uri>> _homeUrls(Uri base, DavEntry entry) async {
     final homes = <Uri>{};
     void addHomes(Uri base, DavEntry response) {
       for (final home
@@ -378,17 +394,97 @@ class CalDavClient {
       }
     }
     if (homes.isEmpty) addHomes(base, entry);
-    if (homes.isEmpty) return null;
+    return homes;
+  }
 
-    final calendars = <Uri, CalendarInfo>{};
-    for (final home in homes) {
-      final (actual, listing) = await _props(home, _discoveryProperties, 1);
-      for (final item in listing.entries) {
-        final calendar = _calendar(actual, item);
-        if (calendar != null) calendars[calendar.href] = calendar;
-      }
+  Future<CalendarInfo> createCalendar(String name) async {
+    final Uri base;
+    final DavMultiStatus listing;
+    try {
+      (base, listing) = await _props(account.url, _discoveryProperties, 0);
+    } on DavFailure catch (failure) {
+      if (!const [404, 405, 501].contains(failure.status)) rethrow;
+      return _createAtWellKnown(name);
     }
-    return calendars.values.toList();
+    final entry = listing.entries.firstOrNull;
+    if (entry != null && _calendar(base, entry) != null) {
+      throw const DavFailure('calendar home required');
+    }
+    final homes = entry == null ? <Uri>{} : await _homeUrls(base, entry);
+    if (homes.isEmpty) return _createAtWellKnown(name);
+    return _createCalendar(homes.first, name);
+  }
+
+  Future<CalendarInfo> _createAtWellKnown(String name) async {
+    final (base, listing) = await _props(
+      account.url.resolve('/.well-known/caldav'),
+      _discoveryProperties,
+      0,
+    );
+    final entry = listing.entries.firstOrNull;
+    if (entry == null) throw const DavFailure('calendar discovery');
+    final homes = await _homeUrls(base, entry);
+    if (homes.isEmpty) throw const DavFailure('calendar discovery');
+    return _createCalendar(homes.first, name);
+  }
+
+  Future<CalendarInfo> _createCalendar(Uri home, String name) async {
+    final id = 'easycalendar-${randomCalendarUid()}';
+    final segments = home.pathSegments.toList();
+    if (segments.lastOrNull == '') segments.removeLast();
+    final target = Uri(
+      scheme: home.scheme,
+      host: home.host,
+      port: home.port,
+      pathSegments: ['', ...segments, id, ''],
+    );
+
+    const condition = ResourcePrecondition.newResource();
+    final body =
+        '<C:mkcalendar $_namespaces><D:set><D:prop>'
+        '<D:displayname>${_escape(name)}</D:displayname>'
+        '<C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>'
+        '</D:prop></D:set></C:mkcalendar>';
+    for (var attempt = 0; ; attempt++) {
+      final http.Response response;
+      try {
+        (_, response) = await _request(
+          'MKCALENDAR',
+          target,
+          headers: condition.headers,
+          body: body,
+          redirectsAllowed: false,
+        );
+      } on Exception catch (error) {
+        if (attempt == 0 &&
+            (error is TimeoutException || error is http.ClientException)) {
+          continue;
+        }
+        rethrow;
+      }
+      if (response.statusCode == 201 ||
+          attempt > 0 && const [405, 412].contains(response.statusCode)) {
+        return _createdCalendar(target);
+      }
+      condition.checkStatus(response.statusCode);
+      throw DavFailure('MKCALENDAR', status: response.statusCode);
+    }
+  }
+
+  Future<CalendarInfo> _createdCalendar(Uri target) async {
+    try {
+      final (actual, properties) = await _props(
+        target,
+        _discoveryProperties,
+        0,
+      );
+      final entry = properties.entries.firstOrNull;
+      final saved = entry == null ? null : _calendar(actual, entry);
+      if (saved != null && saved.href.path == target.path) return saved;
+    } on Exception {
+      throw const DavFailure('MKCALENDAR verification');
+    }
+    throw const DavFailure('MKCALENDAR verification');
   }
 
   Uri _resourceHref(Uri calendar, Uri base, String href) {

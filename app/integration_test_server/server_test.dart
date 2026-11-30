@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_file.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
@@ -96,6 +97,41 @@ void main() {
     httpClient.close();
     await cache.close();
     await fixture.close();
+  });
+
+  test('creates an empty calendar with MKCALENDAR and discovers it', () async {
+    const name = 'Nový pracovní kalendář';
+    final methods = <String>[];
+    final tracked = _InterceptedClient(httpClient, (request) async {
+      methods.add(request.method);
+      if (request.method == 'MKCALENDAR') {
+        expect(request.headers['If-None-Match'], '*');
+        fixture.written.add(request.url);
+      }
+    });
+    final managed = CalDavClient(tracked, client.account, _password);
+    final calendar = await managed.createCalendar(name);
+    expect(calendar.name, name);
+    expect(calendar.readOnly, isFalse);
+    expect(methods, containsAllInOrder(['PROPFIND', 'MKCALENDAR', 'PROPFIND']));
+    expect((await client.listEtags(calendar.href)).items, isEmpty);
+    await sync.run();
+    expect(
+      (await cache.calendars())
+          .where((item) => item.href == calendar.href)
+          .single
+          .name,
+      name,
+    );
+    await cache.setVisible(calendar.href, false);
+    await sync.run();
+    expect(
+      (await cache.calendars())
+          .where((item) => item.href == calendar.href)
+          .single
+          .visible,
+      isFalse,
+    );
   });
 
   test('discovers calendars via root, well-known and a direct URL using Basic auth', () async {
@@ -659,6 +695,88 @@ void main() {
       expect(await client.getResource(personal, href), isNull);
     },
   );
+
+  test('imports new resources and exports the calendar with its overrides and alarms', () async {
+    final original = vcalendar(
+      vevent('import-master', [
+        'SUMMARY:Existing UID',
+        'DTSTART:20260323T090000Z',
+      ]),
+    );
+    final existing = await fixture.put(personal, 'phase3-original', original);
+    await sync.run();
+    final data = vcalendar([
+      'METHOD:PUBLISH',
+      ...vevent('import-master', [
+        'SUMMARY:Phase 3 imported series',
+        'DTSTART:20260324T090000Z',
+        'DURATION:PT1H',
+        'RRULE:FREQ=WEEKLY;COUNT=3',
+        'X-MOZ-GENERATION:2',
+      ]),
+      ...vevent('import-master', [
+        'RECURRENCE-ID:20260331T090000Z',
+        'DTSTART:20260331T093000Z',
+        'DURATION:PT1H',
+        'SUMMARY:Phase 3 imported override',
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:-PT15M',
+        'DESCRIPTION:Reminder',
+        'X-KASHCAL-ALARM:keep',
+        'END:VALARM',
+      ]),
+      ...vevent('import-personal', [
+        'SUMMARY:Phase 3 imported one-off',
+        'DTSTART;VALUE=DATE:20260401',
+      ]),
+    ]);
+    final methods = <String>[];
+    final tracked = _InterceptedClient(httpClient, (request) async {
+      if (request.method == 'PUT') {
+        expect(request.headers['If-None-Match'], '*');
+        expect(request.headers['If-Match'], isNull);
+        expect(request.url, isNot(existing));
+        fixture.written.add(request.url);
+      }
+      methods.add(request.method);
+    });
+    final writer = EventWriter(
+      cache,
+      CalDavClient(tracked, client.account, _password),
+      prague,
+    );
+    expect(await writer.importFile(personal, utf8.encode(data)), 2);
+    expect(methods, ['GET', 'PUT', 'GET', 'GET', 'PUT', 'GET']);
+    expect((await client.getResource(personal, existing))?.raw, original);
+    final stored = (await cache.snapshot()).resources.where(
+      (item) => item.calendar == personal,
+    );
+    final export = IcalDocument.parse(calendarExport(stored));
+    final events = export.calendars.single.components('VEVENT');
+    final series = events.singleWhere(
+      (event) => event.property('SUMMARY')?.text == 'Phase 3 imported series',
+    );
+    final exception = events.singleWhere(
+      (event) => event.property('RECURRENCE-ID') != null,
+    );
+    expect(series.property('UID')?.rawValue, isNot('import-master'));
+    expect(series.property('X-MOZ-GENERATION')?.rawValue, '2');
+    expect(
+      exception.property('UID')?.rawValue,
+      series.property('UID')?.rawValue,
+    );
+    expect(
+      exception
+          .components('VALARM')
+          .single
+          .property('X-KASHCAL-ALARM')
+          ?.rawValue,
+      'keep',
+    );
+    expect(export.calendars.single.property('METHOD'), isNull);
+    await compareExpansion('Phase 3 imported');
+  });
 
   test('moves a weekly rule and attached overrides in place from the first occurrence', () async {
     const uid = 'phase3-weekly';

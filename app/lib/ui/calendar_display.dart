@@ -21,5 +21,7 @@ class CalendarDisplay extends InheritedWidget {
 
   @override
   bool updateShouldNotify(CalendarDisplay oldWidget) =>
-      preferences != oldWidget.preferences || desktop != oldWidget.desktop;
+      preferences != oldWidget.preferences ||
+      desktop != oldWidget.desktop ||
+      save != oldWidget.save;
 }

@@ -17,6 +17,7 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarError.network => l.writeOffline,
   CalendarError() => calendarErrorText(l, error),
   EventMissing() => l.eventMissing,
+  CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
   _ => l.storageError,

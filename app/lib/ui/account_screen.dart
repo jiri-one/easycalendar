@@ -19,6 +19,7 @@ String calendarErrorText(AppLocalizations l, CalendarError error) =>
       CalendarError.protocol => l.protocolError,
       CalendarError.origin => l.originError,
       CalendarError.noCalendars => l.noCalendars,
+      CalendarError.calendarHomeRequired => l.calendarHomeRequired,
       CalendarError.secret => l.secretError,
       CalendarError.noPassword => l.missingPassword,
       CalendarError.storage => l.storageError,

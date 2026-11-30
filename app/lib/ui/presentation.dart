@@ -106,16 +106,17 @@ class Dates {
     final desktop = display?.desktop;
     final preferences = display?.preferences ?? const CalendarPreferences();
     final ui = Localizations.localeOf(context).toLanguageTag();
-    final system = preferences.formats == CalendarFormats.system
-        ? dateLocale(desktop?.timeLocale)
-        : null;
-    final locale = system ?? ui;
+    final system = dateLocale(desktop?.timeLocale);
+    final useSystemFormats =
+        preferences.formats == CalendarFormats.system && system != null;
+    final locale = useSystemFormats ? system : ui;
     final symbols = DateFormat.yMd(locale).dateSymbols;
+    final systemWeekday = system == null ? null : desktop?.firstWeekday;
     final firstWeekday =
         preferences.firstWeekday.day ??
-        (system == null ? null : desktop?.firstWeekday) ??
-        symbols.FIRSTDAYOFWEEK + 1;
-    final minimumDays = system == null ? null : desktop?.minimumDays;
+        systemWeekday ??
+        DateFormat.yMd(system ?? ui).dateSymbols.FIRSTDAYOFWEEK + 1;
+    final minimumDays = useSystemFormats ? desktop?.minimumDays : null;
     return Dates._(
       AppLocalizations.of(context),
       locale,

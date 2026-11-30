@@ -5,6 +5,7 @@
 #include <langinfo.h>
 #include <locale.h>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -54,9 +55,9 @@ static FlValue* desktop_appearance(GtkWidget* window) {
   const gchar* time_locale = user_locale("LC_TIME");
   fl_value_set_string_take(result, "messages",
                            fl_value_new_string(user_locale("LC_MESSAGES")));
-  fl_value_set_string_take(result, "timeLocale", fl_value_new_string(time_locale));
   locale_t calendar = newlocale(LC_TIME_MASK, time_locale, nullptr);
   if (calendar != nullptr) {
+    fl_value_set_string_take(result, "timeLocale", fl_value_new_string(time_locale));
     // glibc returns the encoded date as a word in the pointer slot.
     auto origin = reinterpret_cast<uintptr_t>(
         nl_langinfo_l(_NL_TIME_WEEK_1STDAY, calendar));
@@ -83,12 +84,77 @@ static FlValue* desktop_appearance(GtkWidget* window) {
   return result;
 }
 
+static void calendar_file_chosen(GtkNativeDialog* dialog, gint response,
+                                 gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  g_autofree gchar* filename = response == GTK_RESPONSE_ACCEPT
+      ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog))
+      : nullptr;
+  g_autofree gchar* path = filename == nullptr
+      ? nullptr
+      : g_filename_to_utf8(filename, -1, nullptr, nullptr, nullptr);
+  g_autoptr(FlValue) value =
+      path == nullptr ? fl_value_new_null() : fl_value_new_string(path);
+  fl_method_call_respond_success(call, value, nullptr);
+  g_object_unref(dialog);
+}
+
+static void choose_calendar_file(GtkWindow* window, FlMethodCall* call, bool save) {
+  auto* dialog = gtk_file_chooser_native_new(
+      nullptr, window, save ? GTK_FILE_CHOOSER_ACTION_SAVE
+                           : GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
+  auto* chooser = GTK_FILE_CHOOSER(dialog);
+  gtk_file_chooser_set_local_only(chooser, TRUE);
+  auto* filter = gtk_file_filter_new();
+  gtk_file_filter_add_pattern(filter, "*.[iI][cC][sS]");
+  gtk_file_filter_set_name(filter, "*.ics");
+  gtk_file_chooser_add_filter(chooser, filter);
+  if (save) {
+    gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
+    FlValue* args = fl_method_call_get_args(call);
+    if (fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
+      gtk_file_chooser_set_current_name(chooser, fl_value_get_string(args));
+    }
+  }
+  gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
+  g_signal_connect(dialog, "response", G_CALLBACK(calendar_file_chosen),
+                   g_object_ref(call));
+  gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+}
+
+static void drag_received(GtkWidget*, GdkDragContext* drag, gint, gint,
+                          GtkSelectionData* selection, guint, guint time,
+                          gpointer data) {
+  g_auto(GStrv) uris = gtk_selection_data_get_uris(selection);
+  g_autofree gchar* host = nullptr;
+  g_autofree gchar* filename =
+      uris == nullptr || uris[0] == nullptr || uris[1] != nullptr
+          ? nullptr : g_filename_from_uri(uris[0], &host, nullptr);
+  g_autofree gchar* path = filename == nullptr
+      ? nullptr
+      : g_filename_to_utf8(filename, -1, nullptr, nullptr, nullptr);
+  const auto size = path == nullptr ? 0 : strlen(path);
+  bool calendar = size > 4 &&
+                  (host == nullptr || g_ascii_strcasecmp(host, "localhost") == 0) &&
+                  g_ascii_strcasecmp(path + size - 4, ".ics") == 0;
+  if (calendar) {
+    g_autoptr(FlValue) value = fl_value_new_string(path);
+    fl_method_channel_invoke_method(FL_METHOD_CHANNEL(data), "dropCalendarFile",
+                                    value, nullptr, nullptr, nullptr);
+  }
+  gtk_drag_finish(drag, calendar, FALSE, time);
+}
+
 static void desktop_method_call(FlMethodChannel*, FlMethodCall* call,
                                 gpointer window) {
   const gchar* method = fl_method_call_get_name(call);
   if (g_str_equal(method, "getAppearance")) {
     g_autoptr(FlValue) value = desktop_appearance(GTK_WIDGET(window));
     fl_method_call_respond_success(call, value, nullptr);
+  } else if (g_str_equal(method, "openCalendarFile") ||
+             g_str_equal(method, "saveCalendarFile")) {
+    choose_calendar_file(GTK_WINDOW(window), call,
+                         g_str_equal(method, "saveCalendarFile"));
   } else if (g_str_equal(method, "getTimeZone")) {
     g_autoptr(GTimeZone) zone = g_time_zone_new_local();
     g_autoptr(FlValue) value =
@@ -182,6 +248,10 @@ static void my_application_activate(GApplication* application) {
   g_object_set_data_full(G_OBJECT(window), "desktop-channel", g_object_ref(channel),
                          g_object_unref);
   g_signal_connect(window, "delete-event", G_CALLBACK(prepare_close), channel);
+  gtk_drag_dest_set(GTK_WIDGET(window), GTK_DEST_DEFAULT_ALL, nullptr, 0,
+                    GDK_ACTION_COPY);
+  gtk_drag_dest_add_uri_targets(GTK_WIDGET(window));
+  g_signal_connect(window, "drag-data-received", G_CALLBACK(drag_received), channel);
 }
 
 static void my_application_class_init(MyApplicationClass* klass) {

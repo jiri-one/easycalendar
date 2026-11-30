@@ -5,8 +5,10 @@ import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
+import '../core/calendar_file.dart';
 import '../core/event_edit.dart';
 import '../core/event_mutation.dart';
+import '../core/icalendar.dart';
 import 'cache.dart';
 import 'caldav.dart';
 
@@ -16,6 +18,11 @@ class EventMissing implements Exception {
 
 class PartialCalendarWrite implements Exception {
   const PartialCalendarWrite();
+}
+
+class CalendarImportStopped implements Exception {
+  const CalendarImportStopped(this.completed);
+  final int completed;
 }
 
 class EventWriter {
@@ -28,16 +35,49 @@ class EventWriter {
 
   Future<void> create(EventDraft draft) async {
     await _writable(draft.calendar);
+    await _create(
+      draft.calendar,
+      (uid) =>
+          utf8.encode(newCalendarEvent(draft, uid, now(), zone).serialize()),
+    );
+  }
+
+  Future<int> importFile(Uri calendar, List<int> bytes) async {
+    await _writable(calendar);
+    final objects = importCalendarObjects(bytes);
+    var completed = 0;
+    for (final object in objects) {
+      try {
+        await _create(
+          calendar,
+          (uid) => utf8.encode(
+            object.withChildren([
+              for (final node in object.children)
+                if (node is IcalComponent && node.name == 'VEVENT')
+                  node.setting('UID', uid)
+                else
+                  node,
+            ]).serialize(),
+          ),
+        );
+      } on Exception {
+        if (completed == 0) rethrow;
+        throw CalendarImportStopped(completed);
+      }
+      completed++;
+    }
+    return completed;
+  }
+
+  Future<void> _create(Uri calendar, List<int> Function(String) build) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final uid = randomCalendarUid();
-      final href = _href(draft.calendar, uid);
-      if (await client.getResource(draft.calendar, href) != null) continue;
-      final bytes = utf8.encode(
-        newCalendarEvent(draft, uid, now(), zone).serialize(),
-      );
+      final href = _href(calendar, uid);
+      if (await client.getResource(calendar, href) != null) continue;
+      final bytes = build(uid);
       final String? etag;
       try {
-        etag = await _insert(draft.calendar, href, bytes);
+        etag = await _insert(calendar, href, bytes);
       } on ResourceConflict {
         if (attempt == 0) continue;
         rethrow;
@@ -45,15 +85,15 @@ class EventWriter {
         if (!_uncertain(error)) rethrow;
         final CalendarResource? actual;
         try {
-          actual = await client.getResource(draft.calendar, href);
+          actual = await client.getResource(calendar, href);
         } on Exception {
           throw const PartialCalendarWrite();
         }
         if (actual == null) rethrow;
-        await cache.applyWrite(draft.calendar, {href: actual});
+        await cache.applyWrite(calendar, {href: actual});
         return;
       }
-      await _refresh(draft.calendar, href, written: (etag, bytes));
+      await _refresh(calendar, href, written: (etag, bytes));
       return;
     }
     throw const ResourceConflict();

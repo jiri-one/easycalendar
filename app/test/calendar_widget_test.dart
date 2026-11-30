@@ -12,6 +12,7 @@ import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
 import 'package:easycalendar/ui/calendar_views.dart';
+import 'package:easycalendar/ui/calendar_management.dart';
 import 'package:easycalendar/ui/event_popover.dart';
 import 'package:easycalendar/ui/event_editor.dart';
 import 'package:easycalendar/data/account_service.dart';
@@ -133,6 +134,13 @@ CalendarSnapshot _sample() {
       ['DTSTART:20260924T193000', 'DURATION:PT2H'],
     ),
     (work, 'Uzávěrka', ['DTSTART;VALUE=DATE:20260925']),
+    (work, 'Kontrola kola', ['DTSTART;VALUE=DATE:20261130']),
+    (
+      personal,
+      'Porada o rozpočtu',
+      ['DTSTART:20261203T103000', 'DURATION:PT1H'],
+    ),
+    (family, 'Návštěva babičky', ['DTSTART;VALUE=DATE:20261205']),
     (family, 'Den české státnosti', ['DTSTART;VALUE=DATE:20260928']),
     (
       personal,
@@ -258,6 +266,8 @@ void main() {
     CalendarEditing? editing,
     GlobalKey<CalendarScreenState>? key,
     DateTime? now,
+    Future<CalendarInfo> Function(String)? createCalendar,
+    Future<void> Function(Uri, bool)? setCalendarVisibility,
   }) {
     final snapshot = _sample();
     return CalendarScreen(
@@ -269,6 +279,8 @@ void main() {
       toggleCalendar: toggle ?? (_, _) {},
       openAccount: () {},
       now: () => now ?? _now,
+      createCalendar: createCalendar,
+      setCalendarVisibility: setCalendarVisibility,
       status: SyncStatus.done,
     );
   }
@@ -844,8 +856,9 @@ void main() {
         );
         expect(find.text('Po ${full ? '30' : '14'}'), findsOneWidget);
         expect(find.text('08:00').hitTestable(), findsOneWidget);
-        if (full)
+        if (full) {
           expect(find.text('Week 49 · 30. 11. – 6. 12. 2026'), findsOneWidget);
+        }
         await _shot(tester, 'week-$tag');
 
         await _press(
@@ -898,6 +911,26 @@ void main() {
         await tapText(tester, 'Done');
         expect(created?.notes, 'Bring the calendar notes.');
         expect(created?.times.start.day, full ? 30 : 16);
+        if (full) {
+          await _press(
+            tester,
+            LogicalKeyboardKey.comma,
+            modifier: LogicalKeyboardKey.controlLeft,
+          );
+          await _shot(tester, 'settings-$tag');
+          await tester.tap(find.byTooltip('Close'));
+          await tester.pumpAndSettle();
+          await _press(
+            tester,
+            LogicalKeyboardKey.digit3,
+            modifier: LogicalKeyboardKey.altLeft,
+          );
+          await _shot(tester, 'agenda-expanded-$tag');
+          await tester.tap(find.byTooltip('Hide week bar'));
+          await tester.pumpAndSettle();
+          await _shot(tester, 'agenda-collapsed-$tag');
+        }
+
         expect(tester.takeException(), isNull);
       });
     }
@@ -939,6 +972,21 @@ void main() {
     );
     expect(find.byType(CalendarSettingsScreen), findsOneWidget);
     await _shot(tester, 'settings-18pt');
+    await tester.tap(find.byTooltip('Date and time format'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'App language');
+    var dates = Dates(tester.element(find.byType(CalendarSettingsScreen)));
+    expect(dates.firstWeekday, DateTime.monday);
+    expect(dates.shortDate(DateTime.utc(2026, 11, 30)), '11/30/2026');
+    await tester.tap(find.byTooltip('First day of the week'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Saturday');
+    dates = Dates(tester.element(find.byType(CalendarSettingsScreen)));
+    expect(dates.firstWeekday, DateTime.saturday);
+    await tester.tap(find.byTooltip('First day of the week'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'System');
+
     await tester.tap(find.byTooltip('Language'));
     await tester.pumpAndSettle();
     await tapText(tester, 'Čeština');
@@ -1043,4 +1091,80 @@ void main() {
       expect(dates.shortDate(DateTime.utc(2026, 11, 30)), '30. 11. 2026');
     });
   }
+  for (final points in [12.0, 18.0]) {
+    testWidgets(
+      'reminders, scope and conflicts stay operable at ${points.toInt()}pt',
+      (tester) async {
+        await _size(tester, const Size(640, 480));
+        var writes = 0;
+        await _paint(
+          tester,
+          screen(
+            editing: CalendarEditing(
+              create: (_) async {},
+              update: (_, _, _, overwrite) async {
+                if (!overwrite) throw const ResourceConflict();
+                writes++;
+              },
+              saveDefaults: (_, _) async {},
+            ),
+          ),
+          desktop: DesktopAppearance(
+            points: points,
+            family: _fontName,
+            timeLocale: 'cs_CZ.UTF-8',
+          ),
+        );
+        await openEditor(tester, 'Týdenní porada');
+        await enterField(tester, 'Název', 'Porada');
+        final add = find.text('Přidat připomenutí');
+        await tester.ensureVisible(add);
+        await tester.pumpAndSettle();
+        await tapText(tester, 'Přidat připomenutí');
+        await _shot(tester, 'reminder-${points.toInt()}pt-min');
+        await tapText(tester, 'Hotovo');
+        await tapText(tester, 'Hotovo');
+        await _shot(tester, 'scope-${points.toInt()}pt-min');
+        await tapText(tester, 'Jen tuto událost');
+        await _shot(tester, 'conflict-${points.toInt()}pt-min');
+        await tapText(tester, 'Přepsat');
+        expect(writes, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'calendar management opens with F8 and updates visibility and creation',
+    (tester) async {
+      await _size(tester);
+      final changes = <(Uri, bool)>[];
+      await _paint(
+        tester,
+        screen(
+          createCalendar: (name) async => CalendarInfo(
+            href: _local.resolve('new/'),
+            name: name,
+            readOnly: false,
+          ),
+          setCalendarVisibility: (href, value) async =>
+              changes.add((href, value)),
+        ),
+      );
+      await _press(tester, LogicalKeyboardKey.f8);
+      final management = find.byType(CalendarManagement);
+      expect(management, findsOneWidget);
+      final personal = find.descendant(
+        of: management,
+        matching: find.text('Osobní'),
+      );
+      await tester.tap(personal);
+      await tester.pumpAndSettle();
+      expect(changes, [(_local.resolve('personal/'), false)]);
+      await enterField(tester, 'Název nového kalendáře', 'Kurzy');
+      await tapText(tester, 'Vytvořit kalendář');
+      expect(find.text('Kurzy'), findsOneWidget);
+      await _shot(tester, 'calendar-management');
+    },
+  );
 }

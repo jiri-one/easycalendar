@@ -9,6 +9,7 @@ import 'package:path/path.dart' as path;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'core/calendar.dart';
+import 'core/calendar_file.dart';
 import 'core/calendar_preferences.dart';
 import 'core/event_index.dart';
 import 'core/event_edit.dart';
@@ -23,7 +24,7 @@ import 'ui/presentation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  setDesktopCloseHandler(null);
+  setDesktopHandlers();
   final (desktop, zone, _) = await (
     DesktopAppearance.read(),
     systemZone(),
@@ -241,17 +242,22 @@ class _CalendarRootState extends State<_CalendarRoot> {
   void initState() {
     super.initState();
     widget.preferences.cache = widget.cache;
-    setDesktopCloseHandler(() async {
-      if (!(await _screen.currentState?.flushPendingDeletes() ?? true)) {
-        return false;
-      }
-      try {
-        await _activeWrite;
-      } catch (_) {
-        return false;
-      }
-      return true;
-    });
+    setDesktopHandlers(
+      prepare: () async {
+        if (!(await _screen.currentState?.flushPendingDeletes() ?? true)) {
+          return false;
+        }
+        try {
+          await _activeWrite;
+        } catch (_) {
+          return false;
+        }
+        return true;
+      },
+      drop: (file) {
+        unawaited(_screen.currentState?.importCalendar(file));
+      },
+    );
     unawaited(_load());
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _sync());
   }
@@ -259,7 +265,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   @override
   void dispose() {
     _timer?.cancel();
-    setDesktopCloseHandler(null);
+    setDesktopHandlers();
     _http.close();
     unawaited(widget.cache.close());
     super.dispose();
@@ -369,12 +375,20 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (saved == true) _sync();
   }
 
-  Future<void> _toggle(Uri href, bool visible) async {
+  Future<void> _setCalendarVisibility(Uri href, bool visible) async {
     try {
       await widget.cache.setVisible(href, visible);
       await _reload();
     } on Exception {
-      if (mounted) setState(() => _error = CalendarError.storage);
+      throw CalendarError.storage;
+    }
+  }
+
+  Future<void> _toggle(Uri href, bool visible) async {
+    try {
+      await _setCalendarVisibility(href, visible);
+    } on CalendarError catch (error) {
+      if (mounted) setState(() => _error = error);
     }
   }
 
@@ -408,10 +422,10 @@ class _CalendarRootState extends State<_CalendarRoot> {
     await widget.preferences.save(preferences);
   }
 
-  Future<void> _write(Future<void> operation, {Uri? remember}) async {
+  Future<T> _write<T>(Future<T> operation, {Uri? remember}) async {
     _activeWrite = operation;
     try {
-      await operation;
+      final result = await operation;
       if (mounted && remember != null) {
         try {
           await widget.preferences.save({'lastCalendar': remember.toString()});
@@ -419,6 +433,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
           if (mounted) setState(() => _error = CalendarError.storage);
         }
       }
+      return result;
     } finally {
       if (identical(_activeWrite, operation)) _activeWrite = null;
       if (mounted) {
@@ -454,6 +469,21 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (account == null) return AccountScreen(connect: _connect);
     return CalendarScreen(
       key: _screen,
+      createCalendar: (name) => _write(_service.createCalendar(account, name)),
+      setCalendarVisibility: _setCalendarVisibility,
+      importFile: (calendar, bytes) => _write(
+        _service.write(
+          account,
+          widget.zone,
+          (writer) => writer.importFile(calendar, bytes),
+        ),
+        remember: calendar,
+      ),
+      exportCalendar: (calendar) async => calendarExport(
+        (await widget.cache.snapshot()).resources.where(
+          (resource) => resource.calendar == calendar,
+        ),
+      ),
       editing: CalendarEditing(
         lastCalendar: Uri.tryParse(_preferences['lastCalendar'] ?? ''),
         defaults: (_defaults('timedReminders'), _defaults('allDayReminders')),
