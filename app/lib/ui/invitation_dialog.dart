@@ -503,17 +503,17 @@ class _ReplyDialogState extends State<ReplyDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (widget.serverFailure case final status?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(l.replyServerFailure(status)),
-                ),
               Text(
                 l.invitationReply,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 12),
               Text('${l.replyRecipient} · ${widget.recipient}'),
+              if (widget.serverFailure case final status?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(l.replyServerFailure(status)),
+                ),
               const SizedBox(height: 14),
               selectField(
                 l.replyMethod,

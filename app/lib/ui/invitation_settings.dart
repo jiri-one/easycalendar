@@ -171,6 +171,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
                 helperText: l.smtpPasswordHelp,
                 helperMaxLines: 3,
                 errorText: _passwordRequired ? l.smtpPasswordRequired : null,
+                errorMaxLines: 3,
               ),
             ),
             field(
@@ -181,7 +182,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
             field('smtpFingerprint', l.smtpFingerprint),
           ],
           const SizedBox(height: 12),
-          if (_saved case final result?)
+          if (_saved case final result? when !_passwordRequired)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Text(

@@ -5,6 +5,7 @@ import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/reply_mail.dart';
+import 'package:easycalendar/data/smtp_credentials.dart';
 import 'package:easycalendar/ui/invitation_dialog.dart';
 import 'package:easycalendar/ui/event_reminders.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
@@ -18,6 +19,8 @@ import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
 import 'package:easycalendar/ui/calendar_views.dart';
 import 'package:easycalendar/ui/calendar_management.dart';
+import 'package:easycalendar/ui/calendar_file_dialog.dart';
+import 'package:easycalendar/ui/invitation_settings.dart';
 import 'package:easycalendar/ui/event_popover.dart';
 import 'package:easycalendar/ui/event_editor.dart';
 import 'package:easycalendar/data/account_service.dart';
@@ -379,6 +382,121 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'a failed server reply offers client delivery with the scheduling code',
+    (tester) async {
+      await _size(tester);
+      await _paint(
+        tester,
+        Scaffold(
+          body: ReplyDialog(
+            recipient: 'organizer@example.invalid',
+            initial: ReplyDelivery.file,
+            serverFailure: '3.8',
+            run: (_) async => false,
+          ),
+        ),
+        locale: const Locale('en'),
+      );
+      expect(
+        find.textContaining('could not deliver the reply (3.8)'),
+        findsOneWidget,
+      );
+      expect(find.text('Reply delivery'), findsOneWidget);
+      await _shot(tester, 'reply-server-failure');
+    },
+  );
+
+  testWidgets('meeting import asks before keeping participants', (
+    tester,
+  ) async {
+    await _size(tester);
+    final calendar = _sample().calendars.first;
+    bool? drop;
+    await _paint(
+      tester,
+      Scaffold(
+        body: CalendarFileDialog<int>(
+          title: 'Import calendar file',
+          action: 'Import',
+          calendars: [calendar],
+          filename: 'meetings.ics',
+          run: (_) async => fail('Meeting import requires an explicit choice'),
+          withParticipants: (_, remove) async {
+            drop = remove;
+            return null;
+          },
+        ),
+      ),
+      locale: const Locale('en'),
+    );
+    expect(
+      find.textContaining('contains meeting participants'),
+      findsOneWidget,
+    );
+    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(drop, isNull);
+    await _shot(tester, 'import-participants');
+    await tester.tap(find.text('Remove participants from imported events'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+    await tester.pumpAndSettle();
+    expect(drop, isFalse);
+  });
+
+  testWidgets('SMTP settings prompt for a new password after a server change', (
+    tester,
+  ) async {
+    await _size(tester);
+    final preferences = ValueNotifier(
+      const CalendarPreferences({
+        'replyDelivery': 'smtp',
+        'smtpHost': 'previous.example.invalid',
+        'smtpSender': 'sender@example.invalid',
+        'smtpUser': 'fixture',
+      }),
+    );
+    addTearDown(preferences.dispose);
+    await _paint(
+      tester,
+      Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 540,
+            child: SingleChildScrollView(
+              child: InvitationSettings(
+                actions: InvitationActions(
+                  addresses: identities,
+                  find: (_) async => null,
+                  respond: (_, _, _, _, _) async => const InvitationWrite(null),
+                  deliver: (_, _, _, _, _) async => false,
+                  mailPreferences: (values, password) async {
+                    expect(values['smtpHost'], 'other.example.invalid');
+                    expect(password, isNull);
+                    throw const SmtpPasswordRequired();
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      locale: const Locale('en'),
+      preferences: preferences,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'SMTP host'),
+      'other.example.invalid',
+    );
+    await tester.tap(find.text('Save invitation settings'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter the SMTP password for this server, port and username.'),
+      findsOneWidget,
+    );
+    await _shot(tester, 'smtp-password-binding');
+  });
 
   testWidgets(
     'calendar management shows missing calendars and edits a monochrome marker',
