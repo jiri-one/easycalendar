@@ -2,6 +2,9 @@ import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/calendar_file.dart';
+import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
@@ -13,6 +16,7 @@ import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../test/invitation_test.dart' show sample, identities;
+import '../test/support/ical_fixtures.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
@@ -200,22 +204,88 @@ void main() {
 
     await writer.respond(
       original,
-      InvitationAction.tentative,
+      InvitationAction.accept,
       identity,
       calendar,
       null,
-      const [],
+      [],
     );
     stored = (await writer.findInvitation(original))!;
+    final cached = EventIndex(await cache.snapshot(), tz.UTC)
+        .between(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9))
+        .singleWhere((event) => event.source?.uid == original.uid);
+    final acceptedMeeting = MeetingInvitation.fromEvent(
+      cached,
+      identities,
+      includeAnswered: true,
+    )!;
+    final acceptedAttendee = acceptedMeeting.invitees(identities).single;
+    expect(acceptedAttendee.parameter('PARTSTAT'), 'ACCEPTED');
     final existingDeclined = await writer.respond(
-      original,
+      acceptedMeeting,
       InvitationAction.decline,
-      identity,
+      acceptedAttendee,
       calendar,
       stored,
-      const [],
+      [],
     );
     expect(existingDeclined.reply, contains('PARTSTAT=DECLINED'));
+    expect(existingDeclined.serverScheduled, isFalse);
     expect(await client.getResource(calendar, stored.href), isNull);
+    if (scheduling) {
+      final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+      final replyHref = inbox.resolve('easycalendar${original.uid}.ics');
+      expect(
+        (await organizer.getResource(inbox, replyHref))!.raw,
+        contains('PARTSTAT=ACCEPTED'),
+      );
+    }
+
+    final suffix = DateTime.now().microsecondsSinceEpoch;
+    String importMeeting(String uid) => vcalendar(
+      vevent(uid, [
+        'DTSTART:20270101T140000Z',
+        'ORGANIZER:mailto:attendee@example.invalid',
+        'ATTENDEE:mailto:organizer@example.invalid',
+        'SUMMARY:Import scheduling check',
+      ]),
+    );
+    for (final drop in [true, false]) {
+      final uid = 'phase5-import-$suffix-$drop';
+      final objects = importCalendarObjects(
+        encodeIcalendar(importMeeting(uid)),
+      );
+      expect(importHasParticipants(objects), isTrue);
+      addTearDown(() async {
+        final item = await client.findEvent(calendar, uid);
+        if (item != null) await client.deleteResource(item);
+      });
+      expect(
+        await writer.importObjects(calendar, objects, dropParticipants: drop),
+        1,
+      );
+      final imported = (await client.findEvent(
+        calendar,
+        uid,
+      ))!.parse().calendars.single;
+      final event = invitationMaster(imported);
+      if (drop) {
+        expect(event.property('ATTENDEE'), isNull);
+        expect(event.property('ORGANIZER'), isNull);
+      } else {
+        expect(
+          event.property('ATTENDEE')!.parameter('SCHEDULE-AGENT'),
+          'CLIENT',
+        );
+        expect(
+          event.property('ORGANIZER')!.parameter('SCHEDULE-AGENT'),
+          'CLIENT',
+        );
+        if (scheduling) {
+          final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+          expect(await organizer.findEvent(inbox, uid), isNull);
+        }
+      }
+    }
   });
 }

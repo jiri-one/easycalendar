@@ -6,6 +6,8 @@ dav=easycalendar-test-dav
 network=easycalendar-test-net
 volume=easycalendar-test-pg
 admin=easycalendar-test-admin
+proxy=easycalendar-test-caddy
+proxy_url=http://127.0.0.1:18143
 postgres=docker.io/library/postgres:17-alpine
 image=registry.gitlab.com/davical-project/davical-go:latest
 dsn="postgres://postgres:easycalendar-test-db@$db:5432/davical?sslmode=disable"
@@ -75,8 +77,23 @@ start() {
   printf '%s\n' "$url"
 }
 
+start_proxy() {
+  local config
+  config="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/Caddyfile"
+  if podman container exists "$proxy"; then
+    podman start "$proxy" >/dev/null
+  else
+    podman run --rm -d --name "$proxy" --network "$network" \
+      -p 127.0.0.1:18143:8080 -v "$config:/etc/caddy/Caddyfile:ro" \
+      docker.io/library/caddy:2 >/dev/null
+  fi
+  wait_for curl --noproxy '*' -fsS -u easycalendar:easycalendar-local -X PROPFIND \
+    -H 'Depth: 0' "$proxy_url/easycalendar/"
+  printf '%s\n' "$proxy_url"
+}
+
 stop() {
-  for container in "$dav" "$db"; do
+  for container in "$proxy" "$dav" "$db"; do
     if podman container exists "$container"; then podman stop -t 5 "$container" >/dev/null; fi
   done
 }
@@ -93,7 +110,8 @@ reset() {
 
 case "${1:-}" in
   start) start ;;
+  proxy) start_proxy ;;
   stop) stop ;;
   reset) reset ;;
-  *) printf 'Usage: %s {start|stop|reset}\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s {start|proxy|stop|reset}\n' "$0" >&2; exit 2 ;;
 esac
