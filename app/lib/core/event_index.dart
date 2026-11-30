@@ -60,12 +60,14 @@ class EventIndex {
     DateTime last,
   ) => Isolate.run(() {
     data.initializeTimeZones();
+    tz.timeZoneDatabase.locations[zone.name] = zone;
     return window(first, last);
   });
 
   Future<List<CalendarEvent>> searchInWorker(String input, DateTime today) =>
       Isolate.run(() {
         data.initializeTimeZones();
+        tz.timeZoneDatabase.locations[zone.name] = zone;
         return search(input, today);
       });
 

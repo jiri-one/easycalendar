@@ -192,6 +192,10 @@ void main() {
         occurrence.property('ATTENDEE')!.parameter('PARTSTAT'),
         'TENTATIVE',
       );
+      expect(
+        occurrence.property('ORGANIZER')!.parameter('SCHEDULE-AGENT'),
+        'CLIENT',
+      );
       final reply = update.reply(
         attendee,
         InvitationAction.tentative,

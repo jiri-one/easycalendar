@@ -285,6 +285,14 @@ List<MeetingInvitation> fileInvitations(IcalDocument document) {
             'Invitation organizer has no e-mail address',
           );
         }
+        if (input.any((event) {
+          final organizer = event.property('ORGANIZER');
+          return organizer != null &&
+              calendarAddress(organizer.rawValue)?.toLowerCase() !=
+                  invitation.recipient!.toLowerCase();
+        })) {
+          throw const FormatException('Invitation organizers do not match');
+        }
         invitations.add(invitation);
       }
     }
@@ -321,6 +329,23 @@ IcalProperty _withParameters(
       : IcalProperty.value(header, property.rawValue, ending: ending);
 }
 
+IcalProperty _clientOrganizer(IcalProperty organizer, String ending) =>
+    _withParameters(
+      organizer,
+      ending,
+      changes: {'SCHEDULE-AGENT': 'CLIENT', 'SCHEDULE-STATUS': null},
+    );
+
+IcalComponent _clientScheduling(IcalComponent event, String organizer) {
+  final property = event.property('ORGANIZER');
+  if (property == null) return event;
+  if (_organizerAddress(event) != organizer) throw const ResourceConflict();
+  final adjusted = _clientOrganizer(property, event.lineEnding);
+  return identical(adjusted, property)
+      ? event
+      : event.replacing(property, adjusted);
+}
+
 IcalComponent _answer(
   IcalComponent event,
   String address,
@@ -340,11 +365,7 @@ IcalComponent _answer(
   if (organizer == null || attendee == null) {
     throw const FormatException('Meeting participant is missing');
   }
-  final host = _withParameters(
-    organizer,
-    event.lineEnding,
-    changes: {'SCHEDULE-AGENT': 'CLIENT', 'SCHEDULE-STATUS': null},
-  );
+  final host = _clientOrganizer(organizer, event.lineEnding);
   final guest = partstat == null
       ? attendee
       : _withParameters(
@@ -609,8 +630,11 @@ IcalComponent? changeInvitation(
   }
   final patched = current.withChildren([
     for (final node in current.children)
-      if (node is IcalComponent) replacements[node] ?? node else node,
-    ...additions,
+      if (node is IcalComponent && node.name == 'VEVENT')
+        _clientScheduling(replacements[node] ?? node, organizer)
+      else
+        node,
+    for (final node in additions) _clientScheduling(node, organizer),
   ]);
   return outsideFile || message.cancellation || revision == 0
       ? patched
