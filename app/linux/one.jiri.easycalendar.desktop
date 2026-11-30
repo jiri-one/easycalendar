@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=EasyCalendar
+Comment=Read your CalDAV calendars
+Comment[cs]=Prohlížení kalendářů CalDAV
+Exec=easycalendar
+Icon=x-office-calendar
+Terminal=false
+Categories=Office;Calendar;
+StartupNotify=true
