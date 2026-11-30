@@ -276,7 +276,7 @@ class EventChip extends StatelessWidget {
           minimumSize: Size.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           padding: EdgeInsets.symmetric(
-            horizontal: 5,
+            horizontal: vertical ? 5 : 3,
             vertical: vertical ? 3 : 0,
           ),
           alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
@@ -290,10 +290,11 @@ class EventChip extends StatelessWidget {
                   context,
                   22.0 + 8 * event.calendar.markerText.runes.length,
                 );
+            final textHeight = MediaQuery.textScalerOf(context).scale(13);
             if (vertical) {
-              final twoLines =
-                  constraints.maxHeight >=
-                  MediaQuery.textScalerOf(context).scale(13) * 3.1;
+              final twoLines = constraints.maxHeight >= textHeight * 3.1;
+              final titleLines =
+                  (constraints.maxHeight ~/ (textHeight * 1.3) - 1).clamp(1, 3);
               final firstLine = Row(
                 children: [
                   if (marker) ...[
@@ -317,18 +318,20 @@ class EventChip extends StatelessWidget {
                         firstLine,
                         Text(
                           title,
-                          maxLines: 1,
+                          maxLines: titleLines,
+                          style: const TextStyle(height: 1.22),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     )
                   : firstLine;
             }
+            final compact = constraints.maxWidth < scaledExtent(context, 65);
             return Row(
               children: [
                 if (marker) ...[
                   CalendarMarker(event.calendar, size: 7),
-                  const SizedBox(width: 5),
+                  SizedBox(width: compact ? 3 : 5),
                 ],
                 if (showTime &&
                     constraints.maxWidth > scaledExtent(context, 120))
@@ -345,10 +348,14 @@ class EventChip extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    maxLines: constraints.maxHeight >= scaledExtent(context, 32)
+                    maxLines:
+                        compact && constraints.maxHeight >= textHeight * 2.2
                         ? 2
                         : 1,
-                    overflow: constraints.maxWidth < scaledExtent(context, 65)
+                    style: compact
+                        ? const TextStyle(fontSize: 12, height: 1.12)
+                        : null,
+                    overflow: compact
                         ? TextOverflow.clip
                         : TextOverflow.ellipsis,
                   ),

@@ -82,9 +82,15 @@ void main() {
       raw: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:archived\r\nDTSTART:20261201T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
     );
     await cache.apply(removed, 'old-token', {oldEvent.href: oldEvent});
+    var returned = false;
     final httpClient = MockClient((request) async {
       if (request.method == 'REPORT') {
-        expect(request.url, current);
+        if (request.url == removed) {
+          expect(returned, isTrue);
+          expect(request.body, isNot(contains('old-token')));
+        } else {
+          expect(request.url, current);
+        }
         return _response(_multi(_token('next')));
       }
       if (request.url == _root) {
@@ -97,7 +103,12 @@ void main() {
           ),
         );
       }
-      return _response(_multi(_calendar(current.path, write: true)));
+      return _response(
+        _multi(
+          _calendar(current.path, write: true) +
+              (returned ? _calendar(removed.path, write: true) : ''),
+        ),
+      );
     });
     addTearDown(httpClient.close);
     final sync = CalendarSync(
@@ -120,6 +131,14 @@ void main() {
       ).between(DateTime.utc(2026, 12, 1), DateTime.utc(2026, 12, 2)),
       isEmpty,
     );
+    returned = true;
+    await sync.run();
+    final restored = (await cache.calendars()).singleWhere(
+      (cal) => cal.href == removed,
+    );
+    expect(restored.writable, isTrue);
+    expect(restored.syncToken, 'next');
+    expect((await cache.snapshot()).resources, isEmpty);
   });
 
   test(

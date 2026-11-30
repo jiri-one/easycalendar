@@ -119,7 +119,25 @@ CREATE TABLE resource (
     bool authoritative = false,
   }) => _db.transaction((tx) async {
     if (authoritative) {
-      await tx.update('calendar', {'available': 0});
+      final found = calendars
+          .map((calendar) => calendar.href.toString())
+          .toSet();
+      final active = await tx.query(
+        'calendar',
+        columns: ['href'],
+        where: 'available = 1',
+      );
+      final batch = tx.batch();
+      for (final {'href': href} in active) {
+        if (found.contains(href)) continue;
+        batch.update(
+          'calendar',
+          {'available': 0, 'sync_token': null},
+          where: 'href = ?',
+          whereArgs: [href],
+        );
+      }
+      await batch.commit(noResult: true);
     }
     await _saveCalendars(tx, calendars);
   });

@@ -359,9 +359,24 @@ class CalDavClient {
     final calendars = <Uri, CalendarInfo>{};
     for (final home in homes) {
       final (actual, listing) = await _props(home, _discoveryProperties, 1);
+      final homePath = _withoutTrailingSlash(actual.path);
       for (final item in listing.entries) {
-        if (item.status != null && item.status != 200) {
-          throw DavFailure('calendar discovery', status: item.status);
+        final path = _withoutTrailingSlash(_resolve(actual, item.href).path);
+        final status = item.status;
+        final successful = item.propertyStatuses.any(
+          (code) => code >= 200 && code < 300,
+        );
+        if (path == homePath && status == null && !successful) {
+          throw DavFailure(
+            'calendar discovery',
+            status: item.propertyStatuses.firstOrNull,
+          );
+        }
+        if (status != null && status != 200) {
+          if (path != homePath && const [403, 404, 410].contains(status)) {
+            continue;
+          }
+          throw DavFailure('calendar discovery', status: status);
         }
         final calendar = _calendar(actual, item);
         if (calendar != null) calendars[calendar.href] = calendar;
@@ -369,6 +384,9 @@ class CalDavClient {
     }
     return calendars.values.toList();
   }
+
+  String _withoutTrailingSlash(String path) =>
+      path.endsWith('/') ? path.substring(0, path.length - 1) : path;
 
   Future<Set<Uri>> _homeUrls(Uri base, DavEntry entry) async {
     final homes = <Uri>{};

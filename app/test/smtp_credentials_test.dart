@@ -16,6 +16,23 @@ class _Passwords implements PasswordStore {
   Future<void> delete(String key) async => values.remove(key);
 }
 
+class _SettingsCache implements CalendarCache {
+  final values = <String, String>{..._settings};
+  bool reject = false;
+
+  @override
+  Future<Map<String, String>> preferences() async => Map.of(values);
+
+  @override
+  Future<void> setPreferences(Map<String, String> changes) async {
+    if (reject) throw const FormatException('Synthetic transaction failure');
+    values.addAll(changes);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 const _settings = {
   'replyDelivery': 'smtp',
   'smtpHost': 'old.example.invalid',
@@ -25,6 +42,22 @@ const _settings = {
 };
 
 void main() {
+  test('failed settings transaction discards the staged secret and keeps the prior binding', () async {
+    final cache = _SettingsCache();
+    final passwords = _Passwords();
+    final provider = SmtpCredentials(cache, passwords);
+    await provider.read();
+    final saved = Map.of(passwords.values);
+    cache.reject = true;
+    await expectLater(
+      provider.save({'smtpHost': 'new.example.invalid'}, 'new-test-password'),
+      throwsFormatException,
+    );
+    expect(passwords.values, saved);
+    expect((await provider.read()).settings.host, _settings['smtpHost']);
+    expect((await provider.read()).password, 'legacy-test-password');
+  });
+
   test('migration binds the legacy SMTP password, then retires it after changing identity', () async {
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);

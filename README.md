@@ -41,12 +41,14 @@ flutter test
 ./integration_test_server/server.sh stop
 ```
 
-The integration tests use rootless Podman and synthetic accounts at `127.0.0.1:18142`. Set `ENABLE_SCHEDULING=true` for both the server startup and integration test commands to exercise implicit DAViCal delivery. Run the script with `reset` to recreate its database. The SMTP tests require Python 3 and OpenSSL and use a loopback sink. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase4` to `flutter test`. These captures use Liberation Sans from `/usr/share/fonts/liberation`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
+The integration tests use rootless Podman and synthetic accounts at `127.0.0.1:18142`. Set `ENABLE_SCHEDULING=true` for both the server startup and integration test commands to exercise implicit DAViCal delivery. After starting the server, run `./integration_test_server/server.sh proxy` and set `EASYCALENDAR_CADDY=true` for the integration tests to include Caddy compression. Run the script with `reset` to recreate its database. The SMTP tests require Python 3 and OpenSSL and use a loopback sink.
+
+Widget tests run headlessly with Liberation Sans from `/usr/share/fonts/liberation`. Set `--dart-define=EASYCALENDAR_FONT_DIR=/path/to/fonts` if the font is installed elsewhere. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots` to `flutter test`.
 
 ## Limits
 
 Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
-Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
+Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache, including calendars that discovery marks unavailable. Exports and saved replies use owner-only file permissions. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
 
 GPL-3.0. See [LICENSE](LICENSE).

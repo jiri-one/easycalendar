@@ -211,6 +211,32 @@ void main() {
       [],
     );
     stored = (await writer.findInvitation(original))!;
+    final another = EventIndex(await cache.snapshot(), tz.UTC)
+        .between(DateTime.utc(2026, 12, 15), DateTime.utc(2026, 12, 16))
+        .singleWhere((event) => event.source?.uid == original.uid);
+    final occurrence = MeetingInvitation.fromEvent(
+      another,
+      identities,
+      includeAnswered: true,
+    )!.atOccurrence(another, tz.UTC);
+    final occurrenceDeclined = await writer.respond(
+      occurrence,
+      InvitationAction.decline,
+      occurrence.invitees(identities).single,
+      calendar,
+      stored,
+      [],
+    );
+    expect(
+      occurrenceDeclined.reply,
+      contains('RECURRENCE-ID:20261215T140000Z'),
+    );
+    expect(occurrenceDeclined.serverScheduled, isFalse);
+    stored = (await writer.findInvitation(original))!;
+    final remaining = stored.parse().calendars.single;
+    expect(invitationMaster(remaining).property('EXDATE'), isNotNull);
+    expect(remaining.components('VEVENT'), hasLength(1));
+
     final cached = EventIndex(await cache.snapshot(), tz.UTC)
         .between(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9))
         .singleWhere((event) => event.source?.uid == original.uid);

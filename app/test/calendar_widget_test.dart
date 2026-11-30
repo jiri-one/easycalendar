@@ -381,6 +381,60 @@ void main() {
   );
 
   testWidgets(
+    'calendar management shows missing calendars and edits a monochrome marker',
+    (tester) async {
+      await _size(tester);
+      final shared = CalendarInfo(
+        href: _local.resolve('shared/'),
+        name: 'Shared',
+        available: false,
+        marker: 'S',
+      );
+      String? marker;
+      await _paint(
+        tester,
+        Scaffold(
+          body: CalendarManagement(
+            calendars: [shared],
+            create: (_) async => fail('No calendar should be created'),
+            setVisible: (_, _) async =>
+                fail('Unavailable calendars cannot be turned on'),
+            setMarker: (href, label) async {
+              expect(href, shared.href);
+              marker = label;
+              return CalendarInfo(
+                href: href,
+                name: shared.name,
+                available: false,
+                marker: label,
+              );
+            },
+          ),
+        ),
+        locale: const Locale('en'),
+      );
+      expect(find.text('Shared · Unavailable'), findsOneWidget);
+      expect(
+        tester
+            .widget<CalendarToggleTile>(find.byType(CalendarToggleTile))
+            .onChanged,
+        isNull,
+      );
+      await tester.tap(find.byTooltip('Edit calendar'));
+      await tester.pumpAndSettle();
+      final field = find.widgetWithText(TextField, 'Calendar marker');
+      await tester.enterText(field, 'Q');
+      await _shot(tester, 'calendar-marker-edit');
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Done').hitTestable().last,
+      );
+      await tester.pumpAndSettle();
+      expect(marker, 'Q');
+      expect(find.text('Q'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'dense month and week grids render bounded lanes and page event details',
     (tester) async {
       await _size(tester);
@@ -1233,6 +1287,18 @@ void main() {
           MediaQuery.textScalerOf(tester.element(month)).scale(14),
           closeTo(points * 4 / 3, 0.001),
         );
+        if (points == 18 && !full) {
+          final title = find
+              .descendant(of: month, matching: find.text('Týdenní porada'))
+              .hitTestable();
+          final paragraph = tester.renderObject<RenderParagraph>(title.first);
+          expect(paragraph.maxLines, 2);
+          final visible = paragraph.getBoxesForSelection(
+            const TextSelection(baseOffset: 2, extentOffset: 6),
+          );
+          expect(visible, hasLength(2));
+          expect(visible.last.bottom, lessThanOrEqualTo(paragraph.size.height));
+        }
         await _shot(tester, 'month-$tag');
 
         await _press(

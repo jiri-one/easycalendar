@@ -304,11 +304,12 @@ class _DayStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final month = onSelect != null;
     final dates = Dates(context);
-    final itemHeight = scaledExtent(context, 24);
     final header = month ? scaledExtent(context, 32) : 6.0;
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth / 7;
+        final narrow = month && width < scaledExtent(context, 70);
+        final itemHeight = scaledExtent(context, narrow ? 31 : 24);
         final lastLane = ((size.maxHeight - header - 5) ~/ itemHeight).clamp(
           1,
           8,
