@@ -70,8 +70,6 @@ class DesktopAppearance {
   }
 }
 
-Future<void> closeDesktopWindow() => _channel.invokeMethod<void>('closeWindow');
-
 Future<String?> chooseCalendarFile({String? exportName}) =>
     _channel.invokeMethod<String>(
       exportName == null ? 'openCalendarFile' : 'saveCalendarFile',
@@ -207,14 +205,10 @@ Future<List<String>> takeCalendarFiles() async {
 }
 
 void setDesktopHandlers({
-  Future<bool> Function()? prepare,
   void Function(String)? drop,
   void Function()? open,
 }) {
   _channel.setMethodCallHandler((call) async {
-    if (call.method == 'prepareClose') {
-      return prepare == null || await prepare();
-    }
     if (call.method == 'dropCalendarFile' && call.arguments is String) {
       drop?.call(call.arguments as String);
     }

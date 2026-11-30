@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,7 @@ import 'package:easycalendar/ui/invitation_dialog.dart';
 import 'package:easycalendar/ui/event_reminders.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/platform/desktop.dart';
+import 'package:easycalendar/platform/desktop_window.dart';
 import 'package:easycalendar/ui/presentation.dart';
 import 'package:easycalendar/ui/settings_screen.dart';
 import 'package:easycalendar/core/event_index.dart';
@@ -32,6 +34,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
+import 'package:window_manager/window_manager.dart';
 
 import 'support/ical_fixtures.dart';
 import 'invitation_test.dart' show sample, identities;
@@ -298,6 +301,47 @@ Future<void> _size(
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
+class _WindowChannel {
+  _WindowChannel() {
+    _messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'isMaximized':
+          return maximized;
+        case 'isFullScreen':
+          return fullScreen;
+        case 'maximize':
+          maximized = true;
+          await emit('maximize');
+        case 'unmaximize':
+          maximized = false;
+          await emit('unmaximize');
+        case 'close':
+          await emit('close');
+      }
+      return null;
+    });
+    addTearDown(() => _messenger.setMockMethodCallHandler(_channel, null));
+  }
+
+  static const _channel = MethodChannel('window_manager');
+  static const _codec = StandardMethodCodec();
+  final _messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final calls = <MethodCall>[];
+  bool maximized = false;
+  bool fullScreen = false;
+
+  int count(String method) =>
+      calls.where((call) => call.method == method).length;
+
+  Future<void> emit(String eventName) => _messenger.handlePlatformMessage(
+    _channel.name,
+    _codec.encodeMethodCall(MethodCall('onEvent', {'eventName': eventName})),
+    null,
+  );
+}
+
 Future<void> _paint(
   WidgetTester tester,
   Widget child, {
@@ -305,7 +349,7 @@ Future<void> _paint(
   DesktopAppearance desktop = const DesktopAppearance(),
   ValueNotifier<CalendarPreferences>? preferences,
   Future<void> Function(Map<String, String>)? savePreferences,
-  VoidCallback? onClose,
+  DesktopWindow? window,
 }) async {
   await tester.pumpWidget(
     RepaintBoundary(
@@ -317,7 +361,7 @@ Future<void> _paint(
         desktop: desktop,
         preferences: preferences,
         savePreferences: savePreferences,
-        onClose: onClose,
+        window: window,
       ),
     ),
   );
@@ -487,7 +531,9 @@ void main() {
       (2000.0, 1080.0),
     ]) {
       final tag = '${width.toInt()}-${points.toInt()}pt';
-      testWidgets('phase 6b header in all views at $tag', (tester) async {
+      testWidgets('calendar header in all views at $tag', (tester) async {
+        final desktopHeader = width != 1000;
+        if (desktopHeader) _WindowChannel();
         await _size(tester, Size(width, height));
         final prefs = ValueNotifier(
           const CalendarPreferences({'weekNumbers': 'true'}),
@@ -507,6 +553,7 @@ void main() {
             firstWeekday: feedbackDesktop.firstWeekday,
           ),
           preferences: prefs,
+          window: desktopHeader ? DesktopWindow() : null,
         );
 
         for (final (view, icon, label, type, nextLabel) in [
@@ -568,6 +615,29 @@ void main() {
           expect(switcher.right, lessThan(sync.left));
           expect(sync.right, lessThan(search.left));
           expect(search.right, lessThan(menu.left));
+          if (desktopHeader) {
+            final minimize = controlBounds(find.byIcon(Icons.remove));
+            final maximize = controlBounds(find.byIcon(Icons.crop_square));
+            final close = controlBounds(find.byIcon(Icons.close));
+            expect(menu.right, lessThan(minimize.left));
+            expect(minimize.right, lessThan(maximize.left));
+            expect(maximize.right, lessThan(close.left));
+            expect(
+              tester.getRect(find.byTooltip('Close window')).right,
+              closeTo(headerBounds.right - 12, 0.1),
+            );
+            for (final label in [
+              'Minimize window',
+              'Maximize window',
+              'Close window',
+            ]) {
+              expect(tester.getSemantics(find.byTooltip(label)).tooltip, label);
+            }
+            await _shot(tester, 'phase7-${view.name}-$tag');
+          } else {
+            expect(find.byType(DragToMoveArea), findsNothing);
+            expect(find.byTooltip('Close window'), findsNothing);
+          }
           final title = tester.getRect(periodTitle);
           final titleWidget = tester.widget<Text>(periodTitle);
           final paragraph = tester.renderObject<RenderParagraph>(
@@ -1993,12 +2063,7 @@ void main() {
     (tester) async {
       await _size(tester);
       var synchronizations = 0;
-      var closeCalls = 0;
-      await _paint(
-        tester,
-        screen(sync: () => synchronizations++),
-        onClose: () => closeCalls++,
-      );
+      await _paint(tester, screen(sync: () => synchronizations++));
       await _press(tester, LogicalKeyboardKey.f9);
       expect(find.text('Kalendáře'), findsNothing);
       await _press(tester, LogicalKeyboardKey.f9);
@@ -2030,14 +2095,76 @@ void main() {
       await _press(tester, LogicalKeyboardKey.f10);
       expect(find.text('Účet CalDAV'), findsOneWidget);
       await _press(tester, LogicalKeyboardKey.escape);
-      await _press(
-        tester,
-        LogicalKeyboardKey.keyW,
-        modifier: LogicalKeyboardKey.controlLeft,
-      );
-      expect(closeCalls, 1);
     },
   );
+
+  testWidgets('only empty header space moves and maximizes the window', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1440, 900));
+    final platform = _WindowChannel();
+    await _paint(tester, screen(), window: DesktopWindow());
+
+    final dragAreas = find.byType(DragToMoveArea);
+    expect(find.ancestor(of: periodTitle, matching: dragAreas), findsOneWidget);
+    for (final control in [
+      find.text('Dnes'),
+      find.text('Měsíc'),
+      find.descendant(of: header, matching: find.byIcon(Icons.chevron_right)),
+      find.byTooltip('Zavřít okno'),
+    ]) {
+      expect(control.hitTestable(), findsOneWidget);
+      expect(find.ancestor(of: control, matching: dragAreas), findsNothing);
+    }
+
+    Future<void> doubleTap(Offset at) async {
+      await tester.tapAt(at);
+      await tester.pump(kDoubleTapMinTime);
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+    }
+
+    final today = tester.getCenter(find.text('Dnes'));
+    final period = tester.getCenter(periodTitle);
+    final gap = Offset(
+      tester.getRect(find.byTooltip('Minimalizovat okno')).left - 6,
+      today.dy,
+    );
+    await doubleTap(today);
+    await doubleTap(tester.getCenter(find.text('Měsíc')));
+    expect(platform.count('maximize'), 0);
+
+    await tester.dragFrom(gap, const Offset(70, 0));
+    expect(platform.count('startDragging'), 1);
+    await doubleTap(period);
+    expect(platform.count('maximize'), 1);
+    final restore = find.byTooltip('Obnovit velikost okna');
+    expect(tester.getSemantics(restore).tooltip, 'Obnovit velikost okna');
+    final frame = find.byType(DragToResizeArea);
+    expect(tester.widget<DragToResizeArea>(frame).enableResizeEdges, isEmpty);
+    await doubleTap(gap);
+    expect(platform.count('unmaximize'), 1);
+    final maximize = find.byTooltip('Maximalizovat okno');
+    expect(tester.getSemantics(maximize).tooltip, 'Maximalizovat okno');
+
+    const edge = Offset(1438, 450);
+    await tester.dragFrom(edge, const Offset(-45, 0));
+    expect(platform.calls.last.method, 'startResizing');
+    expect(platform.calls.last.arguments['resizeEdge'], 'right');
+    final resize = tester.widget<DragToResizeArea>(frame);
+    expect(resize.resizeEdgeSize, 4);
+    expect(resize.enableResizeEdges, isNull);
+    platform.fullScreen = true;
+    await platform.emit('enter-full-screen');
+    await tester.pumpAndSettle();
+    await tester.dragFrom(edge, const Offset(-45, 0));
+    expect(platform.count('startResizing'), 1);
+
+    final minimize = find.byTooltip('Minimalizovat okno');
+    expect(tester.getSemantics(minimize).tooltip, 'Minimalizovat okno');
+    await tester.tap(minimize);
+    expect(platform.count('minimize'), 1);
+  });
 
   testWidgets('renders and validates the Czech first-run form', (tester) async {
     await _size(tester);
@@ -2254,6 +2381,104 @@ void main() {
         const Duration(minutes: 47),
         const Duration(hours: 15),
       ]);
+    },
+  );
+
+  for (final (label, key) in [
+    ('close button', null),
+    ('Ctrl+Q', LogicalKeyboardKey.keyQ),
+    ('Ctrl+W', LogicalKeyboardKey.keyW),
+  ]) {
+    testWidgets('$label flushes deletes and waits for active writes', (
+      tester,
+    ) async {
+      await _size(tester);
+      final platform = _WindowChannel();
+      final screenKey = GlobalKey<CalendarScreenState>();
+      final window = DesktopWindow()
+        ..flushPendingDeletes = () =>
+            screenKey.currentState!.flushPendingDeletes();
+      final delete = Completer<void>();
+      final active = Completer<void>();
+      var stagedDeletes = 0;
+      await _paint(
+        tester,
+        screen(
+          key: screenKey,
+          editing: CalendarEditing(
+            create: (_) async {},
+            update: (_, patch, _, _) {
+              expect(patch, isNull);
+              stagedDeletes++;
+              return window.trackWrite(delete.future);
+            },
+            saveDefaults: (_, _) async {},
+          ),
+        ),
+        window: window,
+      );
+      await openEditor(tester, 'Týdenní porada');
+      await tapText(tester, 'Smazat událost');
+      await tapText(tester, 'Jen tuto událost');
+      expect(stagedDeletes, 0);
+
+      unawaited(window.trackWrite(active.future));
+      if (key == null) {
+        await tester.tap(find.byTooltip('Zavřít okno'));
+      } else {
+        await control(tester, key);
+      }
+      await tester.pump();
+      expect(platform.count('close'), 1);
+      expect(stagedDeletes, 1);
+      await platform.emit('close');
+      await tester.pump();
+      expect(platform.count('destroy'), 0);
+
+      delete.complete();
+      await tester.pumpAndSettle();
+      expect(platform.count('destroy'), 0);
+      active.complete();
+      await tester.pumpAndSettle();
+      expect(platform.count('destroy'), 1);
+      await platform.emit('close');
+      await tester.pump();
+      expect(platform.count('destroy'), 1);
+    });
+  }
+
+  testWidgets(
+    'a failed delete keeps the window open for another close request',
+    (tester) async {
+      await _size(tester);
+      final platform = _WindowChannel();
+      final screenKey = GlobalKey<CalendarScreenState>();
+      final window = DesktopWindow()
+        ..flushPendingDeletes = () =>
+            screenKey.currentState!.flushPendingDeletes();
+      await _paint(
+        tester,
+        screen(
+          key: screenKey,
+          editing: CalendarEditing(
+            create: (_) async {},
+            update: (_, _, _, _) =>
+                window.trackWrite(Future.error(CalendarError.network)),
+            saveDefaults: (_, _) async {},
+          ),
+        ),
+        window: window,
+      );
+      await openEditor(tester, 'Týdenní porada');
+      await tapText(tester, 'Smazat událost');
+      await tapText(tester, 'Jen tuto událost');
+      await platform.emit('close');
+      await tester.pumpAndSettle();
+      expect(platform.count('destroy'), 0);
+      expect(chip('Týdenní porada'), findsWidgets);
+      await platform.emit('close');
+      await tester.pumpAndSettle();
+      expect(platform.count('destroy'), 1);
     },
   );
 

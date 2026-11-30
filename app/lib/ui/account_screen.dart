@@ -5,6 +5,7 @@ import '../data/account_service.dart';
 import '../data/caldav.dart';
 import '../l10n/app_localizations.dart';
 import 'presentation.dart';
+import 'window_header.dart';
 
 typedef ConnectAccount = Future<void> Function(
   Uri url,
@@ -87,6 +88,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final l = AppLocalizations.of(context);
     final theme = Theme.of(context);
     return Scaffold(
+      appBar: windowHeader(context),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),

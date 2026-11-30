@@ -1,4 +1,8 @@
 {
+  "minimizeWindow": "Minimize window",
+  "maximizeWindow": "Maximize window",
+  "restoreWindow": "Restore window size",
+  "closeWindow": "Close window",
   "importDuplicate": "An event with this UID already exists",
   "importUpdate": "Update existing event",
   "importKeepBoth": "Keep both events",

@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:path/path.dart' as path;
 import 'package:timezone/timezone.dart' as tz;
+import 'package:window_manager/window_manager.dart';
 
 import 'core/calendar.dart';
 import 'core/calendar_file.dart';
@@ -22,20 +23,23 @@ import 'data/reply_mail.dart';
 import 'data/smtp_credentials.dart';
 import 'l10n/app_localizations.dart';
 import 'platform/desktop.dart';
+import 'platform/desktop_window.dart';
 import 'ui/account_screen.dart';
 import 'ui/calendar_screen.dart';
 import 'ui/calendar_display.dart';
 import 'ui/presentation.dart';
 import 'ui/invitation_dialog.dart';
+import 'ui/window_header.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   setDesktopHandlers();
   unawaited(cleanDesktopReplyDrafts());
-  final (desktop, zone, _) = await (
+  final (desktop, zone, _, window) = await (
     DesktopAppearance.read(),
     systemZone(),
     initializeDateFormatting(),
+    DesktopWindow.initialize(),
   ).wait;
   final preferences = _StoredPreferences();
   runApp(
@@ -43,8 +47,9 @@ Future<void> main() async {
       desktop: desktop,
       preferences: preferences,
       savePreferences: preferences.save,
-      onClose: closeDesktopWindow,
+      window: window,
       home: _Startup(
+        window: window,
         zone: zone ?? tz.UTC,
         timezoneUnknown: zone == null,
         preferences: preferences,
@@ -62,7 +67,7 @@ class EasyCalendarApp extends StatelessWidget {
     this.preferences,
     this.savePreferences,
     this.locale,
-    this.onClose,
+    this.window,
   });
 
   final Widget home;
@@ -71,7 +76,7 @@ class EasyCalendarApp extends StatelessWidget {
   final ValueNotifier<CalendarPreferences>? preferences;
   final Future<void> Function(Map<String, String>)? savePreferences;
   final Locale? locale;
-  final VoidCallback? onClose;
+  final DesktopWindow? window;
 
   @override
   Widget build(BuildContext context) {
@@ -122,17 +127,24 @@ class EasyCalendarApp extends StatelessWidget {
         child: MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(factor)),
-          child: CallbackShortcuts(
-            bindings: {
-              if (onClose != null) ...{
-                const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
-                    onClose!,
-                const SingleActivator(LogicalKeyboardKey.keyW, control: true):
-                    onClose!,
-              },
-            },
-            child: child!,
-          ),
+          child: window == null
+              ? child!
+              : DesktopWindowFrame(
+                  window: window!,
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyQ,
+                        control: true,
+                      ): windowManager.close,
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyW,
+                        control: true,
+                      ): windowManager.close,
+                    },
+                    child: child!,
+                  ),
+                ),
         ),
       ),
       home: home,
@@ -156,11 +168,13 @@ class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
 
 class _Startup extends StatefulWidget {
   const _Startup({
+    required this.window,
     required this.zone,
     required this.timezoneUnknown,
     required this.preferences,
   });
 
+  final DesktopWindow? window;
   final tz.Location zone;
   final bool timezoneUnknown;
   final _StoredPreferences preferences;
@@ -183,6 +197,7 @@ class _StartupState extends State<_Startup> {
       final l = AppLocalizations.of(context);
       if (snapshot.hasError) {
         return Scaffold(
+          appBar: windowHeader(context),
           body: Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -201,12 +216,13 @@ class _StartupState extends State<_Startup> {
       if (snapshot.data case final cache?) {
         return _CalendarRoot(
           cache: cache,
+          window: widget.window,
           preferences: widget.preferences,
           zone: widget.zone,
           timezoneUnknown: widget.timezoneUnknown,
         );
       }
-      return const Scaffold();
+      return Scaffold(appBar: windowHeader(context));
     },
   );
 }
@@ -215,11 +231,13 @@ class _CalendarRoot extends StatefulWidget {
   const _CalendarRoot({
     required this.cache,
     required this.preferences,
+    required this.window,
     required this.zone,
     required this.timezoneUnknown,
   });
 
   final CalendarCache cache;
+  final DesktopWindow? window;
   final tz.Location zone;
   final bool timezoneUnknown;
   final _StoredPreferences preferences;
@@ -231,7 +249,6 @@ class _CalendarRoot extends StatefulWidget {
 class _CalendarRootState extends State<_CalendarRoot> {
   final _http = http.Client();
   final _screen = GlobalKey<CalendarScreenState>();
-  Future<void>? _activeWrite;
   Map<String, String> get _preferences => widget.preferences.value.values;
   late final _service = CalendarService(
     widget.cache,
@@ -256,18 +273,9 @@ class _CalendarRootState extends State<_CalendarRoot> {
   void initState() {
     super.initState();
     widget.preferences.cache = widget.cache;
+    widget.window?.flushPendingDeletes = () async =>
+        await _screen.currentState?.flushPendingDeletes() ?? true;
     setDesktopHandlers(
-      prepare: () async {
-        if (!(await _screen.currentState?.flushPendingDeletes() ?? true)) {
-          return false;
-        }
-        try {
-          await _activeWrite;
-        } catch (_) {
-          return false;
-        }
-        return true;
-      },
       open: () => unawaited(_receiveFiles()),
       drop: (file) {
         unawaited(_screen.currentState?.importCalendar(file));
@@ -280,6 +288,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   @override
   void dispose() {
     _timer?.cancel();
+    widget.window?.flushPendingDeletes = null;
     setDesktopHandlers();
     _http.close();
     unawaited(widget.cache.close());
@@ -516,8 +525,12 @@ class _CalendarRootState extends State<_CalendarRoot> {
     await widget.preferences.save(preferences);
   }
 
-  Future<T> _write<T>(Future<T> operation, {Uri? remember}) async {
-    _activeWrite = operation;
+  Future<T> _write<T>(Future<T> operation, {Uri? remember}) {
+    final write = _finishWrite(operation, remember);
+    return widget.window?.trackWrite(write) ?? write;
+  }
+
+  Future<T> _finishWrite<T>(Future<T> operation, Uri? remember) async {
     try {
       final result = await operation;
       if (mounted && remember != null) {
@@ -529,7 +542,6 @@ class _CalendarRootState extends State<_CalendarRoot> {
       }
       return result;
     } finally {
-      if (identical(_activeWrite, operation)) _activeWrite = null;
       if (mounted) {
         try {
           await _reload();
@@ -544,9 +556,10 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Widget build(BuildContext context) {
     CalendarDisplay.of(context);
     final l = AppLocalizations.of(context);
-    if (_loading) return const Scaffold();
+    if (_loading) return Scaffold(appBar: windowHeader(context));
     if (_index == null) {
       return Scaffold(
+        appBar: windowHeader(context),
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,

@@ -6,6 +6,7 @@ import 'event_reminders.dart';
 import 'invitation_dialog.dart';
 import 'invitation_settings.dart';
 import 'presentation.dart';
+import 'window_header.dart';
 
 class CalendarSettingsScreen extends StatefulWidget {
   const CalendarSettingsScreen({
@@ -55,15 +56,16 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
       preferences.fontPoints,
     }.toList()..sort();
     final enabled = !_saving && display?.save != null;
+    final back = IconButton(
+      tooltip: l.close,
+      onPressed: () => Navigator.pop(context),
+      icon: const Icon(Icons.arrow_back),
+    );
+    final title = Text(l.settings);
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: l.close,
-          onPressed: () => Navigator.pop(context),
-          icon: const Icon(Icons.arrow_back),
-        ),
-        title: Text(l.settings),
-      ),
+      appBar:
+          windowHeader(context, leading: back, title: title) ??
+          AppBar(leading: back, title: title),
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(

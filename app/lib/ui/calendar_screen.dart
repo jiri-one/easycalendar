@@ -27,6 +27,7 @@ import 'settings_screen.dart';
 import 'event_popover.dart';
 import 'invitation_dialog.dart';
 import 'presentation.dart';
+import 'window_header.dart';
 
 class CalendarEditing {
   const CalendarEditing({
@@ -50,7 +51,6 @@ enum SyncStatus { idle, busy, done, error }
 
 enum CalendarView { month, week, agenda }
 
-const _headerControlExtent = 36.0;
 const _headerLabelPadding = EdgeInsets.symmetric(horizontal: 12);
 const _headerMenuStyle = MenuStyle(
   backgroundColor: WidgetStatePropertyAll(Colors.white),
@@ -1386,15 +1386,10 @@ class CalendarScreenState extends State<CalendarScreen> {
       CalendarView.week: l.week,
       CalendarView.agenda: l.agenda,
     };
-    return Container(
-      key: const Key('calendar-header'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: ink)),
-      ),
+    return _CalendarHeaderSurface(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final control = scaledExtent(context, _headerControlExtent);
+          final control = scaledExtent(context, headerControlExtent);
           final headingStyle = Theme.of(context).textTheme.headlineSmall!
               .copyWith(fontSize: 24, fontWeight: FontWeight.w800);
           final todayStyle = controlText(context, 15);
@@ -1424,24 +1419,47 @@ class CalendarScreenState extends State<CalendarScreen> {
               ),
           ];
           final segmentWidth = 2 + viewWidths.reduce((a, b) => a + b);
-          final navigationWidth =
-              control * (widget.editing == null ? 3 : 4) + todayWidth + 8;
-          final actionsWidth = control * 3;
           const gap = 12.0;
-          final fixedWidth = navigationWidth + actionsWidth + 2 * gap;
+          final navigationButtons = widget.editing == null ? 3 : 4;
+          const actionButtons = 3;
+          final desktop = hasWindowHeader(context);
+          final windowButtons = desktop ? 3 : 0;
+          final windowGap = desktop ? gap : 0.0;
           final width = constraints.maxWidth;
-          final useMenu = width < fixedWidth + segmentWidth;
-          final controlsWidth = fixedWidth + (useMenu ? control : segmentWidth);
-          final titleSpace = width - controlsWidth - gap;
-          final fullTitleFits = textWidth(period, headingStyle) <= titleSpace;
-          final titleInRow =
-              fullTitleFits ||
-              textWidth(shortPeriod, headingStyle) <= titleSpace;
-          final heading = Text(
-            titleInRow && !fullTitleFits ? shortPeriod : period,
-            key: const Key('calendar-period'),
-            semanticsLabel: period,
-            style: headingStyle,
+          final buttonWidth = !desktop
+              ? control
+              : ((width - todayWidth - 8 - 2 * gap - windowGap) /
+                        (navigationButtons + actionButtons + windowButtons + 1))
+                    .clamp(scaledExtent(context, 24), control);
+          final buttonSize = Size(buttonWidth, control);
+          final fixedWidth =
+              (navigationButtons + actionButtons) * buttonWidth +
+              todayWidth +
+              8 +
+              2 * gap;
+          final calendarWidth = width - windowGap - windowButtons * buttonWidth;
+          final fullTitleWidth = textWidth(period, headingStyle);
+          final shortTitleWidth = textWidth(shortPeriod, headingStyle);
+          final minimumTitleWidth = math.min(fullTitleWidth, shortTitleWidth);
+          final centerWidth = calendarWidth - fixedWidth;
+          final useMenu =
+              centerWidth < segmentWidth ||
+              (desktop &&
+                  centerWidth - segmentWidth - gap < minimumTitleWidth &&
+                  centerWidth - buttonWidth - gap >= minimumTitleWidth);
+          final switcherWidth = useMenu ? buttonWidth : segmentWidth;
+          final controlsWidth = fixedWidth + switcherWidth;
+          final titleSpace = centerWidth - switcherWidth - gap;
+          final fullTitleFits = fullTitleWidth <= titleSpace;
+          final titleInRow = minimumTitleWidth <= titleSpace;
+          final heading = windowDragArea(
+            context,
+            Text(
+              titleInRow && !fullTitleFits ? shortPeriod : period,
+              key: const Key('calendar-period'),
+              semanticsLabel: period,
+              style: headingStyle,
+            ),
           );
 
           final navigation = Row(
@@ -1451,12 +1469,13 @@ class CalendarScreenState extends State<CalendarScreen> {
                 l.sidebar,
                 Icons.view_sidebar_outlined,
                 _toggleSidebar,
+                buttonSize,
                 selected: sidebarOpen,
               ),
               if (widget.editing != null)
                 KeyedSubtree(
                   key: _createButton,
-                  child: _icon(l.newEvent, Icons.add, _createToday),
+                  child: _icon(l.newEvent, Icons.add, _createToday, buttonSize),
                 ),
               const SizedBox(width: 4),
               SizedBox(
@@ -1472,8 +1491,18 @@ class CalendarScreenState extends State<CalendarScreen> {
                 ),
               ),
               const SizedBox(width: 4),
-              _icon(l.previous, Icons.chevron_left, () => _stepPeriod(-1)),
-              _icon(l.next, Icons.chevron_right, () => _stepPeriod(1)),
+              _icon(
+                l.previous,
+                Icons.chevron_left,
+                () => _stepPeriod(-1),
+                buttonSize,
+              ),
+              _icon(
+                l.next,
+                Icons.chevron_right,
+                () => _stepPeriod(1),
+                buttonSize,
+              ),
             ],
           );
           final switcher = useMenu
@@ -1503,6 +1532,7 @@ class CalendarScreenState extends State<CalendarScreen> {
                     () => controller.isOpen
                         ? controller.close()
                         : controller.open(),
+                    buttonSize,
                     dropdown: true,
                   ),
                 )
@@ -1517,9 +1547,9 @@ class CalendarScreenState extends State<CalendarScreen> {
           final actions = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _syncIndicator(dates),
-              _icon(l.search, Icons.search, _search),
-              _mainMenu(dates),
+              _syncIndicator(dates, buttonSize),
+              _icon(l.search, Icons.search, _search, buttonSize),
+              _mainMenu(dates, buttonSize),
             ],
           );
           final controls = Row(
@@ -1545,13 +1575,25 @@ class CalendarScreenState extends State<CalendarScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (width >= controlsWidth)
-                controls
-              else
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SizedBox(width: controlsWidth, child: controls),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: calendarWidth + 0.01 >= controlsWidth
+                        ? controls
+                        : SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SizedBox(
+                              width: controlsWidth,
+                              child: controls,
+                            ),
+                          ),
+                  ),
+                  if (desktop) ...[
+                    const SizedBox(width: gap),
+                    WindowControls(buttonWidth: buttonWidth),
+                  ],
+                ],
+              ),
               if (!titleInRow) ...[const SizedBox(height: 6), heading],
             ],
           );
@@ -1560,7 +1602,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  Widget _syncIndicator(Dates dates) {
+  Widget _syncIndicator(Dates dates, Size buttonSize) {
     final l = dates.l10n;
     final (icon, label) = switch (widget.status) {
       SyncStatus.idle => (Icons.sync, l.sync),
@@ -1574,11 +1616,12 @@ class CalendarScreenState extends State<CalendarScreen> {
         label,
         icon,
         widget.status == SyncStatus.busy ? null : widget.sync,
+        buttonSize,
       ),
     );
   }
 
-  Widget _mainMenu(Dates dates) {
+  Widget _mainMenu(Dates dates, Size buttonSize) {
     final l = dates.l10n;
     return MenuAnchor(
       controller: _menu,
@@ -1628,14 +1671,15 @@ class CalendarScreenState extends State<CalendarScreen> {
           child: Text(l.about),
         ),
       ],
-      builder: (_, _, _) => _icon(l.menu, Icons.menu, _toggleMenu),
+      builder: (_, _, _) => _icon(l.menu, Icons.menu, _toggleMenu, buttonSize),
     );
   }
 
   Widget _icon(
     String tooltip,
     IconData icon,
-    VoidCallback? onPressed, {
+    VoidCallback? onPressed,
+    Size buttonSize, {
     bool selected = false,
     bool dropdown = false,
   }) => IconButton(
@@ -1649,20 +1693,51 @@ class CalendarScreenState extends State<CalendarScreen> {
           ? BorderSide(color: ink, width: selected ? 2 : 1)
           : BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      minimumSize: Size.square(scaledExtent(context, _headerControlExtent)),
-      fixedSize: Size.square(scaledExtent(context, _headerControlExtent)),
-      padding: dropdown ? EdgeInsets.zero : null,
+      minimumSize: buttonSize,
+      fixedSize: buttonSize,
+      padding: dropdown || buttonSize.width < buttonSize.height
+          ? EdgeInsets.zero
+          : null,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
     icon: dropdown
-        ? Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 17),
-              const Icon(Icons.arrow_drop_down, size: 12),
-            ],
+        ? FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 17),
+                const Icon(Icons.arrow_drop_down, size: 12),
+              ],
+            ),
           )
         : Icon(icon, size: 21),
+  );
+}
+
+class _CalendarHeaderSurface extends StatelessWidget {
+  const _CalendarHeaderSurface({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const Key('calendar-header'),
+    decoration: const BoxDecoration(
+      border: Border(bottom: BorderSide(color: ink)),
+    ),
+    child: Stack(
+      children: [
+        if (hasWindowHeader(context))
+          Positioned.fill(
+            child: windowDragArea(context, const SizedBox.expand()),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: child,
+        ),
+      ],
+    ),
   );
 }
 

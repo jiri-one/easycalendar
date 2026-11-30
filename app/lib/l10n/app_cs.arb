@@ -1,4 +1,8 @@
 {
+  "minimizeWindow": "Minimalizovat okno",
+  "maximizeWindow": "Maximalizovat okno",
+  "restoreWindow": "Obnovit velikost okna",
+  "closeWindow": "Zavřít okno",
   "importDuplicate": "Událost s tímto UID už existuje",
   "importUpdate": "Aktualizovat existující událost",
   "importKeepBoth": "Ponechat obě události",
