@@ -150,7 +150,7 @@ class _CalendarGridState extends State<_CalendarGrid> {
 }
 
 double _stripHeader(BuildContext context, {required bool month}) =>
-    month ? scaledExtent(context, 26) : 6;
+    month ? scaledExtent(context, 19) : 6;
 
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
@@ -762,7 +762,7 @@ class _DayBackground extends StatelessWidget {
                         : BorderSide.none,
                     minimumSize: Size(
                       scaledExtent(context, 28),
-                      scaledExtent(context, 22),
+                      scaledExtent(context, 16),
                     ),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
