@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="256" height="256">
+  <title>EasyCalendar</title>
+  <rect width="108" height="108" rx="12" fill="#fff"/>
+  <g fill="none" stroke="#000" stroke-width="7" stroke-linecap="round">
+    <rect x="20" y="28" width="68" height="60" rx="7"/>
+    <path d="M36 21v14m36-14v14M20 47h68"/>
+  </g>
+  <path fill="#000" d="M32 55h10v10H32zm17 0h10v10H49zm17 0h10v10H66zM32 72h10v10H32zm17 0h10v10H49z"/>
+</svg>

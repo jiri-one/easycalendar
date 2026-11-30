@@ -27,9 +27,28 @@ flutter build linux
 ./build/linux/x64/release/bundle/easycalendar
 ```
 
-Keep the executable, `data/` and `lib/` together. The bundle includes a desktop entry in `share/applications/`. To install it in the desktop menu, copy it to `~/.local/share/applications/` and set `Exec` to the absolute path of the bundled executable followed by `%F`. Set EasyCalendar as your calendar-file handler if you want it to open `.ics` files by default.
+Keep the executable, `data/` and `lib/` together. The bundle includes a desktop entry and icon under `share/`.
+
+## Linux launcher
+
+Run the install command from the repository root to build EasyCalendar and add it to your desktop menu.
+
+```sh
+./scripts/linux_desktop.py --install
+easycalendar --status
+easycalendar --build-only
+easycalendar ./event.ics ./another-event.ics
+```
+
+The desktop entry uses an absolute path. Add `~/.local/bin` to `PATH` to use the `easycalendar` command in a terminal. You can select EasyCalendar as the default handler for calendar files in your desktop settings.
+
+The launcher builds from the local Git `HEAD` and reuses the release when its build inputs and Flutter SDK are unchanged. If a build fails, it reports the log path and opens the last good release if one is available. EasyCalendar uses a single window. An open window receives any files and stays on its version until you close it. The next launch uses the new release. The log and releases are in `.ai/desktop/`, which keeps the three newest releases and the active release.
+
+The launcher needs Python 3.10+, Git and the Linux build dependencies above. Set `EASYCALENDAR_FLUTTER_BIN` if Flutter is outside the launcher’s search paths. If CMake or Ninja is missing from `PATH`, it looks in `~/Android/Sdk/cmake`. Install `desktop-file-utils` for desktop entry validation and registration, and `libnotify` for build notifications.
 
 ## Test
+
+Run the launcher tests from the repository root with `python3 -B -m unittest discover -s scripts`.
 
 From `app/`:
 

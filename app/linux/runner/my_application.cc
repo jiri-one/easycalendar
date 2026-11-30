@@ -239,6 +239,7 @@ static void my_application_activate(GApplication* application) {
                          g_ptr_array_new_with_free_func(g_free),
                          reinterpret_cast<GDestroyNotify>(g_ptr_array_unref));
   gtk_window_set_title(window, "EasyCalendar");
+  gtk_window_set_icon_name(window, APPLICATION_ID);
   gtk_window_set_default_size(window, 1280, 860);
   gtk_widget_set_size_request(GTK_WIDGET(window), 640, 480);
 

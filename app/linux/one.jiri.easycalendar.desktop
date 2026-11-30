@@ -1,11 +1,14 @@
 [Desktop Entry]
 Type=Application
 Name=EasyCalendar
-Comment=Read your CalDAV calendars
-Comment[cs]=Prohlížení kalendářů CalDAV
+Comment=CalDAV calendar for the desktop
+Comment[cs]=Kalendář CalDAV pro desktop
 Exec=easycalendar %F
+TryExec=easycalendar
 MimeType=text/calendar;
-Icon=x-office-calendar
+Icon=one.jiri.easycalendar
 Terminal=false
 Categories=Office;Calendar;
-StartupNotify=true
+Keywords=calendar;kalendář;CalDAV;ics;
+StartupNotify=false
+StartupWMClass=one.jiri.easycalendar
