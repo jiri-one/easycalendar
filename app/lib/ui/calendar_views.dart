@@ -578,6 +578,27 @@ List<_MonthChip> _monthChips(
 int _stripRank(CalendarEvent event) =>
     (event.source?.recurring == true ? 2 : 0) + (event.allDay ? 1 : 0);
 
+// Opened from "+N", so it keeps the cell's order and lists the hidden events after it.
+List<CalendarEvent> _cellOrder(
+  _StripLayout layout,
+  List<CalendarEvent> events,
+  DateTime first,
+  int day,
+) {
+  final shown = [
+    for (final item in layout.items)
+      if (item.from <= day && day <= item.to) item,
+  ]..sort((a, b) => a.lane.compareTo(b.lane));
+  final listed = Set<CalendarEvent>.identity()
+    ..addAll(shown.map((item) => item.event));
+  return [
+    for (final item in shown) item.event,
+    for (final span in _rankedWeek(first, events))
+      if (span.from <= day && day <= span.to && !listed.contains(span.event))
+        span.event,
+  ];
+}
+
 List<CalendarEvent> _eventsOnDay(List<CalendarEvent> events, DateTime day) =>
     events.where((event) => onDay(event, day)).toList()..sort((a, b) {
       if (a.allDay != b.allDay) return a.allDay ? -1 : 1;
@@ -695,7 +716,7 @@ class _DayStrip extends StatelessWidget {
                           day: shiftDays(first, i),
                           today: today,
                           onEdit: onEdit,
-                          events: _eventsOnDay(events, shiftDays(first, i)),
+                          events: _cellOrder(layout, events, first, i),
                         ),
                       ),
                       child: Text(

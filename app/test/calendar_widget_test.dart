@@ -986,8 +986,8 @@ void main() {
       await tester.pumpAndSettle();
       final rows = tester.widgetList<EventRow>(find.byType(EventRow));
       expect(rows.map((row) => row.event.title), [
-        'Kombucha',
         'Servis vozidla',
+        'Kombucha',
       ]);
       expect(find.text('11:00'), findsOneWidget);
       await _shot(tester, 'ranked-friday-popover');
@@ -1018,7 +1018,7 @@ void main() {
       );
       double top(String title) => tester.getTopLeft(chip(title)).dy;
       await month(8);
-      final friday = [
+      final fridayOrder = [
         'Servis vozidla',
         'Odpolední schůzka',
         'Volno',
@@ -1027,9 +1027,9 @@ void main() {
         'Výuka',
         'Kombucha',
       ];
-      final tops = friday.map(top).toList();
+      final tops = fridayOrder.map(top).toList();
       expect(tops, orderedEquals([...tops]..sort()));
-      expect(tops.toSet(), hasLength(friday.length));
+      expect(tops.toSet(), hasLength(fridayOrder.length));
       expect(top('Předání klíčů'), top('Servis vozidla'));
       expect(top('Sobotní běh'), top('Servis vozidla'));
       final bar = tester.getRect(chip('Výuka'));
@@ -1049,6 +1049,50 @@ void main() {
         find.descendant(of: first, matching: find.text('+6')),
         findsOneWidget,
       );
+      final partial = <int>{};
+      for (var zoom = 1; zoom < 8; zoom++) {
+        await month(zoom);
+        final week = row(leadingWeek);
+        final servis = tester.getRect(chip('Servis vozidla'));
+        final friday = servis.center.dx;
+        final more = find.descendant(
+          of: week,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Text && (widget.data?.startsWith('+') ?? false),
+          ),
+        );
+        final fridayMore = [
+          for (var i = 0; i < more.evaluate().length; i++)
+            if ((tester.getRect(more.at(i)).left - servis.left).abs() < 12)
+              more.at(i),
+        ];
+        if (fridayMore.isEmpty) continue;
+        final chips = find.descendant(
+          of: week,
+          matching: find.byType(EventChip),
+        );
+        final shown = [
+          for (var i = 0; i < chips.evaluate().length; i++)
+            if (tester.getRect(chips.at(i)) case final rect
+                when rect.left <= friday && rect.right >= friday)
+              (rect.top, tester.widget<EventChip>(chips.at(i)).event.title),
+        ]..sort((a, b) => a.$1.compareTo(b.$1));
+        await tester.tap(fridayMore.single);
+        await tester.pumpAndSettle();
+        final listed = [
+          for (final row in tester.widgetList<EventRow>(find.byType(EventRow)))
+            row.event.title,
+        ];
+        expect(listed.take(shown.length), [
+          for (final (_, title) in shown) title,
+        ]);
+        expect(listed, fridayOrder);
+        if (shown.length > 1) partial.add(shown.length);
+        await tester.tap(find.byTooltip('Zavřít'));
+        await tester.pumpAndSettle();
+      }
+      expect(partial, isNotEmpty);
 
       await _paint(
         tester,
