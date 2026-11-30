@@ -46,6 +46,84 @@ final _frame = GlobalKey();
 final _now = DateTime.utc(2026, 9, 16, 9, 20);
 final _local = Uri.parse('http://127.0.0.1:18142/easycalendar/');
 
+CalendarSnapshot _monthFeedback({bool many = false}) {
+  final calendar = CalendarInfo(
+    href: _local.resolve('personal/'),
+    name: 'Kalendář',
+    readOnly: false,
+  );
+  final events = <List<String>>[
+    vevent('kombucha', [
+      'SUMMARY:Kombucha',
+      'DTSTART;VALUE=DATE:20261030',
+      'RRULE:FREQ=WEEKLY;COUNT=6',
+    ]),
+    vevent('servis', ['SUMMARY:Servis vozidla', 'DTSTART:20261030T110000']),
+    vevent('dokumenty', [
+      'SUMMARY:Doručování dokumentů',
+      'DTSTART:20261027T163000',
+    ]),
+    vevent('svatek', [
+      'SUMMARY:Den boje za svobodu',
+      'DTSTART;VALUE=DATE:20261028',
+    ]),
+    vevent('skulky', [
+      'SUMMARY:Skulkyho narozeniny',
+      'DTSTART;VALUE=DATE:20261112',
+    ]),
+    vevent('tankovani', ['SUMMARY:Tankování', 'DTSTART:20261130T134500']),
+    vevent('prosinec', [
+      'SUMMARY:Prosincová schůzka',
+      'DTSTART:20261207T100000',
+      'RRULE:FREQ=WEEKLY;COUNT=4',
+    ]),
+    if (many) ...[
+      vevent('odpoledne', [
+        'SUMMARY:Odpolední schůzka',
+        'DTSTART:20261030T150000',
+      ]),
+      vevent('predani', ['SUMMARY:Předání klíčů', 'DTSTART:20261029T100000']),
+      vevent('sobota', ['SUMMARY:Sobotní běh', 'DTSTART:20261031T100000']),
+      vevent('vzdelavani', ['SUMMARY:Volno', 'DTSTART;VALUE=DATE:20261030']),
+      vevent('brzka', [
+        'SUMMARY:Brzká porada',
+        'DTSTART:20261023T070000',
+        'RRULE:FREQ=WEEKLY;COUNT=2',
+      ]),
+      [
+        ...vevent('porada', [
+          'SUMMARY:Porada',
+          'DTSTART:20261027T083000',
+          'RRULE:FREQ=WEEKLY;COUNT=3',
+        ]),
+        ...vevent('porada', [
+          'SUMMARY:Přesunutá porada',
+          'RECURRENCE-ID:20261027T083000',
+          'DTSTART:20261030T080000',
+        ]),
+      ],
+      vevent('vyuka', [
+        'SUMMARY:Výuka',
+        'DTSTART;VALUE=DATE:20261022',
+        'DTEND;VALUE=DATE:20261025',
+        'RRULE:FREQ=WEEKLY;COUNT=2',
+      ]),
+    ],
+  ];
+  return CalendarSnapshot(
+    [calendar],
+    [
+      for (final (index, event) in events.indexed)
+        CalendarResource(
+          calendar: calendar.href,
+          href: calendar.href.resolve('feedback-$index.ics'),
+          etag: '"$index"',
+          raw: vcalendar(event),
+        ),
+    ],
+  );
+}
+
 CalendarSnapshot _sample() {
   final personal = CalendarInfo(
     href: _local.resolve('personal/'),
@@ -246,6 +324,24 @@ Future<void> _press(
   await tester.pumpAndSettle();
 }
 
+Future<void> _wheel(
+  WidgetTester tester,
+  Offset point,
+  double delta, {
+  bool zoom = false,
+}) async {
+  if (zoom) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendEventToBinding(
+    PointerScrollEvent(
+      position: point,
+      scrollDelta: Offset(0, delta),
+      kind: PointerDeviceKind.mouse,
+    ),
+  );
+  if (zoom) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late tz.Location prague;
@@ -273,10 +369,11 @@ void main() {
     CalendarEditing? editing,
     GlobalKey<CalendarScreenState>? key,
     DateTime? now,
+    CalendarSnapshot? sample,
     Future<CalendarInfo> Function(String)? createCalendar,
     Future<void> Function(Uri, bool)? setCalendarVisibility,
   }) {
-    final snapshot = _sample();
+    final snapshot = sample ?? _sample();
     return CalendarScreen(
       key: key,
       editing: editing,
@@ -291,6 +388,414 @@ void main() {
       status: SyncStatus.done,
     );
   }
+
+  const feedbackDesktop = DesktopAppearance(
+    family: _fontName,
+    points: 18,
+    timeLocale: 'cs_CZ.UTF-8',
+    firstWeekday: DateTime.monday,
+  );
+  final leadingWeek = DateTime.utc(2026, 10, 26);
+  final lastWeek = DateTime.utc(2026, 11, 30);
+  Finder row(DateTime first) => find.byKey(ValueKey(first));
+  Finder grid(Type view) => find.descendant(
+    of: find.byType(view),
+    matching: find.byType(SingleChildScrollView),
+  );
+  ScrollPosition position(WidgetTester tester, Type view) =>
+      tester.widget<SingleChildScrollView>(grid(view)).controller!.position;
+  Finder chip(String title) => find.byWidgetPredicate(
+    (widget) => widget is EventChip && widget.event.title == title,
+  );
+  Finder hourTick(String time) => find.byWidgetPredicate(
+    (widget) =>
+        widget is Text && widget.data == time && widget.style?.fontSize == 12,
+  );
+  Future<void> selectView(WidgetTester tester, LogicalKeyboardKey key) =>
+      _press(tester, key, modifier: LogicalKeyboardKey.altLeft);
+  Future<void> control(WidgetTester tester, LogicalKeyboardKey key) =>
+      _press(tester, key, modifier: LogicalKeyboardKey.controlLeft);
+
+  testWidgets('startup, Today and date navigation reveal the month week row', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 480));
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    void visible(DateTime week) {
+      final viewport = tester.getRect(grid(MonthView));
+      final bounds = tester.getRect(row(week));
+      expect(bounds.top, greaterThanOrEqualTo(viewport.top - 0.01));
+      expect(bounds.bottom, lessThanOrEqualTo(viewport.bottom + 0.01));
+    }
+
+    visible(lastWeek);
+    final point = tester.getCenter(grid(MonthView));
+    await _wheel(tester, point, -2000);
+    expect(position(tester, MonthView).pixels, 0);
+    await tester.tap(find.text('Today'));
+    await tester.pumpAndSettle();
+    visible(lastWeek);
+    await _shot(tester, 'today-18pt-short');
+
+    for (final (key, modifier) in [
+      (LogicalKeyboardKey.keyT, LogicalKeyboardKey.controlLeft),
+      (LogicalKeyboardKey.home, null),
+      (LogicalKeyboardKey.arrowDown, LogicalKeyboardKey.altLeft),
+    ]) {
+      await _wheel(tester, point, -2000);
+      await _press(tester, key, modifier: modifier);
+      visible(lastWeek);
+    }
+
+    for (var i = 0; i < 6; i++) {
+      await control(tester, LogicalKeyboardKey.numpadAdd);
+    }
+    await control(tester, LogicalKeyboardKey.keyT);
+    visible(lastWeek);
+    await control(tester, LogicalKeyboardKey.digit0);
+
+    tester.view.physicalSize = const Size(1440, 620);
+    await tester.pumpAndSettle();
+    final sidebar = find.byKey(const Key('calendar-sidebar'));
+    await tester.tap(
+      find.descendant(of: sidebar, matching: find.text('27')).first,
+    );
+    await tester.pumpAndSettle();
+    visible(leadingWeek);
+    await control(tester, LogicalKeyboardKey.keyF);
+    await tester.enterText(find.byType(TextField), 'tankovani');
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    visible(lastWeek);
+  });
+
+  testWidgets('Today reveals the current time in week and today in agenda', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 480));
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    final viewport = tester.getRect(grid(WeekView));
+    double hourY(String hour) => tester.getTopLeft(hourTick(hour)).dy;
+    void timeVisible() {
+      final nowY = (hourY('14:00') + hourY('15:00')) / 2;
+      expect(nowY, inInclusiveRange(viewport.top, viewport.bottom));
+    }
+
+    timeVisible();
+    await _wheel(tester, viewport.center, -3000);
+    expect(position(tester, WeekView).pixels, 0);
+    await control(tester, LogicalKeyboardKey.keyT);
+    timeVisible();
+
+    await selectView(tester, LogicalKeyboardKey.digit3);
+    final today = find.textContaining('Today ·');
+    expect(today.hitTestable(), findsOneWidget);
+    await _wheel(tester, tester.getCenter(grid(AgendaView)), 1500);
+    expect(today.hitTestable(), findsNothing);
+    await _press(tester, LogicalKeyboardKey.home);
+    expect(today.hitTestable(), findsOneWidget);
+
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    await control(tester, LogicalKeyboardKey.keyF);
+    await tester.enterText(find.byType(TextField), 'Servis vozidla');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Servis vozidla').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(find.text('Pá 30'), findsOneWidget);
+    expect(hourTick('11:00').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    'one-off Friday service is visible above the weekly all-day event',
+    (tester) async {
+      await _size(tester, const Size(1440, 740));
+      final prefs = ValueNotifier(
+        const CalendarPreferences({'monthZoom': '1'}),
+      );
+      addTearDown(prefs.dispose);
+      await _paint(
+        tester,
+        screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 1, 10)),
+        locale: const Locale('en'),
+        desktop: feedbackDesktop,
+        preferences: prefs,
+      );
+      await _press(tester, LogicalKeyboardKey.f9);
+      final first = row(leadingWeek);
+      expect(
+        find.descendant(of: first, matching: chip('Servis vozidla')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: first, matching: chip('Kombucha')),
+        findsNothing,
+      );
+      final more = find.descendant(of: first, matching: find.text('+1'));
+      expect(more.hitTestable(), findsOneWidget);
+      await _shot(tester, 'ranked-friday');
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final rows = tester.widgetList<EventRow>(find.byType(EventRow));
+      expect(rows.map((row) => row.event.title), [
+        'Kombucha',
+        'Servis vozidla',
+      ]);
+      expect(find.text('11:00'), findsOneWidget);
+      await _shot(tester, 'ranked-friday-popover');
+    },
+  );
+
+  testWidgets(
+    'ranks one-offs, series overrides and recurring bars in consistent lanes',
+    (tester) async {
+      await _size(tester);
+      final events = EventIndex(
+        _monthFeedback(many: true),
+        prague,
+      ).window(leadingWeek, DateTime.utc(2026, 11, 2)).events;
+      Future<void> month(int zoom) => _paint(
+        tester,
+        Scaffold(
+          body: MonthView(
+            first: leadingWeek,
+            selected: leadingWeek,
+            today: leadingWeek,
+            events: events,
+            zoom: zoom,
+            onSelect: (_) {},
+            onEvent: (_, _) {},
+          ),
+        ),
+      );
+      double top(String title) => tester.getTopLeft(chip(title)).dy;
+      await month(8);
+      final friday = [
+        'Servis vozidla',
+        'Odpolední schůzka',
+        'Volno',
+        'Brzká porada',
+        'Přesunutá porada',
+        'Výuka',
+        'Kombucha',
+      ];
+      final tops = friday.map(top).toList();
+      expect(tops, orderedEquals([...tops]..sort()));
+      expect(tops.toSet(), hasLength(friday.length));
+      expect(top('Předání klíčů'), top('Servis vozidla'));
+      expect(top('Sobotní běh'), top('Servis vozidla'));
+      final bar = tester.getRect(chip('Výuka'));
+      for (final title in ['Předání klíčů', 'Servis vozidla', 'Sobotní běh']) {
+        final x = tester.getCenter(chip(title)).dx;
+        expect(x, inInclusiveRange(bar.left, bar.right));
+      }
+
+      await month(1);
+      expect(chip('Výuka'), findsNothing);
+      final first = row(leadingWeek);
+      expect(
+        find.descendant(of: first, matching: find.text('+1')),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(of: first, matching: find.text('+6')),
+        findsOneWidget,
+      );
+
+      await _paint(
+        tester,
+        Scaffold(
+          body: WeekView(
+            first: leadingWeek,
+            selected: leadingWeek,
+            now: leadingWeek,
+            events: events,
+            onEvent: (_, _) {},
+          ),
+        ),
+      );
+      expect(top('Volno'), lessThan(top('Výuka')));
+      expect(top('Výuka'), lessThan(top('Kombucha')));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final points in [12.0, 18.0]) {
+    for (final size in [
+      const Size(640, 760),
+      const Size(1440, 840),
+      const Size(1920, 1080),
+    ]) {
+      final tag = '${size.width.toInt()}-${points.toInt()}pt';
+      testWidgets('chip titles use whole words at $tag', (tester) async {
+        await _size(tester, size);
+        await _paint(
+          tester,
+          screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 1, 10)),
+          locale: const Locale('en'),
+          desktop: DesktopAppearance(
+            family: _fontName,
+            points: points,
+            timeLocale: 'cs_CZ.UTF-8',
+            firstWeekday: DateTime.monday,
+          ),
+        );
+        Finder textOf(String title) => find.descendant(
+          of: chip(title),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Text &&
+                widget.data?.startsWith(title.split(' ').first) == true,
+          ),
+        );
+        const long = 'Doručování dokumentů';
+        final longText = tester.widget<Text>(textOf(long));
+        expect(longText.maxLines, 1);
+        expect(longText.overflow, TextOverflow.ellipsis);
+        final longParagraph = tester.renderObject<RenderParagraph>(
+          textOf(long),
+        );
+        if (size.width == 640) {
+          expect(longParagraph.didExceedMaxLines, isTrue);
+          final short = textOf('Skulkyho narozeniny');
+          final single = tester.renderObject<RenderParagraph>(
+            short.hitTestable(),
+          );
+          expect(single.maxLines, 1);
+          expect(single.didExceedMaxLines, isTrue);
+        }
+        const words = 'Den boje za svobodu';
+        final title = tester.widget<Text>(textOf(words));
+        if (size.width == 640) {
+          expect(title.maxLines, 2);
+          final lines = title.data!.replaceAll('…', '').split('\n');
+          expect(lines, hasLength(2));
+          expect(words.startsWith(lines.join(' ')), isTrue);
+          expect(words.split(' '), contains(lines.last.split(' ').last));
+          final paragraph = tester.renderObject<RenderParagraph>(textOf(words));
+          expect(paragraph.didExceedMaxLines, isFalse);
+          final marker = find.descendant(
+            of: chip(words),
+            matching: find.byType(CalendarMarker),
+          );
+          final firstLine = paragraph
+              .getBoxesForSelection(
+                TextSelection(baseOffset: 0, extentOffset: lines.first.length),
+              )
+              .single;
+          final firstMid =
+              tester.getTopLeft(textOf(words)).dy +
+              (firstLine.top + firstLine.bottom) / 2;
+          expect(tester.getCenter(marker).dy, closeTo(firstMid, 4));
+        }
+        expect(tester.takeException(), isNull);
+        await _shot(tester, 'chips-$tag');
+      });
+    }
+  }
+
+  testWidgets(
+    'wheel and keyboard zoom preserve the week time and save each grid level',
+    (tester) async {
+      await _size(tester, const Size(1440, 800));
+      final prefs = ValueNotifier(const CalendarPreferences());
+      addTearDown(prefs.dispose);
+      final sample = _monthFeedback(many: true);
+      Future<void> open() => _paint(
+        tester,
+        screen(sample: sample, now: DateTime.utc(2026, 11, 1, 10)),
+        locale: const Locale('en'),
+        desktop: feedbackDesktop,
+        preferences: prefs,
+        savePreferences: (changes) async {
+          prefs.value = CalendarPreferences({
+            ...prefs.value.values,
+            ...changes,
+          });
+        },
+      );
+      await open();
+      double rowHeight() => tester.getSize(row(leadingWeek)).height;
+      final initial = rowHeight();
+      final monthPointer = tester.getCenter(grid(MonthView));
+      await _wheel(tester, monthPointer, 120, zoom: true);
+      expect(rowHeight(), lessThan(initial));
+      expect(prefs.value.zoom(GridZoom.month), 1);
+      expect(chip('Volno'), findsNothing);
+      await _shot(tester, 'month-zoom-out');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await _press(
+        tester,
+        LogicalKeyboardKey.equal,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(rowHeight(), initial);
+      await control(tester, LogicalKeyboardKey.numpadAdd);
+      await _wheel(tester, monthPointer, -120, zoom: true);
+      final enlarged = rowHeight();
+      expect(enlarged, greaterThan(initial));
+      final largerOffset = position(tester, MonthView).pixels;
+      await _wheel(tester, monthPointer, 120);
+      expect(position(tester, MonthView).pixels, greaterThan(largerOffset));
+      expect(rowHeight(), enlarged);
+      expect(chip('Volno'), findsOneWidget);
+      await _wheel(tester, monthPointer, -3000);
+      await _shot(tester, 'month-zoom-in');
+
+      await selectView(tester, LogicalKeyboardKey.digit2);
+      final weekRect = tester.getRect(grid(WeekView));
+      final weekPointer = weekRect.topLeft + const Offset(240, 140);
+      double hourHeight() =>
+          tester.getTopLeft(find.text('11:00')).dy -
+          tester.getTopLeft(find.text('10:00')).dy;
+      double hourUnderPointer() =>
+          (position(tester, WeekView).pixels + weekPointer.dy - weekRect.top) /
+          hourHeight();
+      final baseHourHeight = hourHeight();
+      final anchor = hourUnderPointer();
+      await _wheel(tester, weekPointer, -120, zoom: true);
+      expect(hourHeight(), greaterThan(baseHourHeight));
+      expect(hourUnderPointer(), closeTo(anchor, 0.001));
+      expect(prefs.value.zoom(GridZoom.week), 1);
+      expect(prefs.value.zoom(GridZoom.month), 4);
+      await _shot(tester, 'week-zoomed');
+      await control(tester, LogicalKeyboardKey.minus);
+      expect(hourHeight(), closeTo(baseHourHeight, 0.001));
+      await control(tester, LogicalKeyboardKey.numpadAdd);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await open();
+      expect(rowHeight(), enlarged);
+      await control(tester, LogicalKeyboardKey.digit0);
+      expect(rowHeight(), initial);
+      await selectView(tester, LogicalKeyboardKey.digit2);
+      expect(hourHeight(), closeTo(baseHourHeight * 1.2, 0.001));
+      await control(tester, LogicalKeyboardKey.digit0);
+      expect(hourHeight(), closeTo(baseHourHeight, 0.001));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await _press(
+        tester,
+        LogicalKeyboardKey.slash,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(find.text('Ctrl+Scroll / Ctrl++ / Ctrl+−'), findsOneWidget);
+      expect(find.text('Ctrl+0'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'scales icons, toggles and clickable bounds with the desktop font',
@@ -860,7 +1365,7 @@ void main() {
     expect(find.byType(MonthView), findsOneWidget);
     expect(find.text('Září 2026'), findsNWidgets(2));
     expect(find.text('Po'), findsOneWidget);
-    expect(find.text('Školení v Brně'), findsOneWidget);
+    expect(find.text('Plánování sprintu'), findsOneWidget);
     expect(find.text('Kalendáře'), findsOneWidget);
     final more = find.textContaining(RegExp(r'^\+\d+$'));
     expect(more, findsWidgets);
@@ -873,6 +1378,7 @@ void main() {
     await tester.tap(more.first);
     await tester.pumpAndSettle();
     expect(find.byType(EventRow), findsWidgets);
+    expect(find.text('Školení v Brně'), findsOneWidget);
     await _shot(tester, 'overflow');
     await tester.tap(find.byTooltip('Zavřít'));
     await tester.pumpAndSettle();
@@ -1020,7 +1526,8 @@ void main() {
   }
 
   Future<void> openEditor(WidgetTester tester, String title) async {
-    await tapText(tester, title);
+    await tester.tap(chip(title).hitTestable().last);
+    await tester.pumpAndSettle();
     await tapText(tester, 'Upravit událost');
   }
 
@@ -1431,12 +1938,8 @@ void main() {
               .descendant(of: month, matching: find.text('Týdenní porada'))
               .hitTestable();
           final paragraph = tester.renderObject<RenderParagraph>(title.first);
-          expect(paragraph.maxLines, 2);
-          final visible = paragraph.getBoxesForSelection(
-            const TextSelection(baseOffset: 2, extentOffset: 6),
-          );
-          expect(visible, hasLength(2));
-          expect(visible.last.bottom, lessThanOrEqualTo(paragraph.size.height));
+          expect(paragraph.maxLines, 1);
+          expect(paragraph.didExceedMaxLines, isTrue);
         }
         await _shot(tester, 'month-$tag');
 
@@ -1446,7 +1949,10 @@ void main() {
           modifier: LogicalKeyboardKey.altLeft,
         );
         expect(find.text('Po ${full ? '30' : '14'}'), findsOneWidget);
-        expect(find.text('08:00').hitTestable(), findsOneWidget);
+        expect(
+          hourTick(full ? '12:00' : '11:00').hitTestable(),
+          findsOneWidget,
+        );
         if (full) {
           final heading = find.text('Week 49 · 30. 11. – 6. 12. 2026');
           expect(heading, findsOneWidget);

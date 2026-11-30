@@ -4,6 +4,18 @@ enum CalendarLanguage { system, cs, en }
 
 enum CalendarFormats { system, language }
 
+enum GridZoom {
+  month('monthZoom', 1, 8, 2),
+  week('weekZoom', -4, 6, 0);
+
+  const GridZoom(this.key, this.min, this.max, this.initial);
+
+  final String key;
+  final int min;
+  final int max;
+  final int initial;
+}
+
 enum FirstWeekday {
   system(null),
   monday(DateTime.monday),
@@ -30,6 +42,11 @@ class CalendarPreferences {
       FirstWeekday.system;
   bool get weekNumbers => values['weekNumbers'] == 'true';
   bool get agendaCollapsed => values['agendaCollapsed'] == 'true';
+  int zoom(GridZoom grid) =>
+      (int.tryParse(values[grid.key] ?? '') ?? grid.initial).clamp(
+        grid.min,
+        grid.max,
+      );
   String? get fontFamily =>
       values['customFont'] == 'true' ? values['fontFamily'] : null;
   double get fontPoints {

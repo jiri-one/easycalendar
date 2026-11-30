@@ -239,6 +239,8 @@ class EventRow extends StatelessWidget {
   }
 }
 
+const compactChipWidth = 72.0;
+
 class EventChip extends StatelessWidget {
   const EventChip(
     this.event, {
@@ -326,8 +328,12 @@ class EventChip extends StatelessWidget {
                     )
                   : firstLine;
             }
-            final compact = constraints.maxWidth < scaledExtent(context, 65);
+            final compact =
+                constraints.maxWidth < scaledExtent(context, compactChipWidth);
             return Row(
+              crossAxisAlignment: compact
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
               children: [
                 if (marker) ...[
                   CalendarMarker(event.calendar, size: 7),
@@ -346,19 +352,13 @@ class EventChip extends StatelessWidget {
                     ),
                   ),
                 Expanded(
-                  child: Text(
-                    title,
-                    maxLines:
-                        compact && constraints.maxHeight >= textHeight * 2.2
-                        ? 2
-                        : 1,
-                    style: compact
-                        ? const TextStyle(fontSize: 12, height: 1.12)
-                        : null,
-                    overflow: compact
-                        ? TextOverflow.clip
-                        : TextOverflow.ellipsis,
-                  ),
+                  child: compact
+                      ? _CompactTitle(title, maxHeight: constraints.maxHeight)
+                      : Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                 ),
               ],
             );
@@ -395,4 +395,81 @@ class EventChip extends StatelessWidget {
       child: button,
     );
   }
+}
+
+class _CompactTitle extends StatelessWidget {
+  const _CompactTitle(this.title, {required this.maxHeight});
+
+  final String title;
+  final double maxHeight;
+  static const _style = TextStyle(fontSize: 12, height: 1.12);
+  static final _spaces = RegExp(
+    r'[\t\n\r\f \u2000-\u2006\u2008-\u200a\u3000]+',
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, size) {
+      final painter = TextPainter(
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.maybeLocaleOf(context),
+        maxLines: 1,
+      );
+      final style = DefaultTextStyle.of(context).style.merge(_style);
+      bool fits(String text) {
+        painter.text = TextSpan(text: text, style: style);
+        painter.layout();
+        return !painter.didExceedMaxLines && painter.width <= size.maxWidth;
+      }
+
+      var text = title;
+      var lines = 1;
+      if (!fits(title)) {
+        final twoLines = maxHeight >= 2 * painter.preferredLineHeight;
+        final words = title
+            .split(_spaces)
+            .where((word) => word.isNotEmpty)
+            .toList();
+        String line(int start, int end) => words.getRange(start, end).join(' ');
+
+        int lineEnd(int start) {
+          var end = start;
+          while (end < words.length && fits(line(start, end + 1))) {
+            end++;
+          }
+          return end;
+        }
+
+        String lastLine(int start, int end) {
+          if (end < words.length) {
+            for (var tail = end; tail > start; tail--) {
+              final shortened = '${line(start, tail)}…';
+              if (fits(shortened)) return shortened;
+            }
+          }
+          return line(start, end);
+        }
+
+        final split = lineEnd(0);
+        if (split > 0) {
+          final end = twoLines ? lineEnd(split) : split;
+          if (end > split) {
+            text = '${line(0, split)}\n${lastLine(split, end)}';
+            lines = 2;
+          } else {
+            text = lastLine(0, split);
+          }
+        }
+      }
+      painter.dispose();
+      return Text(
+        text,
+        maxLines: lines,
+        softWrap: false,
+        style: _style,
+        overflow: TextOverflow.ellipsis,
+      );
+    },
+  );
 }

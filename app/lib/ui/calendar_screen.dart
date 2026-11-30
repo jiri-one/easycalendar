@@ -8,6 +8,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
+import '../core/calendar_preferences.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
 import '../data/event_writer.dart';
@@ -113,7 +114,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _menu = MenuController();
   CalendarView _view = CalendarView.month;
   bool? _sidebar;
-  int _agendaNavigation = 0;
+  int _navigation = 0;
+  DateTime? _selectedTime;
+  final _zoomLevels = <GridZoom, int>{};
+  Future<void> _zoomWrites = Future.value();
   final _agenda = GlobalKey<AgendaViewState>();
   bool _agendaSaving = false;
   bool _usingFiles = false;
@@ -146,12 +150,48 @@ class CalendarScreenState extends State<CalendarScreen> {
     super.dispose();
   }
 
-  void _select(DateTime date) => setState(() {
+  void _select(DateTime date, {DateTime? time}) => setState(() {
     _selected = date;
-    if (_view == CalendarView.agenda) {
-      _agendaNavigation++;
-    }
+    _selectedTime = time;
+    _navigation++;
   });
+
+  void _goToToday() => _select(_today);
+
+  GridZoom? get _activeZoom => switch (_view) {
+    CalendarView.month => GridZoom.month,
+    CalendarView.week => GridZoom.week,
+    CalendarView.agenda => null,
+  };
+
+  int _zoomLevel(GridZoom grid) =>
+      _zoomLevels[grid] ??
+      CalendarDisplay.of(context)?.preferences.zoom(grid) ??
+      grid.initial;
+
+  bool _changeZoom(int? delta) {
+    final grid = _activeZoom;
+    if (grid == null) return false;
+    final current = _zoomLevel(grid);
+    final next = delta == null
+        ? grid.initial
+        : (current + delta).clamp(grid.min, grid.max);
+    if (next == current) return false;
+    setState(() => _zoomLevels[grid] = next);
+    final save = CalendarDisplay.of(context)?.save;
+    if (save != null) {
+      _zoomWrites = _zoomWrites.then((_) async {
+        try {
+          await save({grid.key: '$next'});
+        } on Exception {
+          if (mounted) {
+            setState(() => _operationError = Dates(context).l10n.storageError);
+          }
+        }
+      });
+    }
+    return true;
+  }
 
   Future<void> _toggleAgenda() async {
     final display = CalendarDisplay.of(context);
@@ -883,7 +923,9 @@ class CalendarScreenState extends State<CalendarScreen> {
         ),
       ),
     );
-    if (mounted && result != null) _select(dayOf(result.start));
+    if (mounted && result != null) {
+      _select(dayOf(result.start), time: result.allDay ? null : result.start);
+    }
   }
 
   void _dialog(String title, Widget content) =>
@@ -954,6 +996,8 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.changeViews, 'Ctrl+Page Up / Ctrl+Page Down'),
       ('${l.month} / ${l.week} / ${l.agenda}', 'Alt+1 / Alt+2 / Alt+3'),
       (l.changeDays, '↑ ↓ ← →'),
+      (l.zoomCalendar, 'Ctrl+Scroll / Ctrl++ / Ctrl+−'),
+      (l.resetCalendarZoom, 'Ctrl+0'),
     ];
     _dialog(
       l.shortcuts,
@@ -1085,6 +1129,9 @@ class CalendarScreenState extends State<CalendarScreen> {
         first: first,
         selected: _selected,
         today: _today,
+        navigation: _navigation,
+        zoom: _zoomLevel(GridZoom.month),
+        onZoom: _changeZoom,
         events: displayed,
         onSelect: _select,
         onEvent: _openEvent,
@@ -1096,6 +1143,10 @@ class CalendarScreenState extends State<CalendarScreen> {
         first: first,
         selected: _selected,
         now: _now,
+        navigation: _navigation,
+        selectedTime: _selectedTime,
+        zoom: _zoomLevel(GridZoom.week),
+        onZoom: _changeZoom,
         events: displayed,
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
@@ -1108,7 +1159,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         last: last,
         today: _today,
         selected: _selected,
-        navigation: _agendaNavigation,
+        navigation: _navigation,
         collapsed: preferences?.agendaCollapsed ?? false,
         onToggle: _toggleAgenda,
         onSelect: _select,
@@ -1161,11 +1212,11 @@ class CalendarScreenState extends State<CalendarScreen> {
             _stepPeriod(1),
         const SingleActivator(LogicalKeyboardKey.pageDown): () =>
             _stepPeriod(1),
-        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () =>
-            _select(_today),
-        const SingleActivator(LogicalKeyboardKey.keyT, control: true): () =>
-            _select(_today),
-        const SingleActivator(LogicalKeyboardKey.home): () => _select(_today),
+        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true):
+            _goToToday,
+        const SingleActivator(LogicalKeyboardKey.keyT, control: true):
+            _goToToday,
+        const SingleActivator(LogicalKeyboardKey.home): _goToToday,
         const SingleActivator(LogicalKeyboardKey.pageUp, control: true): () =>
             _stepView(-1),
         const SingleActivator(LogicalKeyboardKey.pageDown, control: true): () =>
@@ -1176,6 +1227,27 @@ class CalendarScreenState extends State<CalendarScreen> {
             _setView(CalendarView.week),
         const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
             _setView(CalendarView.agenda),
+        if (_activeZoom != null) ...{
+          for (final key in [
+            LogicalKeyboardKey.equal,
+            LogicalKeyboardKey.add,
+            LogicalKeyboardKey.numpadAdd,
+          ])
+            SingleActivator(key, control: true): () => _changeZoom(1),
+          for (final key in [LogicalKeyboardKey.equal, LogicalKeyboardKey.add])
+            SingleActivator(key, control: true, shift: true): () =>
+                _changeZoom(1),
+          for (final key in [
+            LogicalKeyboardKey.minus,
+            LogicalKeyboardKey.numpadSubtract,
+          ])
+            SingleActivator(key, control: true): () => _changeZoom(-1),
+          for (final key in [
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.numpad0,
+          ])
+            SingleActivator(key, control: true): () => _changeZoom(null),
+        },
         if (_view == CalendarView.agenda) ...{
           const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
               _stepPeriod(-1),
@@ -1265,7 +1337,7 @@ class CalendarScreenState extends State<CalendarScreen> {
                         const SizedBox(width: 8),
                       ],
                       OutlinedButton(
-                        onPressed: () => _select(_today),
+                        onPressed: _goToToday,
                         child: Text(l.today),
                       ),
                       const SizedBox(width: 8),

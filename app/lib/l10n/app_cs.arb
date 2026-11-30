@@ -108,6 +108,8 @@
   "aboutBody": "Kalendář CalDAV pro počítače a displeje s elektronickým inkoustem. Pouze pro čtení, pod licencí GPL-3.0.",
   "changeDays": "Vybrat den v měsíci",
   "changeViews": "Přepnout zobrazení",
+  "zoomCalendar": "Přiblížit nebo oddálit měsíc či týden",
+  "resetCalendarZoom": "Obnovit výchozí přiblížení kalendáře",
   "networkError": "Server není dostupný nebo neodpovídá. Zkontrolujte připojení a zkuste to znovu.",
   "authError": "Server odmítl přihlášení nebo odepřel přístup.",
   "protocolError": "Server nevrátil očekávaná data CalDAV.",

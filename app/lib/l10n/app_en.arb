@@ -108,6 +108,8 @@
   "aboutBody": "A read-only CalDAV calendar for desktop and e-ink displays. Licensed under GPL-3.0.",
   "changeDays": "Select day in month",
   "changeViews": "Switch view",
+  "zoomCalendar": "Zoom month or week",
+  "resetCalendarZoom": "Reset calendar zoom",
   "networkError": "The server is unreachable or did not respond. Check your connection and try again.",
   "authError": "The server rejected the login or denied access.",
   "protocolError": "The server did not return the expected CalDAV data.",
