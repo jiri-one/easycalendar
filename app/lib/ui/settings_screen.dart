@@ -3,12 +3,19 @@ import 'package:material_ui/material_ui.dart';
 import '../core/calendar_preferences.dart';
 import 'calendar_display.dart';
 import 'event_reminders.dart';
+import 'invitation_dialog.dart';
+import 'invitation_settings.dart';
 import 'presentation.dart';
 
 class CalendarSettingsScreen extends StatefulWidget {
-  const CalendarSettingsScreen({super.key, this.openReminders});
+  const CalendarSettingsScreen({
+    super.key,
+    this.openReminders,
+    this.invitations,
+  });
 
   final VoidCallback? openReminders;
+  final InvitationActions? invitations;
 
   @override
   State<CalendarSettingsScreen> createState() => _CalendarSettingsScreenState();
@@ -143,6 +150,10 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
                   ],
                   enabled ? (i) => _save({'fontPoints': '${sizes[i]}'}) : null,
                 ),
+              ],
+              if (widget.invitations case final actions?) ...[
+                const Divider(height: 32),
+                InvitationSettings(actions: actions),
               ],
               if (widget.openReminders case final open?) ...[
                 const Divider(height: 32),

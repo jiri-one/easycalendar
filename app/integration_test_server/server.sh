@@ -10,6 +10,8 @@ postgres=docker.io/library/postgres:17-alpine
 image=registry.gitlab.com/davical-project/davical-go:latest
 dsn="postgres://postgres:easycalendar-test-db@$db:5432/davical?sslmode=disable"
 url=http://127.0.0.1:18142
+scheduling=${ENABLE_SCHEDULING:-false}
+[[ "$scheduling" == true || "$scheduling" == false ]]
 
 run_admin() {
   podman run --rm --name "$admin" --network "$network" -e TZ=Europe/Prague \
@@ -39,18 +41,29 @@ start() {
     run_admin db init
   fi
   if [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM usr WHERE username='easycalendar'")" == "" ]]; then
-    run_admin user create easycalendar -password easycalendar-local -home-calendar=false
+    run_admin user create easycalendar -password easycalendar-local -home-calendar=false -email attendee@example.invalid
+  else
+    run_admin user modify easycalendar -email attendee@example.invalid >/dev/null
   fi
   for name in personal work; do
     if [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM collection WHERE dav_name='/easycalendar/$name/'")" == "" ]]; then
       run_admin collection create easycalendar "$name" -displayname "${name^}"
     fi
   done
+  if [[ "$scheduling" == true ]] &&
+     [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM usr WHERE username='easycalendar-organizer'")" == "" ]]; then
+    run_admin user create easycalendar-organizer -password easycalendar-organizer-local -email organizer@example.invalid
+  fi
+  if podman container exists "$dav" &&
+     [[ "$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dav" | rg '^ENABLE_SCHEDULING=')" != "ENABLE_SCHEDULING=$scheduling" ]]; then
+    podman stop -t 5 "$dav" >/dev/null
+    podman rm "$dav" >/dev/null
+  fi
   if podman container exists "$dav"; then
     podman start "$dav" >/dev/null
   else
     podman run -d --name "$dav" --network "$network" -p 127.0.0.1:18142:8080 \
-      -e "DATABASE=$dsn" -e TZ=Europe/Prague -e ENABLE_SCHEDULING=false \
+      -e "DATABASE=$dsn" -e TZ=Europe/Prague -e "ENABLE_SCHEDULING=$scheduling" \
       -e "BASE_URL=$url" "$image" >/dev/null
   fi
   wait_for curl --noproxy '*' -fsS -u easycalendar:easycalendar-local -X PROPFIND -H 'Depth: 0' "$url/easycalendar/"

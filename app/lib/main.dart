@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:http/http.dart' as http;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:path/path.dart' as path;
@@ -13,14 +15,18 @@ import 'core/calendar_file.dart';
 import 'core/calendar_preferences.dart';
 import 'core/event_index.dart';
 import 'core/event_edit.dart';
+import 'core/icalendar.dart';
+import 'core/invitation.dart';
 import 'data/account_service.dart';
 import 'data/cache.dart';
+import 'data/reply_mail.dart';
 import 'l10n/app_localizations.dart';
 import 'platform/desktop.dart';
 import 'ui/account_screen.dart';
 import 'ui/calendar_screen.dart';
 import 'ui/calendar_display.dart';
 import 'ui/presentation.dart';
+import 'ui/invitation_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -230,6 +236,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
   );
   Timer? _timer;
   Account? _account;
+  Set<String> _principalAddresses = {};
+  bool _receivingFiles = false;
   EventIndex? _index;
   List<CalendarInfo> _calendars = [];
   bool _loading = true;
@@ -254,6 +262,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
         }
         return true;
       },
+      open: () => unawaited(_receiveFiles()),
       drop: (file) {
         unawaited(_screen.currentState?.importCalendar(file));
       },
@@ -269,6 +278,96 @@ class _CalendarRootState extends State<_CalendarRoot> {
     _http.close();
     unawaited(widget.cache.close());
     super.dispose();
+  }
+
+  Future<void> _receiveFiles() async {
+    if (_receivingFiles || _screen.currentState == null) return;
+    _receivingFiles = true;
+    try {
+      while (mounted && _screen.currentState != null) {
+        final files = await takeCalendarFiles();
+        if (files.isEmpty) return;
+        for (final file in files) {
+          await _screen.currentState?.importCalendar(file);
+        }
+      }
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    } finally {
+      _receivingFiles = false;
+    }
+  }
+
+  Future<void> _loadAddresses(Account account) async {
+    try {
+      final addresses = await _service.calendarAddresses(account);
+      if (mounted &&
+          _account == account &&
+          !setEquals(addresses, _principalAddresses)) {
+        setState(() => _principalAddresses = addresses);
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _deliverReply(
+    ReplyDelivery delivery,
+    String recipient,
+    String subject,
+    String body,
+    String reply,
+  ) async {
+    switch (delivery) {
+      case ReplyDelivery.ask:
+        return false;
+      case ReplyDelivery.smtp:
+        final settings = SmtpSettings(_preferences);
+        final password = settings.username.isEmpty
+            ? null
+            : await const DesktopPasswords().read('reply-smtp');
+        await sendReply(
+          settings,
+          password,
+          ReplyMail(
+            sender: settings.sender,
+            recipient: recipient,
+            subject: subject,
+            body: body,
+            reply: reply,
+          ),
+        );
+        return true;
+      case ReplyDelivery.file:
+        final filename = await chooseCalendarFile(exportName: 'invite.ics');
+        if (filename == null) return false;
+        await File(filename).writeAsBytes(encodeIcalendar(reply), flush: true);
+        return true;
+      case ReplyDelivery.thunderbird:
+        final directory = await Directory.systemTemp.createTemp(
+          'easycalendar-reply-',
+        );
+        final file = File(path.join(directory.path, 'invite.ics'));
+        try {
+          await file.writeAsBytes(encodeIcalendar(reply), flush: true);
+          final result = await Process.run('xdg-email', [
+            '--subject',
+            subject.replaceAll(RegExp(r'[\r\n]'), ' '),
+            '--body',
+            body,
+            '--attach',
+            file.path,
+            Uri(scheme: 'mailto', path: recipient).toString(),
+          ]);
+          if (result.exitCode != 0) {
+            throw const FileSystemException('Mail composer failed');
+          }
+          return true;
+        } on Exception {
+          await directory.delete(recursive: true);
+          rethrow;
+        }
+    }
   }
 
   Future<void> _load() async {
@@ -308,6 +407,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (!mounted) return;
     setState(() {
       _account = account;
+      _principalAddresses = {};
       _error = null;
     });
     await widget.preferences.load();
@@ -320,6 +420,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (!mounted || account == null || _runningSync != null || _accountOpen) {
       return;
     }
+    unawaited(_loadAddresses(account));
     final running = _performSync(account);
     _runningSync = running;
     unawaited(running.whenComplete(() => _runningSync = null));
@@ -467,8 +568,52 @@ class _CalendarRootState extends State<_CalendarRoot> {
     }
     final account = _account;
     if (account == null) return AccountScreen(connect: _connect);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_receiveFiles());
+    });
     return CalendarScreen(
       key: _screen,
+      invitations: InvitationActions(
+        addresses: {
+          ..._principalAddresses,
+          for (final address in (_preferences['calendarAliases'] ?? '').split(
+            RegExp(r'[,\s]+'),
+          ))
+            if (mailbox(address) case final valid?) valid.toLowerCase(),
+        },
+        find: (invitation) => _service.write(
+          account,
+          widget.zone,
+          (writer) => writer.findInvitation(invitation),
+        ),
+        respond: (invitation, action, identity, calendar, existing) => _write(
+          _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.respond(
+              invitation,
+              action,
+              identity,
+              calendar,
+              existing,
+              _defaults(
+                invitation.event.property('DTSTART')?.rawValue.length == 8
+                    ? 'allDayReminders'
+                    : 'timedReminders',
+              ),
+            ),
+          ),
+          remember: calendar,
+        ),
+        deliver: _deliverReply,
+        mailPreferences: (values, password) async {
+          if (password != null) {
+            await const DesktopPasswords().write('reply-smtp', password);
+          }
+          await widget.preferences.save(values);
+          if (mounted) setState(() {});
+        },
+      ),
       createCalendar: (name) => _write(_service.createCalendar(account, name)),
       setCalendarVisibility: _setCalendarVisibility,
       importFile: (calendar, bytes) => _write(

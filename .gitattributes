@@ -1,0 +1,2 @@
+app/test/fixtures/phase4/*.ics -text whitespace=cr-at-eol
+app/test/fixtures/invitations/*.ics -text whitespace=cr-at-eol

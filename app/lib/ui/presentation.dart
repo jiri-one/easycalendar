@@ -227,8 +227,10 @@ class WeekNumber extends StatelessWidget {
   );
 }
 
-String eventTitle(CalendarEvent event, AppLocalizations l10n) =>
-    event.title.isEmpty ? l10n.untitled : event.title;
+String eventTitle(CalendarEvent event, AppLocalizations l10n) {
+  final title = event.title.trim().isEmpty ? l10n.untitled : event.title;
+  return event.cancelled ? '${l10n.invitationCancelledLabel} · $title' : title;
+}
 
 class CalendarMarker extends StatelessWidget {
   const CalendarMarker(this.calendar, {super.key, this.size = 8});

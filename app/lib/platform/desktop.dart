@@ -71,9 +71,14 @@ Future<String?> chooseCalendarFile({String? exportName}) =>
       exportName,
     );
 
+Future<List<String>> takeCalendarFiles() async {
+  return (await _channel.invokeListMethod<String>('takeCalendarFiles')) ?? [];
+}
+
 void setDesktopHandlers({
   Future<bool> Function()? prepare,
   void Function(String)? drop,
+  void Function()? open,
 }) {
   _channel.setMethodCallHandler((call) async {
     if (call.method == 'prepareClose') {
@@ -82,6 +87,7 @@ void setDesktopHandlers({
     if (call.method == 'dropCalendarFile' && call.arguments is String) {
       drop?.call(call.arguments as String);
     }
+    if (call.method == 'calendarFilesAvailable') open?.call();
     return null;
   });
 }

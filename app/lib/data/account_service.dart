@@ -105,6 +105,9 @@ class CalendarService {
     }),
   );
 
+  Future<Set<String>> calendarAddresses(Account account) =>
+      _network(() async => (await _client(account)).calendarAddresses());
+
   Future<CalendarInfo> createCalendar(Account account, String name) => _ordered(
     () => _network(() async {
       final calendar = await (await _client(account)).createCalendar(name);

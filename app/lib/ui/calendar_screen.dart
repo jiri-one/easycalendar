@@ -10,6 +10,8 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
 import '../core/icalendar.dart';
+import '../core/invitation.dart';
+import '../data/event_writer.dart';
 import '../platform/desktop.dart';
 import '../core/calendar_time.dart';
 import '../core/event_index.dart';
@@ -23,6 +25,7 @@ import 'calendar_file_dialog.dart';
 import 'calendar_management.dart';
 import 'settings_screen.dart';
 import 'event_popover.dart';
+import 'invitation_dialog.dart';
 import 'presentation.dart';
 
 class CalendarEditing {
@@ -60,6 +63,7 @@ class CalendarScreen extends StatefulWidget {
     this.statusDetail,
     this.notice,
     this.editing,
+    this.invitations,
     this.importFile,
     this.exportCalendar,
     this.createCalendar,
@@ -76,6 +80,7 @@ class CalendarScreen extends StatefulWidget {
   final String? statusDetail;
   final String? notice;
   final CalendarEditing? editing;
+  final InvitationActions? invitations;
   final Future<int> Function(Uri calendar, List<int> bytes)? importFile;
   final Future<String> Function(Uri calendar)? exportCalendar;
   final Future<CalendarInfo> Function(String name)? createCalendar;
@@ -179,35 +184,144 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (_view == CalendarView.month) _select(shiftDays(_selected, offset));
   }
 
-  void _openEvent(BuildContext anchor, CalendarEvent event) => unawaited(
-    calendarPopover(
-      anchor,
-      EventDetails(
-        event,
-        _today,
-        onEdit: widget.editing == null ? null : _edit,
-        onExport: widget.exportCalendar == null ? null : _exportEvent,
+  void _openEvent(BuildContext anchor, CalendarEvent event) {
+    final actions = widget.invitations;
+    final invitation = actions == null || event.cancelled
+        ? null
+        : MeetingInvitation.fromEvent(event, actions.addresses);
+    if (invitation == null) {
+      unawaited(
+        calendarPopover(
+          anchor,
+          EventDetails(
+            event,
+            _today,
+            onEdit: widget.editing == null ? null : _edit,
+            onExport: widget.exportCalendar == null ? null : _exportEvent,
+          ),
+        ),
+      );
+      return;
+    }
+    unawaited(_openInvitation(invitation, anchor: anchor, event: event));
+  }
+
+  Future<void> _openInvitation(
+    MeetingInvitation message, {
+    BuildContext? anchor,
+    CalendarEvent? event,
+  }) async {
+    final actions = widget.invitations;
+    if (actions == null) return;
+    final existing = message.source?.resource ?? await actions.find(message);
+    if (!mounted || anchor != null && !anchor.mounted) return;
+    final view = InvitationDialog(
+      message: message,
+      existing: existing,
+      occurrence: event,
+      calendars: [
+        for (final calendar in widget.calendars)
+          if (existing == null
+              ? !calendar.readOnly
+              : calendar.href == existing.calendar)
+            calendar,
+      ],
+      zone: widget.index.zone,
+      actions: actions,
+      popover: anchor != null,
+      selected: widget.editing?.lastCalendar,
+    );
+    final result = anchor == null
+        ? await editDialog<InvitationWrite>(context, view)
+        : await calendarPopover<InvitationWrite>(anchor, view, width: 550);
+    if (!mounted || result == null) return;
+    final l = Dates(context).l10n;
+    if (result.serverScheduled || result.reply == null) {
+      await _messageDialog(
+        l.meetingInvitation,
+        Text(result.serverScheduled ? l.replyServerHandled : l.invitationSaved),
+      );
+      return;
+    }
+    final preferences = CalendarDisplay.of(context)?.preferences.values ?? {};
+    final delivery =
+        ReplyDelivery.values.asNameMap()[preferences['replyDelivery']] ??
+        ReplyDelivery.ask;
+    final title =
+        message.event.property('SUMMARY')?.text ?? l.meetingInvitation;
+    final reply = await editDialog<ReplyDelivery>(
+      context,
+      ReplyDialog(
+        recipient: message.recipient!,
+        initial: delivery,
+        run: (method) => actions.deliver(
+          method,
+          message.recipient!,
+          '${l.invitationReply} · $title',
+          l.meetingInvitation,
+          result.reply!,
+        ),
       ),
-    ),
-  );
+    );
+    if (!mounted) return;
+    await _messageDialog(
+      l.invitationReply,
+      Text(switch (reply) {
+        ReplyDelivery.smtp => l.replySent,
+        ReplyDelivery.thunderbird => l.replyComposed,
+        ReplyDelivery.file => l.replySaved,
+        _ => l.replyNotSent,
+      }),
+    );
+  }
+
+  Future<void>? _fileAction;
 
   Future<void> importCalendar([String? dropped]) async {
-    if (_usingFiles || ModalRoute.of(context)?.isCurrent != true) return;
+    if (dropped == null && (_fileAction != null || _usingFiles)) return;
+    while (_fileAction != null) {
+      await _fileAction;
+      if (!mounted) return;
+    }
+    final run = _importCalendar(dropped);
+    _fileAction = run;
+    try {
+      await run;
+    } finally {
+      if (identical(_fileAction, run)) _fileAction = null;
+    }
+  }
+
+  Future<void> _importCalendar(String? dropped) async {
     final save = widget.importFile;
     if (save == null) return;
     final l = Dates(context).l10n;
-    final calendars = _writable;
-    if (calendars.isEmpty) {
-      _dialog(l.importCalendarFile, Text(l.noWritableCalendar));
-      return;
-    }
     _usingFiles = true;
     try {
       final filename = dropped ?? await chooseCalendarFile();
       if (filename == null || !mounted) return;
-      final bytes = await File(filename).readAsBytes();
-      importCalendarObjects(bytes);
+      final file = File(filename);
+      if (await file.length() > 16 * 1024 * 1024) {
+        throw const FormatException('Calendar file is too large');
+      }
+      final bytes = await file.readAsBytes();
+      final invitations = fileInvitations(
+        IcalDocument.parse(decodeIcalendar(bytes)),
+      );
       if (!mounted) return;
+      if (invitations.isNotEmpty) {
+        for (final invitation in invitations) {
+          if (!mounted) return;
+          await _openInvitation(invitation);
+        }
+        return;
+      }
+      importCalendarObjects(bytes);
+      final calendars = _writable;
+      if (calendars.isEmpty) {
+        await _messageDialog(l.importCalendarFile, Text(l.noWritableCalendar));
+        return;
+      }
       final count = await editDialog<int>(
         context,
         CalendarFileDialog(
@@ -220,10 +334,22 @@ class CalendarScreenState extends State<CalendarScreen> {
         ),
       );
       if (mounted && count != null) {
-        _dialog(l.importCalendarFile, Text(l.importCompleted(count)));
+        await _messageDialog(
+          l.importCalendarFile,
+          Text(l.importCompleted(count)),
+        );
       }
-    } on Exception {
-      if (mounted) _dialog(l.importCalendarFile, Text(l.invalidCalendarFile));
+    } on FormatException {
+      if (mounted) {
+        await _messageDialog(l.importCalendarFile, Text(l.invalidCalendarFile));
+      }
+    } catch (error) {
+      if (mounted) {
+        await _messageDialog(
+          l.importCalendarFile,
+          Text(eventWriteError(l, error)),
+        );
+      }
     } finally {
       _usingFiles = false;
     }
@@ -628,6 +754,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         MaterialPageRoute(
           builder: (_) => CalendarSettingsScreen(
             openReminders: widget.editing == null ? null : _openDefaults,
+            invitations: widget.invitations,
           ),
         ),
       ),
@@ -661,53 +788,56 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (mounted && result != null) _select(dayOf(result.start));
   }
 
-  void _dialog(String title, Widget content) => unawaited(
-    showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: const Color(0x24000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(25),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 545),
-            child: OutlinedPanel(
-              child: SingleChildScrollView(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 10, 12, 22),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleLarge,
+  void _dialog(String title, Widget content) =>
+      unawaited(_messageDialog(title, content));
+
+  Future<void> _messageDialog(String title, Widget content) =>
+      showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: MaterialLocalizations.of(context)
+            .modalBarrierDismissLabel,
+        barrierColor: const Color(0x24000000),
+        transitionDuration: Duration.zero,
+        pageBuilder: (context, _, _) => Center(
+          child: Padding(
+            padding: const EdgeInsets.all(25),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 545),
+              child: OutlinedPanel(
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 10, 12, 22),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
                             ),
-                          ),
-                          IconButton(
-                            tooltip: Dates(context).l10n.close,
-                            icon: const Icon(Icons.close),
-                            onPressed: () => Navigator.pop(context),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      content,
-                    ],
+                            IconButton(
+                              tooltip: Dates(context).l10n.close,
+                              icon: const Icon(Icons.close),
+                              onPressed: () => Navigator.pop(context),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        content,
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
         ),
-      ),
-    ),
-  );
+      );
 
   void _showShortcuts(Dates dates) {
     final l = dates.l10n;

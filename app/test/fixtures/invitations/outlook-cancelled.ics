@@ -1,0 +1,14 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Microsoft Corporation//Outlook 16.0 MIMEDIR//EN
+METHOD:CANCEL
+BEGIN:VEVENT
+UID:outlook-meeting
+DTSTAMP:20261130T080000Z
+SEQUENCE:3
+ORGANIZER;CN=Alex Rivera:mailto:organizer@example.invalid
+LOCATION:Studio 2
+DESCRIPTION:Review the next milestone and confirm the handoff.
+X-PROVIDER-FIELD:preserve
+END:VEVENT
+END:VCALENDAR

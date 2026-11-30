@@ -8,6 +8,7 @@ import '../core/calendar_file.dart';
 import '../core/event_edit.dart';
 import '../core/event_mutation.dart';
 import '../core/icalendar.dart';
+import '../core/invitation.dart';
 import 'cache.dart';
 import 'caldav.dart';
 
@@ -22,6 +23,13 @@ class PartialCalendarWrite implements Exception {
 class CalendarImportStopped implements Exception {
   const CalendarImportStopped(this.completed);
   final int completed;
+}
+
+class InvitationWrite {
+  const InvitationWrite(this.reply, {this.serverScheduled = false});
+
+  final String? reply;
+  final bool serverScheduled;
 }
 
 class EventWriter {
@@ -69,7 +77,7 @@ class EventWriter {
     return completed;
   }
 
-  Future<void> _create(Uri calendar, List<int> Function(String) build) async {
+  Future<Uri> _create(Uri calendar, List<int> Function(String) build) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final uid = randomCalendarUid();
       final href = _href(calendar, uid);
@@ -91,12 +99,143 @@ class EventWriter {
         }
         if (actual == null) rethrow;
         await cache.applyWrite(calendar, {href: actual});
-        return;
+        return href;
       }
       await _refresh(calendar, href, written: (etag, bytes));
-      return;
+      return href;
     }
     throw const ResourceConflict();
+  }
+
+  Future<CalendarResource?> findInvitation(MeetingInvitation message) async {
+    final snapshot = await cache.snapshot();
+    final matches = await Future.wait([
+      for (final calendar in snapshot.calendars)
+        client.findEvent(calendar.href, message.uid),
+    ]);
+    final existing = matches.nonNulls.toList();
+    if (existing.length > 1) throw const ResourceConflict();
+    return existing.firstOrNull;
+  }
+
+  Future<InvitationWrite> respond(
+    MeetingInvitation message,
+    InvitationAction action,
+    IcalProperty? identity,
+    Uri? calendar,
+    CalendarResource? expected,
+    List<EventAlarm> defaults,
+  ) async {
+    if (message.cancellation !=
+        (action == InvitationAction.keepCancelled ||
+            action == InvitationAction.remove)) {
+      throw const ResourceConflict();
+    }
+    final existing = expected ?? message.source?.resource;
+    final target = existing?.calendar ?? calendar;
+    if (target == null && action != InvitationAction.decline) {
+      throw const ResourceConflict();
+    }
+    final reply = action.partstat == null
+        ? null
+        : message.reply(identity!, action, now(), zone);
+    if (existing == null && action == InvitationAction.decline) {
+      if (await findInvitation(message) != null) throw const ResourceConflict();
+      return InvitationWrite(reply);
+    }
+    await _writable(target!);
+    final root = existing == null ? null : _invitationRoot(existing);
+    final proposed = changeInvitation(
+      message,
+      root,
+      action,
+      identity,
+      zone,
+      defaults,
+    );
+    if (existing == null) {
+      if (await findInvitation(message) != null) throw const ResourceConflict();
+      final href = await _create(
+        target,
+        (_) => encodeIcalendar(proposed!.serialize()),
+      );
+      return _readInvitationDelivery(target, href, reply);
+    }
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final fresh = await client.getResource(target, existing.href);
+      if (fresh == null) throw const EventMissing();
+      final document = fresh.parse();
+      if (!document.wellFormed) {
+        throw const FormatException('Invalid calendar object');
+      }
+      final latest = document.calendars.single;
+      if (existing.etag != fresh.etag &&
+          invitationPatchConflict(root!, proposed, latest)) {
+        throw const ResourceConflict();
+      }
+      final changed = changeInvitation(
+        message,
+        latest,
+        action,
+        identity,
+        zone,
+        defaults,
+      );
+      final raw = changed == null
+          ? null
+          : document.replacing(latest, changed).serialize();
+      try {
+        final result = await _replace(fresh, raw);
+        if (result == null) {
+          await _refresh(target, existing.href, written: null);
+          return InvitationWrite(reply);
+        }
+        return await _readInvitationDelivery(target, existing.href, reply);
+      } on ResourceConflict {
+        if (attempt == 1) rethrow;
+      } on Exception catch (error) {
+        if (_uncertain(error)) throw const PartialCalendarWrite();
+        rethrow;
+      }
+    }
+    throw const ResourceConflict();
+  }
+
+  IcalComponent _invitationRoot(CalendarResource resource) {
+    final document = resource.parse();
+    if (!document.wellFormed) {
+      throw const FormatException('Invalid calendar object');
+    }
+    return document.calendars.single;
+  }
+
+  Future<InvitationWrite> _readInvitationDelivery(
+    Uri calendar,
+    Uri href,
+    String? reply,
+  ) async {
+    try {
+      final stored = await client.getResource(calendar, href);
+      if (stored == null) throw const PartialCalendarWrite();
+      await cache.applyWrite(calendar, {href: stored});
+      final root = _invitationRoot(stored);
+      final serverStatus = root
+          .components('VEVENT')
+          .firstOrNull
+          ?.property('ORGANIZER')
+          ?.parameter('SCHEDULE-STATUS');
+      // DAViCal Go still tries implicit delivery and records its outcome here.
+      return InvitationWrite(
+        reply,
+        serverScheduled:
+            reply != null &&
+            serverStatus != null &&
+            serverStatus.split(';').first != '3.7',
+      );
+    } on Exception {
+      throw const PartialCalendarWrite();
+    }
   }
 
   Future<void> edit(

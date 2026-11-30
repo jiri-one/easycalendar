@@ -98,8 +98,9 @@ class EventIndex {
       CalendarEvent? earliest(_Query query) {
         CalendarEvent? best;
         for (final event in series.events(query)) {
-          if (dayOf(event.start).isBefore(query.first) || !matches(event))
+          if (dayOf(event.start).isBefore(query.first) || !matches(event)) {
             continue;
+          }
           if (best == null || _compare(event, best) < 0) best = event;
         }
         return best;
@@ -206,7 +207,8 @@ class _Series {
   }
 
   bool _cancelled(IcalComponent node) =>
-      node.property('STATUS')?.rawValue.toUpperCase() == 'CANCELLED';
+      node.property('STATUS')?.rawValue.toUpperCase() == 'CANCELLED' &&
+      node.property('X-EASYCALENDAR-KEEP-CANCELLED')?.rawValue != 'TRUE';
 
   IcalDate? _date(IcalComponent node, String name) {
     final property = node.property(name);
@@ -264,6 +266,10 @@ class _Series {
       title: text('SUMMARY'),
       location: text('LOCATION'),
       notes: text('DESCRIPTION'),
+      cancelled:
+          (node.property('STATUS') ?? _master?.property('STATUS'))?.rawValue
+              .toUpperCase() ==
+          'CANCELLED',
       source: EventSource(
         _resources[node]!,
         _master ?? node,

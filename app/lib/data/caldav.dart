@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import '../core/calendar.dart';
+import '../core/invitation.dart';
 import '../core/event_edit.dart' show randomCalendarUid;
 
 const dav = 'DAV:';
@@ -395,6 +396,64 @@ class CalDavClient {
     }
     if (homes.isEmpty) addHomes(base, entry);
     return homes;
+  }
+
+  Future<Set<String>> calendarAddresses() async {
+    const addresses = '<C:calendar-user-address-set/>';
+    const principal = '<D:current-user-principal/>';
+    Future<Set<String>> lookup(Uri url) async {
+      final (base, listing) = await _props(url, '$principal$addresses', 0);
+      final entry = listing.entries.first;
+      final href = _href(entry, dav, 'current-user-principal');
+      final target = href == null ? base : _resolve(base, href);
+      final entries = target == base
+          ? listing.entries
+          : (await _props(target, addresses, 0)).$2.entries;
+      return {
+        for (final item in entries)
+          for (final href
+              in item
+                      .property(caldav, 'calendar-user-address-set')
+                      ?.elements(dav, 'href') ??
+                  <XmlElement>[])
+            if (calendarAddress(href.innerText.trim()) case final address?)
+              address.toLowerCase(),
+      };
+    }
+
+    try {
+      return await lookup(account.url);
+    } on DavFailure catch (error) {
+      if (!const [404, 405, 501].contains(error.status)) rethrow;
+      return lookup(account.url.resolve('/.well-known/caldav'));
+    }
+  }
+
+  Future<CalendarResource?> findEvent(Uri calendar, String uid) async {
+    final (base, result) = await _xml(
+      'REPORT',
+      calendar,
+      'calendar-query',
+      '<C:calendar-query $_namespaces><D:prop><D:getetag/></D:prop>'
+          '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+          '<C:prop-filter name="UID"><C:text-match collation="i;octet">'
+          '${_escape(uid)}</C:text-match></C:prop-filter>'
+          '</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>',
+      depth: 1,
+    );
+    CalendarResource? match;
+    for (final entry in result.entries) {
+      final href = _resourceHref(calendar, base, entry.href);
+      final resource = await getResource(calendar, href);
+      if (resource == null) continue;
+      final document = resource.parse();
+      if (!document.wellFormed) continue;
+      final root = document.calendars.single;
+      if (root.components('VEVENT').isEmpty || eventUid(root) != uid) continue;
+      if (match != null) throw const ResourceConflict();
+      match = resource;
+    }
+    return match;
   }
 
   Future<CalendarInfo> createCalendar(String name) async {

@@ -113,6 +113,7 @@ class CalendarEvent {
     required this.title,
     this.location = '',
     this.notes = '',
+    this.cancelled = false,
     this.source,
   });
 
@@ -123,6 +124,7 @@ class CalendarEvent {
   final String title;
   final String location;
   final String notes;
+  final bool cancelled;
   final EventSource? source;
 }
 

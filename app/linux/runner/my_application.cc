@@ -155,6 +155,16 @@ static void desktop_method_call(FlMethodChannel*, FlMethodCall* call,
              g_str_equal(method, "saveCalendarFile")) {
     choose_calendar_file(GTK_WINDOW(window), call,
                          g_str_equal(method, "saveCalendarFile"));
+  } else if (g_str_equal(method, "takeCalendarFiles")) {
+    auto* paths = static_cast<GPtrArray*>(
+        g_object_get_data(G_OBJECT(window), "pending-calendar-files"));
+    g_autoptr(FlValue) files = fl_value_new_list();
+    for (guint i = 0; i < paths->len; ++i) {
+      fl_value_append_take(files, fl_value_new_string(
+          static_cast<const gchar*>(g_ptr_array_index(paths, i))));
+    }
+    g_ptr_array_set_size(paths, 0);
+    fl_method_call_respond_success(call, files, nullptr);
   } else if (g_str_equal(method, "getTimeZone")) {
     g_autoptr(GTimeZone) zone = g_time_zone_new_local();
     g_autoptr(FlValue) value =
@@ -218,12 +228,16 @@ static void first_frame_cb(FlView* view, GtkWindow* window) {
 
 static void my_application_activate(GApplication* application) {
   auto* gtk_application = GTK_APPLICATION(application);
-  if (GtkWindow* existing = gtk_application_get_active_window(gtk_application)) {
+  if (GList* windows = gtk_application_get_windows(gtk_application)) {
+    auto* existing = GTK_WINDOW(windows->data);
     gtk_window_present(existing);
     return;
   }
 
   auto* window = GTK_WINDOW(gtk_application_window_new(gtk_application));
+  g_object_set_data_full(G_OBJECT(window), "pending-calendar-files",
+                         g_ptr_array_new_with_free_func(g_free),
+                         reinterpret_cast<GDestroyNotify>(g_ptr_array_unref));
   gtk_window_set_title(window, "EasyCalendar");
   gtk_window_set_default_size(window, 1280, 860);
   gtk_widget_set_size_request(GTK_WIDGET(window), 640, 480);
@@ -254,8 +268,33 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect(window, "drag-data-received", G_CALLBACK(drag_received), channel);
 }
 
+static void my_application_open(GApplication* application, GFile** files,
+                                gint count, const gchar*) {
+  my_application_activate(application);
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows == nullptr) return;
+  auto* window = G_OBJECT(windows->data);
+  auto* paths = static_cast<GPtrArray*>(
+      g_object_get_data(window, "pending-calendar-files"));
+  for (gint i = 0; i < count; ++i) {
+    g_autofree gchar* filename = g_file_get_path(files[i]);
+    if (filename == nullptr) continue;
+    g_autofree gchar* path =
+        g_filename_to_utf8(filename, -1, nullptr, nullptr, nullptr);
+    if (path == nullptr) continue;
+    const auto length = strlen(path);
+    if (length > 4 && g_ascii_strcasecmp(path + length - 4, ".ics") == 0) {
+      g_ptr_array_add(paths, g_steal_pointer(&path));
+    }
+  }
+  auto* channel = FL_METHOD_CHANNEL(g_object_get_data(window, "desktop-channel"));
+  fl_method_channel_invoke_method(channel, "calendarFilesAvailable", nullptr,
+                                  nullptr, nullptr, nullptr);
+}
+
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
+  G_APPLICATION_CLASS(klass)->open = my_application_open;
 }
 
 static void my_application_init(MyApplication*) {}
@@ -263,5 +302,6 @@ static void my_application_init(MyApplication*) {}
 MyApplication* my_application_new() {
   g_set_prgname(APPLICATION_ID);
   return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, nullptr));
+                                     "application-id", APPLICATION_ID,
+                                     "flags", G_APPLICATION_HANDLES_OPEN, nullptr));
 }

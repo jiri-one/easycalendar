@@ -1,0 +1,654 @@
+import 'package:timezone/timezone.dart' as tz;
+
+import 'calendar.dart';
+import 'calendar_time.dart';
+import 'calendar_zones.dart';
+import 'event_edit.dart';
+import 'icalendar.dart';
+
+enum InvitationAction {
+  accept('ACCEPTED'),
+  tentative('TENTATIVE'),
+  decline('DECLINED'),
+  update(null),
+  keepCancelled(null),
+  remove(null);
+
+  const InvitationAction(this.partstat);
+  final String? partstat;
+}
+
+enum ReplyDelivery { ask, smtp, thunderbird, file }
+
+final _mailbox = RegExp(
+  r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$",
+);
+
+String? mailbox(String? value) {
+  final trimmed = value?.trim();
+  if (trimmed == null ||
+      !_mailbox.hasMatch(trimmed) ||
+      trimmed.contains('..') ||
+      trimmed.length > 254) {
+    return null;
+  }
+  return trimmed;
+}
+
+String? calendarAddress(String? value) {
+  if (value == null || !value.toLowerCase().startsWith('mailto:')) return null;
+  try {
+    return mailbox(Uri.decodeComponent(value.substring(7)));
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
+}
+
+IcalComponent invitationMaster(IcalComponent root) => root
+    .components('VEVENT')
+    .firstWhere(
+      (node) => node.property('RECURRENCE-ID') == null,
+      orElse: () => root.components('VEVENT').first,
+    );
+
+String? eventUid(IcalComponent root) =>
+    invitationMaster(root).property('UID')?.rawValue;
+
+int compareEventRevision(IcalComponent a, IcalComponent b) {
+  int sequence(IcalComponent node) =>
+      int.tryParse(node.property('SEQUENCE')?.rawValue ?? '') ?? 0;
+  final result = sequence(a).compareTo(sequence(b));
+  if (result != 0) return result;
+  DateTime stamp(IcalComponent node) {
+    final raw = node.property('DTSTAMP')?.rawValue;
+    if (raw == null || !raw.endsWith('Z')) return DateTime.utc(1);
+    try {
+      return IcalDate.parse(raw, tz.UTC).wall;
+    } on FormatException {
+      return DateTime.utc(1);
+    }
+  }
+
+  return stamp(a).compareTo(stamp(b));
+}
+
+class MeetingInvitation {
+  MeetingInvitation(this.root, this.event, {this.source});
+
+  final IcalComponent root;
+  final IcalComponent event;
+  final EventSource? source;
+
+  bool get cancellation =>
+      root.property('METHOD')?.rawValue.toUpperCase() == 'CANCEL';
+  String get uid => event.property('UID')!.rawValue;
+  IcalProperty? get recurrenceId => event.property('RECURRENCE-ID');
+  IcalProperty? get organizer =>
+      event.property('ORGANIZER') ??
+      invitationMaster(root).property('ORGANIZER');
+  String? get recipient => calendarAddress(organizer?.rawValue);
+
+  Iterable<IcalProperty> get attendees => event.property('ATTENDEE') == null
+      ? invitationMaster(root).properties('ATTENDEE')
+      : event.properties('ATTENDEE');
+
+  List<IcalProperty> invitees(Set<String> addresses) => attendees
+      .where(
+        (attendee) => addresses.contains(
+          calendarAddress(attendee.rawValue)?.toLowerCase(),
+        ),
+      )
+      .toList();
+
+  CalendarZones get zones => CalendarZones(root);
+
+  static MeetingInvitation? fromEvent(
+    CalendarEvent occurrence,
+    Set<String> addresses,
+  ) {
+    final source = occurrence.source;
+    if (source == null || !source.hasParticipants) return null;
+    try {
+      final root = source.resource.parse().calendars.single;
+      final invitation = MeetingInvitation(
+        root,
+        source.component,
+        source: source,
+      );
+      if (invitation.recipient == null ||
+          !invitation
+              .invitees(addresses)
+              .any(
+                (attendee) =>
+                    (attendee.parameter('PARTSTAT') ?? 'NEEDS-ACTION')
+                        .toUpperCase() ==
+                    'NEEDS-ACTION',
+              )) {
+        return null;
+      }
+      return invitation;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  MeetingInvitation atOccurrence(CalendarEvent occurrence, tz.Location local) {
+    if (recurrenceId != null) return this;
+    final start = event.property('DTSTART')!;
+    final origin = zones.date(start, local);
+    final slot = source!.anchor;
+    DateTime eventWall(DateTime instant) => origin.allDay
+        ? instant.toUtc()
+        : wallClock(tz.TZDateTime.from(instant, origin.zone));
+    final header = start.header.substring(start.name.length);
+    final utc = start.rawValue.endsWith('Z');
+    String value(DateTime instant) =>
+        icalDateValue(eventWall(instant), allDay: origin.allDay, utc: utc);
+    final detached = event
+        .withChildren([
+          for (final child in event.children)
+            if (child is! IcalProperty || !_rules.contains(child.name)) child,
+        ])
+        .setting('RECURRENCE-ID', value(slot), header: 'RECURRENCE-ID$header')
+        .setting('DTSTART', value(occurrence.start), header: 'DTSTART$header')
+        .setting('DURATION', null)
+        .setting('DTEND', value(occurrence.end), header: 'DTEND$header');
+    return MeetingInvitation(root, detached, source: source);
+  }
+
+  String reply(
+    IcalProperty attendee,
+    InvitationAction action,
+    DateTime now,
+    tz.Location local,
+  ) {
+    final to = organizer;
+    final address = calendarAddress(attendee.rawValue);
+    final partstat = action.partstat;
+    final start = event.property('DTSTART');
+    if (to == null ||
+        recipient == null ||
+        address == null ||
+        partstat == null ||
+        start == null) {
+      throw const FormatException('Invitation cannot be answered');
+    }
+    IcalProperty replyDate(IcalProperty property) {
+      final date = zones.date(property, local);
+      if (date.allDay) {
+        return IcalProperty.value(
+          '${property.name};VALUE=DATE',
+          property.rawValue,
+        );
+      }
+      final zoned =
+          property.parameter('TZID') != null || property.rawValue.endsWith('Z');
+      return IcalProperty.value(
+        property.name,
+        zoned
+            ? icalDateValue(date.instant()!.toUtc(), utc: true)
+            : property.rawValue,
+      );
+    }
+
+    return IcalComponent.create('VCALENDAR', [
+      IcalProperty.value('VERSION', '2.0'),
+      IcalProperty.value('PRODID', '-//EasyCalendar//CalDAV Calendar//EN'),
+      IcalProperty.value('METHOD', 'REPLY'),
+      IcalComponent.create('VEVENT', [
+        IcalProperty.value('UID', uid),
+        IcalProperty.value(
+          'SEQUENCE',
+          event.property('SEQUENCE')?.rawValue ??
+              invitationMaster(root).property('SEQUENCE')?.rawValue ??
+              '0',
+        ),
+        IcalProperty.value('DTSTAMP', icalDateValue(now.toUtc(), utc: true)),
+        IcalProperty.value('ORGANIZER', to.rawValue),
+        IcalProperty.value('ATTENDEE;PARTSTAT=$partstat', attendee.rawValue),
+        if (recurrenceId case final id?) replyDate(id),
+        replyDate(start),
+      ]),
+    ]).serialize();
+  }
+}
+
+const _rules = ['RRULE', 'RDATE', 'EXDATE', 'EXRULE'];
+const _timing = ['DTSTART', 'DTEND', 'DURATION', ..._rules];
+const _organizerFields = [
+  ..._timing,
+  'ORGANIZER',
+  'ATTENDEE',
+  'SEQUENCE',
+  'DTSTAMP',
+  'LAST-MODIFIED',
+  'SUMMARY',
+  'DESCRIPTION',
+  'LOCATION',
+  'STATUS',
+  'CLASS',
+  'TRANSP',
+  'URL',
+  'ATTACH',
+  'CONFERENCE',
+  'CATEGORIES',
+  'GEO',
+  'PRIORITY',
+  'X-ALT-DESC',
+  'X-MICROSOFT-CDO-BUSYSTATUS',
+];
+
+List<MeetingInvitation> fileInvitations(IcalDocument document) {
+  final invitations = <MeetingInvitation>[];
+  for (final root in document.calendars) {
+    final method = root.property('METHOD')?.rawValue.toUpperCase();
+    if (method != 'REQUEST' && method != 'CANCEL') continue;
+    if (!root.wellFormed || root.properties('METHOD').length != 1) {
+      throw const FormatException('Invalid invitation');
+    }
+    final groups = <String, List<IcalComponent>>{};
+    for (final event in root.components('VEVENT')) {
+      final uid = event.properties('UID').singleOrNull?.rawValue;
+      if (uid == null ||
+          uid.isEmpty ||
+          event.properties('RECURRENCE-ID').length > 1 ||
+          method == 'REQUEST' && event.property('DTSTART') == null) {
+        throw const FormatException('Invalid invitation event');
+      }
+      groups.putIfAbsent(uid, () => []).add(event);
+    }
+    if (groups.isEmpty) throw const FormatException('Invitation has no events');
+    for (final group in groups.values) {
+      final masters = group.where(
+        (node) => node.property('RECURRENCE-ID') == null,
+      );
+      if (masters.length > 1) {
+        throw const FormatException('Duplicate invitation master');
+      }
+      final inputs = masters.isEmpty ? group.map((node) => [node]) : [group];
+      for (final input in inputs) {
+        final isolated = root.withChildren([
+          for (final node in root.children)
+            if (node is! IcalComponent ||
+                node.name == 'VTIMEZONE' ||
+                input.contains(node))
+              node,
+        ]);
+        final invitation = MeetingInvitation(
+          isolated,
+          invitationMaster(isolated),
+        );
+        if (invitation.recipient == null) {
+          throw const FormatException(
+            'Invitation organizer has no e-mail address',
+          );
+        }
+        invitations.add(invitation);
+      }
+    }
+  }
+  return invitations;
+}
+
+String _propertyValue(IcalProperty property) =>
+    '${property.header}:${property.rawValue}';
+
+bool _sameProperties(IcalComponent a, IcalComponent b, String name) =>
+    a.properties(name).map(_propertyValue).join('\u0000') ==
+    b.properties(name).map(_propertyValue).join('\u0000');
+
+IcalProperty _withParameters(
+  IcalProperty property,
+  String ending, {
+  Map<String, String?> changes = const {},
+}) {
+  final next = Map<String, String?>.of(changes);
+  final fields = <String>[property.header.split(';').first];
+  for (final parameter in property.parameters) {
+    final value = next.containsKey(parameter.name)
+        ? next.remove(parameter.name)
+        : parameter.rawValue;
+    if (value != null) fields.add('${parameter.name}=$value');
+  }
+  for (final entry in next.entries) {
+    if (entry.value != null) fields.add('${entry.key}=${entry.value}');
+  }
+  final header = fields.join(';');
+  return header == property.header
+      ? property
+      : IcalProperty.value(header, property.rawValue, ending: ending);
+}
+
+IcalComponent _answer(
+  IcalComponent event,
+  String address,
+  String? partstat, {
+  IcalProperty? inheritedOrganizer,
+  IcalProperty? inheritedAttendee,
+}) {
+  final organizer = event.property('ORGANIZER') ?? inheritedOrganizer;
+  final attendee =
+      event
+          .properties('ATTENDEE')
+          .where(
+            (item) => calendarAddress(item.rawValue)?.toLowerCase() == address,
+          )
+          .firstOrNull ??
+      inheritedAttendee;
+  if (organizer == null || attendee == null) {
+    throw const FormatException('Meeting participant is missing');
+  }
+  final host = _withParameters(
+    organizer,
+    event.lineEnding,
+    changes: {'SCHEDULE-AGENT': 'CLIENT', 'SCHEDULE-STATUS': null},
+  );
+  final guest = partstat == null
+      ? attendee
+      : _withParameters(
+          attendee,
+          event.lineEnding,
+          changes: {
+            'PARTSTAT': partstat,
+            if (attendee.parameter('RSVP')?.toUpperCase() == 'TRUE')
+              'RSVP': null,
+          },
+        );
+  return event.withChildren([
+    for (final node in event.children)
+      if (identical(node, organizer))
+        host
+      else if (identical(node, attendee))
+        guest
+      else
+        node,
+    if (!event.children.contains(organizer)) host,
+    if (!event.children.contains(attendee)) guest,
+  ]);
+}
+
+String? _organizerAddress(IcalComponent event) =>
+    calendarAddress(event.property('ORGANIZER')?.rawValue)?.toLowerCase();
+
+String? _attendeeStatus(IcalComponent event, String address) => event
+    .properties('ATTENDEE')
+    .where((item) => calendarAddress(item.rawValue)?.toLowerCase() == address)
+    .firstOrNull
+    ?.parameter('PARTSTAT');
+
+IcalComponent mergeEventFields(
+  IcalComponent current,
+  IcalComponent incoming,
+  Iterable<String> names,
+) {
+  final changes = {
+    for (final name in names)
+      if (!_sameProperties(current, incoming, name))
+        name: incoming.properties(name).iterator,
+  };
+  final children = <IcalNode>[];
+  for (final node in current.children) {
+    final replacement = node is IcalProperty ? changes[node.name] : null;
+    if (replacement == null) {
+      children.add(node);
+    } else if (replacement.moveNext()) {
+      children.add(replacement.current);
+    }
+  }
+  for (final pending in changes.values) {
+    while (pending.moveNext()) {
+      children.add(pending.current);
+    }
+  }
+  return current.withChildren(children);
+}
+
+IcalComponent mergeInvitationZones(
+  IcalComponent current,
+  IcalComponent incoming,
+) {
+  final definitions = {
+    for (final zone in incoming.components('VTIMEZONE'))
+      if (zone.property('TZID') case final id?) id.text: zone,
+  };
+  return current.withChildren([
+    for (final node in current.children)
+      if (node is IcalComponent && node.name == 'VTIMEZONE')
+        definitions.remove(node.property('TZID')?.text) ?? node
+      else
+        node,
+    ...definitions.values,
+  ]);
+}
+
+IcalComponent? changeInvitation(
+  MeetingInvitation message,
+  IcalComponent? current,
+  InvitationAction action,
+  IcalProperty? identity,
+  tz.Location local,
+  List<EventAlarm> defaults,
+) {
+  final address = calendarAddress(identity?.rawValue)?.toLowerCase();
+  final focus = message.event;
+  final organizer = message.recipient!.toLowerCase();
+  if (address == organizer || address == null) {
+    throw const FormatException('Invitation is not addressed to this attendee');
+  }
+  if (current == null) {
+    if (action == InvitationAction.decline) return null;
+    if (message.cancellation ||
+        action.partstat == null ||
+        message.root
+            .components('VEVENT')
+            .every((node) => node.property('RECURRENCE-ID') != null)) {
+      throw const ResourceConflict();
+    }
+    return message.root.withChildren([
+      for (final node in message.root.children)
+        if (node is IcalProperty && node.name == 'METHOD')
+          ...const <IcalNode>[]
+        else if (node is IcalComponent && node.name == 'VEVENT')
+          _answer(
+            node.withChildren([
+              for (final child in node.children)
+                if (child is! IcalComponent || child.name != 'VALARM') child,
+              if (node.property('RECURRENCE-ID') == null)
+                for (final alarm in defaults)
+                  alarm.component(node.property('SUMMARY')?.text ?? ''),
+            ]),
+            address,
+            action.partstat,
+            inheritedOrganizer: message.organizer,
+            inheritedAttendee: identity,
+          )
+        else
+          node,
+    ]);
+  }
+  final master = invitationMaster(current);
+  if (_organizerAddress(master) != organizer ||
+      eventUid(current) != message.uid) {
+    throw const ResourceConflict();
+  }
+  if (message.cancellation &&
+      !MeetingInvitation(current, master).invitees({address}).isNotEmpty) {
+    throw const ResourceConflict();
+  }
+  final storedZones = CalendarZones(current);
+  final incomingZones = message.zones;
+  DateTime? key(IcalComponent event, CalendarZones zones) {
+    final id = event.property('RECURRENCE-ID');
+    return id == null ? null : zones.date(id, local).instant();
+  }
+
+  final stored = <DateTime?, IcalComponent>{};
+  for (final node in current.components('VEVENT')) {
+    final anchor = key(node, storedZones);
+    if (stored.containsKey(anchor)) throw const ResourceConflict();
+    stored[anchor] = node;
+  }
+  final id = key(focus, incomingZones);
+  final relevant = stored[id] ?? master;
+  if ((_organizerAddress(relevant) ?? organizer) != organizer) {
+    throw const ResourceConflict();
+  }
+  final outsideFile = message.source != null;
+  final revision = compareEventRevision(focus, relevant);
+  if (!outsideFile &&
+          !message.cancellation &&
+          (revision < 0 ||
+              action == InvitationAction.update && revision == 0) ||
+      message.cancellation && revision < 0) {
+    throw const ResourceConflict();
+  }
+  if ((action == InvitationAction.remove ||
+          action == InvitationAction.decline) &&
+      id == null) {
+    if (current.children.whereType<IcalComponent>().any(
+      (node) => node.name != 'VEVENT' && node.name != 'VTIMEZONE',
+    )) {
+      throw const ResourceConflict();
+    }
+    return null;
+  }
+  final replacements = <IcalComponent, IcalComponent>{};
+  final additions = <IcalComponent>[];
+  final targets = outsideFile || id != null || message.cancellation
+      ? [focus]
+      : message.root.components('VEVENT');
+  final timingZoneChanged = incomingZonesChanged(current, message.root);
+  for (final incoming in targets) {
+    final anchor = key(incoming, incomingZones);
+    final original = stored[anchor];
+    final baseline = original ?? master;
+    if ((_organizerAddress(baseline) ?? organizer) != organizer) {
+      throw const ResourceConflict();
+    }
+    final fresh = compareEventRevision(incoming, baseline);
+    if (!outsideFile && (identical(incoming, focus) ? revision : fresh) < 0) {
+      continue;
+    }
+    var next =
+        original ??
+        incoming.withChildren([
+          for (final node in incoming.children)
+            if (node is! IcalComponent || node.name != 'VALARM') node,
+          if (anchor != null)
+            for (final alarm in master.components('VALARM')) alarm,
+        ]);
+    var timeChanged = timingZoneChanged;
+    if (message.cancellation) {
+      if (anchor != null &&
+          original == null &&
+          next.property('DTSTART') == null) {
+        final recurrence = next.property('RECURRENCE-ID')!;
+        next = next.setting(
+          'DTSTART',
+          recurrence.rawValue,
+          header: [
+            'DTSTART',
+            for (final p in recurrence.parameters)
+              if (p.name != 'RANGE') '${p.name}=${p.rawValue}',
+          ].join(';'),
+        );
+      }
+      next = mergeEventFields(next, incoming, ['SEQUENCE', 'DTSTAMP'])
+          .setting('STATUS', 'CANCELLED')
+          .setting(
+            'X-EASYCALENDAR-KEEP-CANCELLED',
+            action == InvitationAction.keepCancelled ? 'TRUE' : null,
+          );
+    } else if (!outsideFile && fresh > 0 && original != null) {
+      timeChanged |= _timing.any(
+        (name) => !_sameProperties(original, incoming, name),
+      );
+      next = mergeEventFields(original, incoming, _organizerFields);
+    }
+    if (action == InvitationAction.decline) {
+      next = next
+          .setting('STATUS', 'CANCELLED')
+          .setting('X-EASYCALENDAR-KEEP-CANCELLED', null);
+    }
+    final partstat =
+        action.partstat ??
+        (message.cancellation
+            ? null
+            : timeChanged || original == null
+            ? 'NEEDS-ACTION'
+            : _attendeeStatus(baseline, address) ?? 'NEEDS-ACTION');
+    next = _answer(
+      next,
+      address,
+      partstat,
+      inheritedOrganizer: message.organizer,
+      inheritedAttendee: identity,
+    );
+    if (original == null) {
+      additions.add(next);
+    } else {
+      replacements[original] = next;
+    }
+  }
+  final patched = current.withChildren([
+    for (final node in current.children)
+      if (node is IcalComponent) replacements[node] ?? node else node,
+    ...additions,
+  ]);
+  return outsideFile || message.cancellation || revision == 0
+      ? patched
+      : mergeInvitationZones(patched, message.root);
+}
+
+bool incomingZonesChanged(IcalComponent current, IcalComponent incoming) {
+  final existing = {
+    for (final node in current.components('VTIMEZONE'))
+      node.property('TZID')?.text: node,
+  };
+  return incoming.components('VTIMEZONE').any((node) {
+    final old = existing[node.property('TZID')?.text];
+    return old?.serialize() != node.serialize();
+  });
+}
+
+bool invitationPatchConflict(
+  IcalComponent before,
+  IcalComponent? patch,
+  IcalComponent latest,
+) {
+  if (patch == null) return before.serialize() != latest.serialize();
+  Map<String, IcalComponent> events(IcalComponent root) => {
+    for (final event in root.components('VEVENT'))
+      event.property('RECURRENCE-ID')?.rawValue ?? '': event,
+  };
+  final original = events(before);
+  final fresh = events(latest);
+  for (final MapEntry(key: key, value: changed) in events(patch).entries) {
+    final old = original[key];
+    final remote = fresh[key];
+    if (old == null) {
+      if (remote != null) return true;
+    } else if (remote == null) {
+      return true;
+    } else {
+      final fields = {
+        for (final p in [
+          ...old.children,
+          ...changed.children,
+        ].whereType<IcalProperty>())
+          p.name,
+      };
+      if (fields.any(
+        (name) =>
+            !_sameProperties(old, changed, name) &&
+            !_sameProperties(old, remote, name),
+      )) {
+        return true;
+      }
+    }
+  }
+  final zonesChanged = incomingZonesChanged(before, patch);
+  return zonesChanged && incomingZonesChanged(before, latest);
+}

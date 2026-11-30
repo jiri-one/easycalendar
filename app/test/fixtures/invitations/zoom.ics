@@ -1,0 +1,20 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Zoom Video Communications//EN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:zoom-meeting
+DTSTAMP:20261130T080000Z
+SEQUENCE:0
+ORGANIZER;CN=Alex Rivera:mailto:organizer@example.invalid
+ATTENDEE;CN=Jiří Novák;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:MAILTO:ATTENDEE@example.invalid
+ATTENDEE;CN=Pat;PARTSTAT=ACCEPTED:mailto:pat@example.invalid
+DTSTART:20261208T140000Z
+DURATION:PT1H
+URL:https://example.invalid/zoom
+SUMMARY:Project review
+LOCATION:Studio 2
+DESCRIPTION:Review the next milestone and confirm the handoff.
+X-PROVIDER-FIELD:preserve
+END:VEVENT
+END:VCALENDAR

@@ -2,6 +2,10 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/invitation.dart';
+import 'package:easycalendar/data/event_writer.dart';
+import 'package:easycalendar/ui/invitation_dialog.dart';
+import 'package:easycalendar/ui/event_reminders.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/platform/desktop.dart';
 import 'package:easycalendar/ui/presentation.dart';
@@ -26,6 +30,7 @@ import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'support/ical_fixtures.dart';
+import 'invitation_test.dart' show sample, identities;
 
 const _shots = String.fromEnvironment('EASYCALENDAR_SCREENSHOTS');
 const _fontName = 'Liberation Sans';
@@ -283,6 +288,62 @@ void main() {
       setCalendarVisibility: setCalendarVisibility,
       status: SyncStatus.done,
     );
+  }
+
+  for (final points in [12.0, 18.0]) {
+    testWidgets('invitation dialog at ${points.round()} pt', (tester) async {
+      await _size(tester, const Size(980, 780));
+      final message = sample('outlook');
+      InvitationAction? selected;
+      await _paint(
+        tester,
+        Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: OutlinedButton(
+                onPressed: () => editDialog<InvitationWrite>(
+                  context,
+                  InvitationDialog(
+                    message: message,
+                    calendars: _sample().calendars
+                        .where((item) => !item.readOnly)
+                        .toList(),
+                    zone: prague,
+                    actions: InvitationActions(
+                      addresses: identities,
+                      find: (_) async => null,
+                      respond: (_, action, _, _, _) async {
+                        selected = action;
+                        return const InvitationWrite(null);
+                      },
+                      deliver: (_, _, _, _, _) async => false,
+                      mailPreferences: (_, _) async {},
+                    ),
+                  ),
+                ),
+                child: const Text('Open invitation'),
+              ),
+            ),
+          ),
+        ),
+        locale: const Locale('en'),
+        desktop: DesktopAppearance(points: points, timeLocale: 'cs_CZ'),
+      );
+      await tester.tap(find.text('Open invitation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Project review'), findsOneWidget);
+      expect(find.textContaining('Event time'), findsOneWidget);
+      expect(find.textContaining('Local time'), findsOneWidget);
+      expect(find.textContaining('Attendees'), findsOneWidget);
+      final action = find.widgetWithText(FilledButton, 'Accept');
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'invitation-${points.round()}pt');
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(selected, InvitationAction.accept);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('renders the Czech month, sidebar, overflow and event details', (
