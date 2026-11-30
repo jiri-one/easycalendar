@@ -530,6 +530,79 @@ class CalDavClient {
     }
   }
 
+  Future<CalendarInfo> readCalendar(Uri target) async {
+    final (actual, properties) = await _props(target, _discoveryProperties, 0);
+    for (final entry in properties.entries) {
+      final calendar = _calendar(actual, entry);
+      if (calendar != null && calendar.href == target) return calendar;
+    }
+    throw const DavFailure('calendar properties');
+  }
+
+  Future<CalendarInfo> updateCalendar(
+    CalendarInfo shown,
+    String name,
+    String? color,
+  ) async {
+    final updatedName = name.trim();
+    final updatedColor = color?.trim();
+    if (updatedName.isEmpty ||
+        updatedName.length > 200 ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(updatedName) ||
+        updatedColor != null &&
+            updatedColor != shown.color &&
+            !RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$')
+                .hasMatch(updatedColor)) {
+      throw const FormatException('Invalid calendar properties');
+    }
+    final current = await readCalendar(shown.href);
+    if (current.readOnly) throw const DavFailure('PROPPATCH', status: 403);
+    if (current.name != shown.name || current.color != shown.color) {
+      throw const ResourceConflict();
+    }
+    final rename = updatedName != shown.name;
+    final recolor = updatedColor != shown.color;
+    if (!rename && !recolor) return current;
+    final assignments = [
+      if (rename) '<D:displayname>${_escape(updatedName)}</D:displayname>',
+      if (recolor && updatedColor != null)
+        '<A:calendar-color>$updatedColor</A:calendar-color>',
+    ];
+    final removes = recolor && updatedColor == null
+        ? '<D:remove><D:prop><A:calendar-color/></D:prop></D:remove>'
+        : '';
+    final sets = assignments.isEmpty
+        ? ''
+        : '<D:set><D:prop>${assignments.join()}</D:prop></D:set>';
+    final (_, response) = await _request(
+      'PROPPATCH',
+      shown.href,
+      body: '<D:propertyupdate $_namespaces>$sets$removes</D:propertyupdate>',
+      redirectsAllowed: false,
+    );
+    if (response.statusCode != 207) {
+      throw DavFailure('PROPPATCH', status: response.statusCode);
+    }
+    final report = DavMultiStatus.parse(utf8.decode(response.bodyBytes));
+    final entry = report.entries.singleOrNull;
+    if (entry == null ||
+        entry.propertyStatuses.any((status) => status != 200) ||
+        rename && entry.property(dav, 'displayname') == null ||
+        recolor && entry.property(apple, 'calendar-color') == null) {
+      throw const DavFailure('PROPPATCH');
+    }
+    final CalendarInfo saved;
+    try {
+      saved = await readCalendar(shown.href);
+    } on Exception {
+      throw const DavFailure('PROPPATCH verification');
+    }
+    if (saved.name != updatedName || saved.color != updatedColor) {
+      throw const ResourceConflict();
+    }
+    return saved;
+  }
+
   Future<CalendarInfo> _createdCalendar(Uri target) async {
     try {
       final (actual, properties) = await _props(

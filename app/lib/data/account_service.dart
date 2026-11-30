@@ -120,6 +120,25 @@ class CalendarService {
     }),
   );
 
+  Future<CalendarInfo> updateCalendar(
+    Account account,
+    CalendarInfo shown,
+    String name,
+    String? color,
+  ) => _ordered(
+    () => _network(() async {
+      final client = await _client(account);
+      try {
+        final saved = await client.updateCalendar(shown, name, color);
+        await cache.saveCalendars([saved]);
+        return saved;
+      } on ResourceConflict {
+        await cache.saveCalendars([await client.readCalendar(shown.href)]);
+        rethrow;
+      }
+    }),
+  );
+
   Future<T> write<T>(
     Account account,
     tz.Location zone,
@@ -154,7 +173,8 @@ class CalendarService {
         throw CalendarError.authentication;
       }
       if (error.operation == 'origin') throw CalendarError.origin;
-      if (error.operation == 'MKCALENDAR verification') {
+      if (error.operation == 'MKCALENDAR verification' ||
+          error.operation == 'PROPPATCH verification') {
         throw CalendarError.writeNeedsSync;
       }
       if (error.operation == 'calendar home required') {

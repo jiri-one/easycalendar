@@ -68,6 +68,7 @@ class CalendarScreen extends StatefulWidget {
     this.exportCalendar,
     this.createCalendar,
     this.setCalendarVisibility,
+    this.updateCalendar,
   });
 
   final EventIndex index;
@@ -81,7 +82,18 @@ class CalendarScreen extends StatefulWidget {
   final String? notice;
   final CalendarEditing? editing;
   final InvitationActions? invitations;
-  final Future<int> Function(Uri calendar, List<int> bytes)? importFile;
+  final Future<int> Function(
+    Uri calendar,
+    List<int> bytes,
+    ChooseImportCollision choose,
+  )?
+  importFile;
+  final Future<CalendarInfo> Function(
+    CalendarInfo calendar,
+    String name,
+    String? color,
+  )?
+  updateCalendar;
   final Future<String> Function(Uri calendar)? exportCalendar;
   final Future<CalendarInfo> Function(String name)? createCalendar;
   final Future<void> Function(Uri calendar, bool visible)?
@@ -330,7 +342,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           calendars: calendars,
           selected: widget.editing?.lastCalendar,
           filename: path.basename(filename),
-          run: (calendar) => save(calendar.href, bytes),
+          run: (calendar) => save(calendar.href, bytes, _chooseImport),
         ),
       );
       if (mounted && count != null) {
@@ -353,6 +365,24 @@ class CalendarScreenState extends State<CalendarScreen> {
     } finally {
       _usingFiles = false;
     }
+  }
+
+  Future<ImportChoice> _chooseImport(ImportCollision conflict) async {
+    if (!mounted) return ImportChoice.skip;
+    final l = Dates(context).l10n;
+    return await editDialog<ImportChoice>(
+          context,
+          _EditChoices(
+            title: '${l.importDuplicate} · ${conflict.title ?? conflict.uid}',
+            choices: [
+              if (conflict.canUpdate) (l.importUpdate, ImportChoice.update),
+              (l.importKeepBoth, ImportChoice.keepBoth),
+              (l.importSkip, ImportChoice.skip),
+            ],
+            cancel: false,
+          ),
+        ) ??
+        ImportChoice.skip;
   }
 
   Future<bool?> _saveFile(String title, List<int> bytes) async {
@@ -410,6 +440,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         calendars: widget.calendars,
         create: widget.createCalendar!,
         setVisible: widget.setCalendarVisibility!,
+        update: widget.updateCalendar,
       ),
     ),
   );

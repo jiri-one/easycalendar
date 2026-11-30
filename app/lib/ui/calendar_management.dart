@@ -12,11 +12,13 @@ class CalendarManagement extends StatefulWidget {
     required this.calendars,
     required this.create,
     required this.setVisible,
+    this.update,
   });
 
   final List<CalendarInfo> calendars;
   final Future<CalendarInfo> Function(String name) create;
   final Future<void> Function(Uri calendar, bool visible) setVisible;
+  final Future<CalendarInfo> Function(CalendarInfo, String, String?)? update;
 
   @override
   State<CalendarManagement> createState() => _CalendarManagementState();
@@ -67,6 +69,23 @@ class _CalendarManagementState extends State<CalendarManagement> {
     _name.clear();
   });
 
+  Future<void> _edit(CalendarInfo calendar) async {
+    final result = await editDialog<CalendarInfo>(
+      context,
+      _CalendarProperties(
+        calendar: calendar,
+        save: (name, color) => widget.update!(calendar, name, color),
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _calendars[_calendars.indexOf(calendar)] = result;
+      _calendars.sort(
+        (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = Dates(context).l10n;
@@ -94,16 +113,28 @@ class _CalendarManagementState extends State<CalendarManagement> {
                 ],
               ),
               for (final calendar in _calendars)
-                CheckboxListTile(
-                  title: Text(calendar.name),
-                  secondary: CalendarMarker(calendar),
-                  value: _visible[calendar.href],
-                  onChanged: _busy
-                      ? null
-                      : (value) => _perform(() async {
-                          await widget.setVisible(calendar.href, value!);
-                          _visible[calendar.href] = value;
-                        }),
+                Row(
+                  children: [
+                    Expanded(
+                      child: CheckboxListTile(
+                        title: Text(calendar.name),
+                        secondary: CalendarMarker(calendar),
+                        value: _visible[calendar.href],
+                        onChanged: _busy
+                            ? null
+                            : (value) => _perform(() async {
+                                await widget.setVisible(calendar.href, value!);
+                                _visible[calendar.href] = value;
+                              }),
+                      ),
+                    ),
+                    if (!calendar.readOnly && widget.update != null)
+                      IconButton(
+                        tooltip: l.editCalendar,
+                        onPressed: _busy ? null : () => _edit(calendar),
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                  ],
                 ),
               const Divider(height: 32),
               TextField(
@@ -134,6 +165,118 @@ class _CalendarManagementState extends State<CalendarManagement> {
           ),
         ),
         width: 520,
+      ),
+    );
+  }
+}
+
+class _CalendarProperties extends StatefulWidget {
+  const _CalendarProperties({required this.calendar, required this.save});
+
+  final CalendarInfo calendar;
+  final Future<CalendarInfo> Function(String, String?) save;
+
+  @override
+  State<_CalendarProperties> createState() => _CalendarPropertiesState();
+}
+
+class _CalendarPropertiesState extends State<_CalendarProperties> {
+  late final _name = TextEditingController(text: widget.calendar.name);
+  late final _color = TextEditingController(text: widget.calendar.color);
+  bool _busy = false;
+  Object? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _color.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    final name = _name.text.trim();
+    final color = _color.text.trim();
+    if (name.isEmpty ||
+        color.isNotEmpty &&
+            color != widget.calendar.color &&
+            !RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color)) {
+      setState(() => _error = const FormatException());
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final saved = await widget.save(name, color.isEmpty ? null : color);
+      if (mounted) Navigator.pop(context, saved);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = Dates(context).l10n;
+    return PopScope(
+      canPop: !_busy,
+      child: editorPanel(
+        SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                l.editCalendar,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _name,
+                enabled: !_busy,
+                decoration: InputDecoration(labelText: l.calendarName),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _color,
+                enabled: !_busy,
+                decoration: InputDecoration(
+                  labelText: l.calendarColor,
+                  helperText: l.calendarColorFormat,
+                ),
+              ),
+              if (_error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(switch (error) {
+                    FormatException() => l.invalidCalendarProperties,
+                    ResourceConflict() => l.calendarChangedElsewhere,
+                    _ => eventWriteError(l, error),
+                  }),
+                ),
+              const SizedBox(height: 14),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: _busy ? null : () => Navigator.pop(context),
+                    child: Text(l.cancel),
+                  ),
+                  FilledButton(
+                    onPressed: _busy ? null : _save,
+                    child: Text(l.done),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        width: 510,
       ),
     );
   }

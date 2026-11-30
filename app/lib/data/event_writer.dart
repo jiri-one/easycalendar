@@ -50,24 +50,54 @@ class EventWriter {
     );
   }
 
-  Future<int> importFile(Uri calendar, List<int> bytes) async {
+  Future<int> importFile(
+    Uri calendar,
+    List<int> bytes, {
+    ChooseImportCollision? chooseCollision,
+  }) async {
     await _writable(calendar);
     final objects = importCalendarObjects(bytes);
     var completed = 0;
     for (final object in objects) {
       try {
-        await _create(
-          calendar,
-          (uid) => encodeIcalendar(
-            object.withChildren([
-              for (final node in object.children)
-                if (node is IcalComponent && node.name == 'VEVENT')
-                  node.setting('UID', uid)
-                else
-                  node,
-            ]).serialize(),
-          ),
-        );
+        final master = invitationMaster(object);
+        final uid = eventUid(object)!;
+        final existing = await client.findEvent(calendar, uid);
+        if (existing == null) {
+          await _create(calendar, (_) => encodeIcalendar(object.serialize()));
+        } else {
+          final baseline = _invitationRoot(existing);
+          final canUpdate = canUpdateFromImport(baseline, object);
+          final choice =
+              await chooseCollision?.call(
+                ImportCollision(
+                  uid,
+                  master.property('SUMMARY')?.text,
+                  canUpdate: canUpdate,
+                ),
+              ) ??
+              ImportChoice.skip;
+          switch (choice) {
+            case ImportChoice.skip:
+              continue;
+            case ImportChoice.update:
+              if (!canUpdate) throw const ResourceConflict();
+              await _updateImported(existing, baseline, object);
+            case ImportChoice.keepBoth:
+              await _create(
+                calendar,
+                (newUid) => encodeIcalendar(
+                  object.withChildren([
+                    for (final node in object.children)
+                      if (node is IcalComponent && node.name == 'VEVENT')
+                        node.setting('UID', newUid)
+                      else
+                        node,
+                  ]).serialize(),
+                ),
+              );
+          }
+        }
       } on Exception {
         if (completed == 0) rethrow;
         throw CalendarImportStopped(completed);
@@ -75,6 +105,42 @@ class EventWriter {
       completed++;
     }
     return completed;
+  }
+
+  Future<void> _updateImported(
+    CalendarResource existing,
+    IcalComponent baseline,
+    IcalComponent incoming,
+  ) async {
+    final proposed = mergeImportedCalendar(baseline, incoming, zone);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final fresh = await client.getResource(existing.calendar, existing.href);
+      if (fresh == null) throw const EventMissing();
+      final document = fresh.parse();
+      if (!document.wellFormed) {
+        throw const FormatException('Invalid calendar object');
+      }
+      final root = document.calendars.single;
+      if (eventUid(root) != eventUid(incoming) ||
+          fresh.etag != existing.etag &&
+              invitationPatchConflict(baseline, proposed, root)) {
+        throw const ResourceConflict();
+      }
+      final changed = document
+          .replacing(root, mergeImportedCalendar(root, incoming, zone))
+          .serialize();
+      try {
+        final written = await _replace(fresh, changed);
+        await _refresh(fresh.calendar, fresh.href, written: written);
+        return;
+      } on ResourceConflict {
+        if (attempt == 1) rethrow;
+      } on Exception catch (error) {
+        if (_uncertain(error)) throw const PartialCalendarWrite();
+        rethrow;
+      }
+    }
+    throw const ResourceConflict();
   }
 
   Future<Uri> _create(Uri calendar, List<int> Function(String) build) async {
@@ -108,11 +174,17 @@ class EventWriter {
   }
 
   Future<CalendarResource?> findInvitation(MeetingInvitation message) async {
-    final snapshot = await cache.snapshot();
-    final matches = await Future.wait([
-      for (final calendar in snapshot.calendars)
-        client.findEvent(calendar.href, message.uid),
-    ]);
+    final calendars = await cache.calendars();
+    Future<CalendarResource?> locate(CalendarInfo calendar) async {
+      try {
+        return await client.findEvent(calendar.href, message.uid);
+      } on DavFailure catch (error) {
+        if (error.status == 404 || error.status == 410) return null;
+        rethrow;
+      }
+    }
+
+    final matches = await Future.wait(calendars.map(locate));
     final existing = matches.nonNulls.toList();
     if (existing.length > 1) throw const ResourceConflict();
     return existing.firstOrNull;

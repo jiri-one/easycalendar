@@ -1,5 +1,9 @@
+import 'package:timezone/timezone.dart' as tz;
+
 import 'calendar.dart';
+import 'calendar_zones.dart';
 import 'icalendar.dart';
+import 'invitation.dart';
 
 List<IcalComponent> importCalendarObjects(List<int> bytes) {
   final document = IcalDocument.parse(decodeIcalendar(bytes));
@@ -15,6 +19,12 @@ List<IcalComponent> importCalendarObjects(List<int> bytes) {
   }
   final objects = <IcalComponent>[];
   for (final root in document.calendars) {
+    final method = root.property('METHOD')?.rawValue.toUpperCase();
+    if (method == 'REQUEST' || method == 'CANCEL' || method == 'REPLY') {
+      throw const FormatException(
+        'Scheduling messages must be handled as invitations',
+      );
+    }
     final series = <String, List<IcalComponent>>{};
     for (final event in root.components('VEVENT')) {
       final uid = event.properties('UID').singleOrNull?.rawValue;
@@ -49,6 +59,101 @@ List<IcalComponent> importCalendarObjects(List<int> bytes) {
   }
   return objects;
 }
+
+enum ImportChoice { update, keepBoth, skip }
+
+class ImportCollision {
+  const ImportCollision(this.uid, this.title, {required this.canUpdate});
+
+  final String uid;
+  final String? title;
+  final bool canUpdate;
+}
+
+typedef ChooseImportCollision = Future<ImportChoice> Function(ImportCollision);
+
+bool canUpdateFromImport(IcalComponent current, IcalComponent incoming) {
+  final before = invitationMaster(current);
+  final after = invitationMaster(incoming);
+  final storedOrganizer = before.property('ORGANIZER')?.rawValue.toLowerCase();
+  final importedOrganizer = after.property('ORGANIZER')?.rawValue.toLowerCase();
+  return compareEventRevision(after, before) > 0 &&
+      storedOrganizer == importedOrganizer;
+}
+
+IcalComponent mergeImportedCalendar(
+  IcalComponent current,
+  IcalComponent incoming,
+  tz.Location local,
+) {
+  if (!canUpdateFromImport(current, incoming)) throw const ResourceConflict();
+  final zones = CalendarZones(current);
+  final updatedZones = CalendarZones(incoming);
+  DateTime? id(IcalComponent event, CalendarZones zones) {
+    final recurrence = event.property('RECURRENCE-ID');
+    return recurrence == null ? null : zones.date(recurrence, local).instant();
+  }
+
+  final imported = <DateTime?, IcalComponent>{};
+  for (final event in incoming.components('VEVENT')) {
+    final key = id(event, updatedZones);
+    if (imported.containsKey(key)) {
+      throw const FormatException('Duplicate recurrence ID');
+    }
+    imported[key] = event;
+  }
+  final children = <IcalNode>[];
+  for (final node in current.children) {
+    if (node is! IcalComponent || node.name != 'VEVENT') {
+      children.add(node);
+      continue;
+    }
+    final update = imported.remove(id(node, zones));
+    if (update == null || compareEventRevision(update, node) < 0) {
+      children.add(node);
+      continue;
+    }
+    final merged = mergeEventFields(node, update, {
+      ..._completeFields,
+      for (final property in update.children.whereType<IcalProperty>())
+        if (property.name != 'UID' && property.name != 'RECURRENCE-ID')
+          property.name,
+    });
+    final alarms = node
+        .components('VALARM')
+        .map((alarm) => alarm.serialize())
+        .toSet();
+    children.add(
+      merged.withChildren([
+        ...merged.children,
+        for (final alarm in update.components('VALARM'))
+          if (alarms.add(alarm.serialize())) alarm,
+      ]),
+    );
+  }
+  return mergeInvitationZones(
+    current.withChildren([...children, ...imported.values]),
+    incoming,
+  );
+}
+
+const _completeFields = [
+  'DTSTART',
+  'DTEND',
+  'DURATION',
+  'SUMMARY',
+  'LOCATION',
+  'DESCRIPTION',
+  'RRULE',
+  'RDATE',
+  'EXDATE',
+  'EXRULE',
+  'STATUS',
+  'SEQUENCE',
+  'DTSTAMP',
+  'TRANSP',
+  'CLASS',
+];
 
 String calendarExport(Iterable<CalendarResource> resources) {
   final roots = [for (final resource in resources) _exportRoot(resource)];

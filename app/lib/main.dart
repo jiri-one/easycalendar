@@ -616,11 +616,14 @@ class _CalendarRootState extends State<_CalendarRoot> {
       ),
       createCalendar: (name) => _write(_service.createCalendar(account, name)),
       setCalendarVisibility: _setCalendarVisibility,
-      importFile: (calendar, bytes) => _write(
+      updateCalendar: (shown, name, color) =>
+          _write(_service.updateCalendar(account, shown, name, color)),
+      importFile: (calendar, bytes, choose) => _write(
         _service.write(
           account,
           widget.zone,
-          (writer) => writer.importFile(calendar, bytes),
+          (writer) =>
+              writer.importFile(calendar, bytes, chooseCollision: choose),
         ),
         remember: calendar,
       ),

@@ -29,7 +29,12 @@ class FixtureClient {
   final http.Client _http = http.Client();
   final written = <Uri>{};
 
-  Future<http.Response> request(String method, Uri uri, {String? body}) async {
+  Future<http.Response> request(
+    String method,
+    Uri uri, {
+    String? body,
+    Map<String, String> headers = const {},
+  }) async {
     if (uri.origin != endpoint.origin) {
       throw StateError('The test server must be local');
     }
@@ -37,6 +42,7 @@ class FixtureClient {
       ..followRedirects = false
       ..headers['Authorization'] =
           'Basic ${base64Encode(utf8.encode('$_user:$_password'))}';
+    request.headers.addAll(headers);
     if (body != null) {
       request.headers['Content-Type'] = method == 'PUT'
           ? 'text/calendar; charset=utf-8'
@@ -97,6 +103,103 @@ void main() {
     httpClient.close();
     await cache.close();
     await fixture.close();
+  });
+
+  test(
+    'renames, recolors and clears a calendar with read before and after',
+    () async {
+      final created = await client.createCalendar('Before');
+      fixture.written.add(created.href);
+      final methods = <String>[];
+      final tracked = _InterceptedClient(httpClient, (request) async {
+        methods.add(request.method);
+      });
+      final managed = CalDavClient(tracked, client.account, _password);
+      final renamed = await managed.updateCalendar(
+        created,
+        'After private',
+        '#517D91',
+      );
+      expect(renamed.name, 'After private');
+      expect(renamed.color, '#517D91');
+      expect(methods, ['PROPFIND', 'PROPPATCH', 'PROPFIND']);
+      methods.clear();
+      await expectLater(
+        managed.updateCalendar(created, 'Stale', '#123456'),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(methods, ['PROPFIND']);
+      final cleared = await managed.updateCalendar(renamed, renamed.name, null);
+      expect(cleared.color, isNull);
+    },
+  );
+
+  test(
+    'offers an update only for a newer file and preserves unrelated properties',
+    () async {
+      const uid = 'phase4-import-update';
+      final old = vcalendar(
+        vevent(uid, [
+          'SUMMARY:Before',
+          'DTSTART:20261130T090000Z',
+          'SEQUENCE:1',
+          'X-LOCAL:preserve',
+        ]),
+      );
+      final href = await fixture.put(personal, 'phase4-update', old);
+      await sync.run();
+      final writer = EventWriter(cache, client, prague);
+      final newer = vcalendar(
+        vevent(uid, [
+          'SUMMARY:Updated',
+          'DTSTART:20261130T100000Z',
+          'SEQUENCE:2',
+        ]),
+      );
+      expect(
+        await writer.importFile(
+          personal,
+          utf8.encode(newer),
+          chooseCollision: (collision) async {
+            expect(collision.canUpdate, isTrue);
+            return ImportChoice.update;
+          },
+        ),
+        1,
+      );
+      final written = (await client.getResource(personal, href))!;
+      expect(written.raw, contains('UID:$uid'));
+      expect(written.raw, contains('SUMMARY:Updated'));
+      expect(written.raw, contains('X-LOCAL:preserve'));
+      expect(
+        await writer.importFile(
+          personal,
+          utf8.encode(old),
+          chooseCollision: (collision) async {
+            expect(collision.canUpdate, isFalse);
+            return ImportChoice.skip;
+          },
+        ),
+        0,
+      );
+      expect((await client.getResource(personal, href))!.etag, written.etag);
+    },
+  );
+
+  test('documents DAViCal Go ignoring collection If-Match', () async {
+    final created = await client.createCalendar('Precondition probe');
+    fixture.written.add(created.href);
+    final response = await fixture.request(
+      'PROPPATCH',
+      created.href,
+      headers: {'If-Match': '"intentionally-obsolete"'},
+      body:
+          '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+          '<D:displayname>Guard was ignored</D:displayname>'
+          '</D:prop></D:set></D:propertyupdate>',
+    );
+    expect(response.statusCode, 207);
+    expect((await client.readCalendar(created.href)).name, 'Guard was ignored');
   });
 
   test('creates an empty calendar with MKCALENDAR and discovers it', () async {
@@ -746,8 +849,20 @@ void main() {
       CalDavClient(tracked, client.account, _password),
       prague,
     );
-    expect(await writer.importFile(personal, utf8.encode(data)), 2);
-    expect(methods, ['GET', 'PUT', 'GET', 'GET', 'PUT', 'GET']);
+    expect(
+      await writer.importFile(
+        personal,
+        utf8.encode(data),
+        chooseCollision: (_) async => ImportChoice.keepBoth,
+      ),
+      2,
+    );
+    expect(methods.where((method) => method == 'PUT'), hasLength(2));
+    expect(
+      methods,
+      containsAllInOrder(['REPORT', 'GET', 'PUT', 'GET', 'REPORT', 'PUT']),
+    );
+    expect(await client.findEvent(personal, 'import-personal'), isNotNull);
     expect((await client.getResource(personal, existing))?.raw, original);
     final stored = (await cache.snapshot()).resources.where(
       (item) => item.calendar == personal,
