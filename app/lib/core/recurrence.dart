@@ -43,6 +43,20 @@ class EventRule {
   final int? count;
   final int weekStart;
 
+  bool matchesStart(IcalDate start) {
+    final end = start.wall.add(const Duration(seconds: 1));
+    final dates =
+        rule.frequency == Frequency.weekly && weekStart != DateTime.monday
+        ? _weekly(start.wall, start.wall, end)
+        : rule.getInstances(
+            start: start.wall,
+            after: start.wall,
+            includeAfter: true,
+            before: end,
+          );
+    return dates.contains(start.wall);
+  }
+
   Iterable<IcalDate> starts(IcalDate start, DateTime from, DateTime to) sync* {
     var endWall = start.allDay
         ? to

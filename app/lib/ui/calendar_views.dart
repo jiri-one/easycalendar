@@ -1,13 +1,51 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calendar.dart';
 import '../core/calendar_time.dart';
+import '../core/event_edit.dart';
 import 'event_popover.dart';
 import 'presentation.dart';
 
-class MonthView extends StatelessWidget {
+typedef CreateOnGrid = void Function(
+  BuildContext anchor,
+  EventTimes times,
+  Offset location,
+);
+
+typedef MoveOnGrid = void Function(
+  CalendarEvent event,
+  DateTime when, {
+  required bool dateOnly,
+});
+
+Widget _moveTarget(
+  BuildContext context,
+  Widget child,
+  MoveOnGrid? move,
+  DateTime? Function(Offset) at, {
+  required bool dateOnly,
+  bool? allDay,
+}) {
+  if (move == null) return child;
+  Offset local(Offset point) =>
+      (context.findRenderObject()! as RenderBox).globalToLocal(point);
+  return DragTarget<CalendarEvent>(
+    onWillAcceptWithDetails: (details) =>
+        (allDay == null || details.data.allDay == allDay) &&
+        at(local(details.offset)) != null,
+    onAcceptWithDetails: (details) {
+      if (at(local(details.offset)) case final date?) {
+        move(details.data, date, dateOnly: dateOnly);
+      }
+    },
+    builder: (_, _, _) => child,
+  );
+}
+
+class MonthView extends StatefulWidget {
   const MonthView({
     super.key,
     required this.first,
@@ -16,6 +54,9 @@ class MonthView extends StatelessWidget {
     required this.events,
     required this.onSelect,
     required this.onEvent,
+    this.onCreate,
+    this.onEdit,
+    this.onMove,
   });
 
   final DateTime first;
@@ -24,10 +65,24 @@ class MonthView extends StatelessWidget {
   final List<CalendarEvent> events;
   final ValueChanged<DateTime> onSelect;
   final EventTap onEvent;
+  final CreateOnGrid? onCreate;
+  final MoveOnGrid? onMove;
+  final ValueChanged<CalendarEvent>? onEdit;
+
+  @override
+  State<MonthView> createState() => _MonthViewState();
+}
+
+class _MonthViewState extends State<MonthView> {
+  DateTime? _dragStart;
+  DateTime? _dragEnd;
+  Offset? _dragLocation;
 
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
+    final first = widget.first;
+    final create = widget.onCreate;
     return LayoutBuilder(
       builder: (context, size) {
         final rowHeight = math.max(80.0, (size.maxHeight - 38) / 6);
@@ -54,21 +109,90 @@ class MonthView extends StatelessWidget {
             ),
             Expanded(
               child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    for (var week = 0; week < 6; week++)
-                      SizedBox(
-                        height: rowHeight,
-                        child: _DayStrip(
-                          first: shiftDays(first, week * 7),
-                          today: today,
-                          selected: selected,
-                          events: events,
-                          onEvent: onEvent,
-                          onSelect: onSelect,
+                child: Builder(
+                  builder: (grid) {
+                    final width = size.maxWidth / 7;
+                    DateTime at(Offset point) => shiftDays(
+                      first,
+                      (point.dy ~/ rowHeight).clamp(0, 5) * 7 +
+                          (point.dx ~/ width).clamp(0, 6),
+                    );
+                    void open(DateTime start, DateTime end, Offset location) {
+                      final backwards = end.isBefore(start);
+                      create?.call(
+                        grid,
+                        EventTimes(
+                          backwards ? end : start,
+                          shiftDays(backwards ? start : end, 1),
+                          allDay: true,
                         ),
+                        location,
+                      );
+                    }
+
+                    final surface = GestureDetector(
+                      dragStartBehavior: DragStartBehavior.down,
+                      onPanStart: create == null
+                          ? null
+                          : (details) {
+                              setState(() {
+                                _dragStart = at(details.localPosition);
+                                _dragEnd = _dragStart;
+                                _dragLocation = details.globalPosition;
+                              });
+                            },
+                      onPanUpdate: create == null
+                          ? null
+                          : (details) {
+                              setState(() {
+                                _dragEnd = at(details.localPosition);
+                                _dragLocation = details.globalPosition;
+                              });
+                            },
+                      onPanCancel: create == null
+                          ? null
+                          : () => setState(() => _dragStart = _dragEnd = null),
+                      onPanEnd: create == null
+                          ? null
+                          : (_) {
+                              if (_dragStart != null && _dragEnd != null) {
+                                open(_dragStart!, _dragEnd!, _dragLocation!);
+                              }
+                              setState(() => _dragStart = _dragEnd = null);
+                            },
+                      child: Column(
+                        children: [
+                          for (var week = 0; week < 6; week++)
+                            SizedBox(
+                              height: rowHeight,
+                              child: _DayStrip(
+                                first: shiftDays(first, week * 7),
+                                today: widget.today,
+                                selected: widget.selected,
+                                events: widget.events,
+                                onEvent: widget.onEvent,
+                                onSelect: widget.onSelect,
+                                onEdit: widget.onEdit,
+                                canDrag: widget.onMove != null,
+                                drag: _dragStart == null
+                                    ? null
+                                    : (_dragStart!, _dragEnd!),
+                                onEmpty: create == null
+                                    ? null
+                                    : (day, point) => open(day, day, point),
+                              ),
+                            ),
+                        ],
                       ),
-                  ],
+                    );
+                    return _moveTarget(
+                      grid,
+                      surface,
+                      widget.onMove,
+                      at,
+                      dateOnly: true,
+                    );
+                  },
                 ),
               ),
             ),
@@ -121,6 +245,10 @@ class _DayStrip extends StatelessWidget {
     required this.events,
     required this.onEvent,
     this.onSelect,
+    this.onEdit,
+    this.onEmpty,
+    this.drag,
+    this.canDrag = false,
   });
 
   final DateTime first;
@@ -129,6 +257,10 @@ class _DayStrip extends StatelessWidget {
   final List<CalendarEvent> events;
   final EventTap onEvent;
   final ValueChanged<DateTime>? onSelect;
+  final ValueChanged<CalendarEvent>? onEdit;
+  final void Function(DateTime, Offset)? onEmpty;
+  final (DateTime, DateTime)? drag;
+  final bool canDrag;
 
   @override
   Widget build(BuildContext context) {
@@ -158,6 +290,8 @@ class _DayStrip extends StatelessWidget {
                         today: today,
                         selected: selected,
                         onSelect: onSelect,
+                        onEmpty: onEmpty,
+                        drag: drag,
                       ),
                     ),
                 ],
@@ -172,6 +306,7 @@ class _DayStrip extends StatelessWidget {
                 child: EventChip(
                   item.event,
                   onTap: onEvent,
+                  canDrag: canDrag,
                   bar: spansDays(item.event),
                   showTime: !item.event.allDay,
                 ),
@@ -207,6 +342,7 @@ class _DayStrip extends StatelessWidget {
                           _DayEvents(
                             day: shiftDays(first, i),
                             today: today,
+                            onEdit: onEdit,
                             events: events
                                 .where(
                                   (event) => onDay(event, shiftDays(first, i)),
@@ -235,12 +371,16 @@ class _DayBackground extends StatelessWidget {
     required this.today,
     required this.selected,
     this.onSelect,
+    this.onEmpty,
+    this.drag,
   });
 
   final DateTime day;
   final DateTime today;
   final DateTime selected;
   final ValueChanged<DateTime>? onSelect;
+  final void Function(DateTime, Offset)? onEmpty;
+  final (DateTime, DateTime)? drag;
 
   @override
   Widget build(BuildContext context) {
@@ -248,9 +388,21 @@ class _DayBackground extends StatelessWidget {
     final current = day == today;
     final active = day == selected;
     final outside = day.month != selected.month;
+    final dragging =
+        drag != null &&
+        !(day.isBefore(drag!.$1) && day.isBefore(drag!.$2)) &&
+        !(day.isAfter(drag!.$1) && day.isAfter(drag!.$2));
     final background = DecoratedBox(
       decoration: BoxDecoration(
-        color: active && !current && onSelect != null ? wash : Colors.white,
+        color: dragging
+            ? rule
+            : onSelect == null || current
+            ? Colors.white
+            : active
+            ? rule
+            : outside
+            ? wash
+            : Colors.white,
         border: const Border(
           top: BorderSide(color: rule),
           right: BorderSide(color: rule),
@@ -289,7 +441,13 @@ class _DayBackground extends StatelessWidget {
         : GestureDetector(
             behavior: HitTestBehavior.opaque,
             excludeFromSemantics: true,
-            onTap: () => onSelect!(day),
+            onTapUp: (details) {
+              if (onEmpty case final open?) {
+                open(day, details.globalPosition);
+              } else {
+                onSelect!(day);
+              }
+            },
             child: background,
           );
   }
@@ -300,11 +458,13 @@ class _DayEvents extends StatefulWidget {
     required this.day,
     required this.today,
     required this.events,
+    this.onEdit,
   });
 
   final DateTime day;
   final DateTime today;
   final List<CalendarEvent> events;
+  final ValueChanged<CalendarEvent>? onEdit;
 
   @override
   State<_DayEvents> createState() => _DayEventsState();
@@ -316,7 +476,9 @@ class _DayEventsState extends State<_DayEvents> {
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
-    if (_selected case final event?) return EventDetails(event, widget.today);
+    if (_selected case final event?) {
+      return EventDetails(event, widget.today, onEdit: widget.onEdit);
+    }
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -357,6 +519,9 @@ class WeekView extends StatefulWidget {
     required this.now,
     required this.events,
     required this.onEvent,
+    this.onCreate,
+    this.onEdit,
+    this.onMove,
   });
 
   final DateTime first;
@@ -364,6 +529,9 @@ class WeekView extends StatefulWidget {
   final DateTime now;
   final List<CalendarEvent> events;
   final EventTap onEvent;
+  final CreateOnGrid? onCreate;
+  final MoveOnGrid? onMove;
+  final ValueChanged<CalendarEvent>? onEdit;
 
   @override
   State<WeekView> createState() => _WeekViewState();
@@ -373,11 +541,21 @@ class _WeekViewState extends State<WeekView> {
   static const _hour = 54.0;
   static const _gutter = 64.0;
   final _scroll = ScrollController(initialScrollOffset: _hour * 7.5);
+  int? _dragStart;
+  int? _dragEnd;
+  Offset? _dragLocation;
 
   @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  (int, int)? _slots(int day) {
+    if (_dragStart == null || _dragEnd == null) return null;
+    final first = math.max(0, math.min(_dragStart!, _dragEnd!) - day * 48);
+    final last = math.min(47, math.max(_dragStart!, _dragEnd!) - day * 48);
+    return first <= last ? (first * 30, (last + 1) * 30) : null;
   }
 
   @override
@@ -433,12 +611,26 @@ class _WeekViewState extends State<WeekView> {
                   ),
                 ),
                 Expanded(
-                  child: _DayStrip(
-                    first: widget.first,
-                    today: today,
-                    selected: widget.selected,
-                    events: bars,
-                    onEvent: widget.onEvent,
+                  child: LayoutBuilder(
+                    builder: (strip, constraints) => _moveTarget(
+                      strip,
+                      _DayStrip(
+                        first: widget.first,
+                        today: today,
+                        selected: widget.selected,
+                        events: bars,
+                        onEvent: widget.onEvent,
+                        onEdit: widget.onEdit,
+                        canDrag: widget.onMove != null,
+                      ),
+                      widget.onMove,
+                      (point) => shiftDays(
+                        widget.first,
+                        (point.dx * 7 ~/ constraints.maxWidth).clamp(0, 6),
+                      ),
+                      dateOnly: true,
+                      allDay: true,
+                    ),
                   ),
                 ),
               ],
@@ -451,43 +643,124 @@ class _WeekViewState extends State<WeekView> {
               controller: _scroll,
               child: SizedBox(
                 height: 24 * _hour,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      width: _gutter,
-                      child: Column(
+                child: LayoutBuilder(
+                  builder: (grid, constraints) {
+                    final create = widget.onCreate;
+                    int at(Offset point) {
+                      final width = (constraints.maxWidth - _gutter) / 7;
+                      return ((point.dx - _gutter) ~/ width).clamp(0, 6) * 48 +
+                          (point.dy ~/ (_hour / 2)).clamp(0, 47);
+                    }
+
+                    void open(int start, int end, Offset location) {
+                      create?.call(
+                        grid,
+                        EventTimes(
+                          widget.first.add(
+                            Duration(minutes: math.min(start, end) * 30),
+                          ),
+                          widget.first.add(
+                            Duration(minutes: (math.max(start, end) + 1) * 30),
+                          ),
+                          allDay: false,
+                        ),
+                        location,
+                      );
+                    }
+
+                    final surface = GestureDetector(
+                      dragStartBehavior: DragStartBehavior.down,
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: create == null
+                          ? null
+                          : (event) {
+                              if (event.localPosition.dx < _gutter) return;
+                              final slot = at(event.localPosition);
+                              open(slot, slot, event.globalPosition);
+                            },
+                      onPanStart: create == null
+                          ? null
+                          : (event) {
+                              if (event.localPosition.dx < _gutter) return;
+                              setState(() {
+                                _dragStart = _dragEnd = at(event.localPosition);
+                                _dragLocation = event.globalPosition;
+                              });
+                            },
+                      onPanUpdate: create == null
+                          ? null
+                          : (event) {
+                              if (_dragStart == null) return;
+                              setState(() {
+                                _dragEnd = at(event.localPosition);
+                                _dragLocation = event.globalPosition;
+                              });
+                            },
+                      onPanCancel: create == null
+                          ? null
+                          : () => setState(() => _dragStart = _dragEnd = null),
+                      onPanEnd: create == null
+                          ? null
+                          : (_) {
+                              if (_dragStart != null && _dragEnd != null) {
+                                open(_dragStart!, _dragEnd!, _dragLocation!);
+                              }
+                              setState(() => _dragStart = _dragEnd = null);
+                            },
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          for (var hour = 0; hour < 24; hour++)
-                            SizedBox(
-                              height: _hour,
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                child: Text(
-                                  '${'$hour'.padLeft(2, '0')}:00',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: secondaryInk,
+                          SizedBox(
+                            width: _gutter,
+                            child: Column(
+                              children: [
+                                for (var hour = 0; hour < 24; hour++)
+                                  SizedBox(
+                                    height: _hour,
+                                    child: Align(
+                                      alignment: Alignment.topCenter,
+                                      child: Text(
+                                        '${'$hour'.padLeft(2, '0')}:00',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: secondaryInk,
+                                        ),
+                                      ),
+                                    ),
                                   ),
+                              ],
+                            ),
+                          ),
+                          for (var i = 0; i < days.length; i++)
+                            Expanded(
+                              child: _HourColumn(
+                                hourHeight: _hour,
+                                day: days[i],
+                                selection: _slots(i),
+                                canDrag: widget.onMove != null,
+                                now: widget.now,
+                                events: widget.events.where(
+                                  (event) =>
+                                      !spansDays(event) &&
+                                      onDay(event, days[i]),
                                 ),
+                                onEvent: widget.onEvent,
                               ),
                             ),
                         ],
                       ),
-                    ),
-                    for (final day in days)
-                      Expanded(
-                        child: _HourColumn(
-                          hourHeight: _hour,
-                          day: day,
-                          now: widget.now,
-                          events: widget.events.where(
-                            (event) => !spansDays(event) && onDay(event, day),
-                          ),
-                          onEvent: widget.onEvent,
-                        ),
-                      ),
-                  ],
+                    );
+                    return _moveTarget(
+                      grid,
+                      surface,
+                      widget.onMove,
+                      (point) => point.dx < _gutter
+                          ? null
+                          : widget.first.add(Duration(minutes: at(point) * 30)),
+                      dateOnly: false,
+                      allDay: false,
+                    );
+                  },
                 ),
               ),
             ),
@@ -551,6 +824,8 @@ class _HourColumn extends StatelessWidget {
     required this.now,
     required this.events,
     required this.onEvent,
+    this.selection,
+    this.canDrag = false,
   });
 
   final double hourHeight;
@@ -558,6 +833,8 @@ class _HourColumn extends StatelessWidget {
   final DateTime now;
   final Iterable<CalendarEvent> events;
   final EventTap onEvent;
+  final (int, int)? selection;
+  final bool canDrag;
 
   @override
   Widget build(BuildContext context) {
@@ -585,6 +862,14 @@ class _HourColumn extends StatelessWidget {
                 ],
               ),
             ),
+            if (selection case final range?)
+              Positioned(
+                top: y(range.$1),
+                bottom: 24 * hourHeight - y(range.$2),
+                left: 0,
+                right: 0,
+                child: const ColoredBox(color: rule),
+              ),
             for (final item in items)
               Positioned(
                 left: width * item.lane / item.lanes + 2,
@@ -597,6 +882,7 @@ class _HourColumn extends StatelessWidget {
                   bar: true,
                   showTime: true,
                   vertical: true,
+                  canDrag: canDrag,
                 ),
               ),
             if (day == dayOf(now))

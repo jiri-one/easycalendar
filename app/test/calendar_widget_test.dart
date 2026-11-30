@@ -3,12 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
 import 'package:easycalendar/ui/calendar_views.dart';
 import 'package:easycalendar/ui/event_popover.dart';
+import 'package:easycalendar/ui/event_editor.dart';
+import 'package:easycalendar/data/account_service.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -239,9 +243,13 @@ void main() {
   CalendarScreen screen({
     VoidCallback? sync,
     void Function(Uri, bool)? toggle,
+    CalendarEditing? editing,
+    GlobalKey<CalendarScreenState>? key,
   }) {
     final snapshot = _sample();
     return CalendarScreen(
+      key: key,
+      editing: editing,
       index: EventIndex(snapshot, prague),
       calendars: snapshot.calendars,
       sync: sync ?? () {},
@@ -405,5 +413,348 @@ void main() {
     expect(find.text('September 2026'), findsNWidgets(2));
     expect(find.text('Sun'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
+  });
+  Future<void> tapText(WidgetTester tester, String text) async {
+    await tester.tap(find.text(text).hitTestable().last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enterField(
+    WidgetTester tester,
+    String label,
+    String value,
+  ) async {
+    await tester.enterText(
+      find.widgetWithText(TextField, label).hitTestable().last,
+      value,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openEditor(WidgetTester tester, String title) async {
+    await tapText(tester, title);
+    await tapText(tester, 'Upravit událost');
+  }
+
+  Future<void> selectReminder(WidgetTester tester, String name) async {
+    await tapText(tester, 'Přidat připomenutí');
+    await tapText(tester, 'Na začátku události');
+    await tapText(tester, name);
+  }
+
+  testWidgets('quick add handles empty month dates and snapped week slots', (
+    tester,
+  ) async {
+    await _size(tester);
+    final created = <EventDraft>[];
+    await _paint(
+      tester,
+      screen(
+        editing: CalendarEditing(
+          create: (draft) async => created.add(draft),
+          update: (_, _, _, _) async {},
+          saveDefaults: (_, _) async {},
+          lastCalendar: _local.resolve('work/'),
+          defaults: ([], [const EventAlarm.before(Duration(hours: 15))]),
+        ),
+      ),
+    );
+    final month = tester.getRect(find.byType(MonthView));
+    final column = month.width / 7;
+    final row = (month.height - 38) / 6;
+    final empty = Offset(
+      month.left + column * 6.7,
+      month.top + 38 + row * 5.65,
+    );
+    await tester.tapAt(empty);
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickAdd), findsOneWidget);
+    expect(find.text('Práce').hitTestable(), findsOneWidget);
+    expect(find.text('Rodina').hitTestable(), findsNothing);
+    await enterField(tester, 'Název', 'Výlet na kole');
+    await _shot(tester, 'quick-add-month');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(created.single.times.allDay, isTrue);
+    expect(
+      created.single.times.end.difference(created.single.times.start).inDays,
+      1,
+    );
+    expect(created.single.alarms.single.before, const Duration(hours: 15));
+    expect(created.single.calendar, _local.resolve('work/'));
+
+    await tester.dragFrom(
+      empty.translate(-3 * column, -row),
+      Offset(column * 2, row),
+    );
+    await tester.pumpAndSettle();
+    await enterField(tester, 'Název', 'Celodenní výběr');
+    await tapText(tester, 'Uložit událost');
+    expect(
+      created.last.times.end.difference(created.last.times.start).inDays,
+      greaterThan(2),
+    );
+
+    await _press(
+      tester,
+      LogicalKeyboardKey.digit2,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    final week = tester.getRect(find.byType(WeekView));
+    final nine = tester.getTopLeft(find.text('09:00').hitTestable().first);
+    final slot = Offset(week.right - 55, nine.dy + 34);
+    await tester.tapAt(slot);
+    await tester.pumpAndSettle();
+    await enterField(tester, 'Název', 'Krátká porada');
+    await _shot(tester, 'quick-add-week');
+    await tapText(tester, 'Uložit událost');
+    expect(created.last.times.start.hour, 9);
+    expect(created.last.times.start.minute, 30);
+    expect(
+      created.last.times.end.difference(created.last.times.start).inMinutes,
+      30,
+    );
+
+    await tester.dragFrom(
+      slot,
+      const Offset(0, 80),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    await enterField(tester, 'Název', 'Delší výběr');
+    await tapText(tester, 'Uložit událost');
+    expect(
+      created.last.times.end.difference(created.last.times.start).inMinutes,
+      greaterThan(30),
+    );
+
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyN,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    expect(find.byType(QuickAdd), findsOneWidget);
+    await tapText(tester, 'Upravit podrobnosti');
+    expect(find.byType(EventEditor), findsOneWidget);
+    await tapText(tester, 'Zrušit');
+  });
+
+  testWidgets(
+    'timed and all-day editors keep draft fields and configure reminders',
+    (tester) async {
+      await _size(tester);
+      EventDraft? created;
+      var attempts = 0;
+      await _paint(
+        tester,
+        screen(
+          editing: CalendarEditing(
+            create: (draft) async {
+              if (attempts++ == 0) throw CalendarError.network;
+              created = draft;
+            },
+            update: (_, _, _, _) async {},
+            saveDefaults: (_, _) async {},
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('Nová událost'));
+      await tester.pumpAndSettle();
+      await enterField(tester, 'Název', 'Čaj s Terezou');
+      await tapText(tester, 'Upravit podrobnosti');
+      await enterField(tester, 'Místo', 'Petřín');
+      await enterField(tester, 'Čas začátku', '14:00');
+      await enterField(tester, 'Čas konce', '15:15');
+      await _shot(tester, 'editor-timed');
+      await tapText(tester, 'Přidat připomenutí');
+      await tapText(tester, 'Na začátku události');
+      await _shot(tester, 'reminders-presets');
+      await tapText(tester, 'Vlastní předstih');
+      await enterField(tester, 'Počet', '47');
+      await _shot(tester, 'reminders-custom');
+      await tapText(tester, 'Hotovo');
+      await tapText(tester, 'Hotovo');
+      expect(
+        find.text('Server je nedostupný. Změny vyžadují připojení.'),
+        findsOneWidget,
+      );
+      expect(find.text('Čaj s Terezou'), findsOneWidget);
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'editor-all-day');
+      await selectReminder(tester, 'Počet dní předem v určitý čas');
+      await _shot(tester, 'reminders-all-day');
+      await tapText(tester, 'Hotovo');
+      await tapText(tester, 'Hotovo');
+      expect(created?.title, 'Čaj s Terezou');
+      expect(created?.location, 'Petřín');
+      expect(created?.times.allDay, isTrue);
+      expect(created?.alarms.map((alarm) => alarm.before), [
+        const Duration(minutes: 47),
+        const Duration(hours: 15),
+      ]);
+    },
+  );
+
+  testWidgets(
+    'recurring editor asks scope and conflict, and deletion can be undone or flushed',
+    (tester) async {
+      await _size(tester);
+      final key = GlobalKey<CalendarScreenState>();
+      final writes = <(String, bool, String?)>[];
+      await _paint(
+        tester,
+        screen(
+          key: key,
+          editing: CalendarEditing(
+            create: (_) async {},
+            update: (_, patch, scope, overwrite) async {
+              writes.add((scope.name, overwrite, patch?.after.title));
+              if (patch != null && !overwrite) throw const ResourceConflict();
+            },
+            saveDefaults: (_, _) async {},
+          ),
+        ),
+      );
+      await openEditor(tester, 'Týdenní porada');
+      expect(find.text('Týdně'), findsOneWidget);
+      expect(find.text('Počet opakování'), findsWidgets);
+      await _shot(tester, 'editor-recurring');
+      await enterField(tester, 'Název', 'Porada týmu');
+      await tapText(tester, 'Hotovo');
+      await _shot(tester, 'recurrence-scope');
+      await tapText(tester, 'Jen tuto událost');
+      await _shot(tester, 'conflict');
+      await tapText(tester, 'Přepsat');
+      expect(writes, [
+        ('only', false, 'Porada týmu'),
+        ('only', true, 'Porada týmu'),
+      ]);
+
+      await openEditor(tester, 'Týdenní porada');
+      await tapText(tester, 'Smazat událost');
+      await tapText(tester, 'Všechny události');
+      expect(find.text('Událost smazána'), findsOneWidget);
+      expect(find.text('Týdenní porada'), findsNothing);
+      await _shot(tester, 'undo');
+      await tapText(tester, 'Zpět');
+      expect(find.text('Týdenní porada'), findsWidgets);
+      expect(writes, hasLength(2));
+
+      await openEditor(tester, 'Týdenní porada');
+      await tapText(tester, 'Smazat událost');
+      await tapText(tester, 'Tuto a následující');
+      expect(await key.currentState!.flushPendingDeletes(), isTrue);
+      await tester.pumpAndSettle();
+      expect(writes.last, ('following', false, null));
+
+      await openEditor(tester, 'Týdenní porada');
+      await tapText(tester, 'Smazat událost');
+      await tapText(tester, 'Jen tuto událost');
+      expect(writes, hasLength(3));
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(writes.last, ('only', false, null));
+
+      await tester.tap(find.text('Den české státnosti').hitTestable().first);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Událost je v kalendáři pouze pro čtení. Nelze ji upravit ani smazat.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Upravit událost'), findsNothing);
+      await _shot(tester, 'read-only');
+    },
+  );
+  testWidgets('moves events by date in month and by half hour in week', (
+    tester,
+  ) async {
+    await _size(tester);
+    final moves = <EventDraft>[];
+    await _paint(
+      tester,
+      screen(
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, patch, _, _) async => moves.add(patch!.after),
+          saveDefaults: (_, _) async {},
+        ),
+      ),
+    );
+    Future<void> dragFromEvent(String title, Offset target) async {
+      final from = tester.getCenter(find.text(title).hitTestable().first);
+      final drag = await tester.startGesture(
+        from,
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(25, 0));
+      await tester.pump();
+      await drag.moveTo(target);
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+    }
+
+    final month = tester.getRect(find.byType(MonthView));
+    final cell = month.width / 7;
+    final row = (month.height - 38) / 6;
+    await dragFromEvent(
+      'Konzultace k rozpočtu',
+      Offset(month.left + cell * 5.5, month.top + 38 + row * 3.5),
+    );
+    expect(moves.single.times.start, DateTime.utc(2026, 9, 26, 14));
+    expect(moves.single.times.end, DateTime.utc(2026, 9, 26, 15));
+
+    await _press(
+      tester,
+      LogicalKeyboardKey.digit2,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    final week = tester.getRect(find.byType(WeekView));
+    final nine = tester.getTopLeft(find.text('09:00').hitTestable().first);
+    await dragFromEvent(
+      'Konzultace k rozpočtu',
+      Offset(week.right - 55, nine.dy + 34),
+    );
+    expect(moves.last.times.start, DateTime.utc(2026, 9, 20, 9, 30));
+    expect(moves.last.times.end, DateTime.utc(2026, 9, 20, 10, 30));
+  });
+  testWidgets('saves separate default reminders at the minimum window size', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 480));
+    (List<EventAlarm>, List<EventAlarm>)? saved;
+    await _paint(
+      tester,
+      screen(
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async {},
+          saveDefaults: (timed, allDay) async {
+            saved = (timed, allDay);
+          },
+          defaults: ([const EventAlarm.before(Duration(minutes: 30))], []),
+        ),
+      ),
+    );
+    await _press(tester, LogicalKeyboardKey.f10);
+    await tapText(tester, 'Výchozí připomenutí');
+    expect(find.text('30 minut předem'), findsOneWidget);
+    final buttons = find.text('Přidat připomenutí').hitTestable();
+    await tester.tap(buttons.last);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Na začátku události');
+    final allDayChoice = find.text('Počet dní předem v určitý čas');
+    expect(allDayChoice, findsOneWidget);
+    await tester.ensureVisible(allDayChoice);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Počet dní předem v určitý čas');
+    await tapText(tester, 'Hotovo');
+    expect(find.text('1 den předem v 09:00'), findsOneWidget);
+    await tapText(tester, 'Hotovo');
+    expect(saved?.$1.single.before, const Duration(minutes: 30));
+    expect(saved?.$2.single.before, const Duration(hours: 15));
   });
 }

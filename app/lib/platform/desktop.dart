@@ -5,6 +5,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_time.dart';
+import 'linux_time_zone.dart';
 
 const _channel = MethodChannel('easycalendar/desktop');
 
@@ -20,12 +21,23 @@ Future<String?> desktopFont() async {
 
 Future<void> closeDesktopWindow() => _channel.invokeMethod<void>('closeWindow');
 
+void setDesktopCloseHandler(Future<bool> Function()? prepare) {
+  _channel.setMethodCallHandler((call) async {
+    if (call.method != 'prepareClose') return null;
+    return prepare == null || await prepare();
+  });
+}
+
 Future<tz.Location?> systemZone() async {
   zones.initializeTimeZones();
   try {
-    return resolveCalendarZone(
+    final packagedZone = resolveCalendarZone(
       (await _channel.invokeMethod<String>('getTimeZone')) ?? '',
     );
+    if (packagedZone == null) return null;
+    final zone = await extendLinuxZone(packagedZone);
+    tz.timeZoneDatabase.locations[zone.name] = zone;
+    return zone;
   } on MissingPluginException {
     return null;
   } on PlatformException {

@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
+import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/sync.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -333,4 +336,510 @@ void main() {
       }
     },
   );
+  List<CalendarEvent> occurrences(CalendarSnapshot snapshot, String prefix) =>
+      EventIndex(snapshot, prague)
+          .between(DateTime.utc(2026, 3, 20), DateTime.utc(2026, 4, 18))
+          .where((event) => event.title.startsWith(prefix))
+          .toList();
+
+  Future<void> compareExpansion(String prefix) async {
+    final actual = occurrences(await cache.snapshot(), prefix);
+    final explicit = <(String, DateTime, bool)>[];
+    final oracle = <(String, DateTime, bool)>[];
+    for (final calendar in [personal, work]) {
+      final response = await fixture.request(
+        'REPORT',
+        calendar,
+        body: """
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+<D:prop><C:calendar-data><C:expand start="20260319T230000Z" end="20260417T220000Z"/></C:calendar-data></D:prop>
+<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">
+<C:time-range start="20260319T230000Z" end="20260417T220000Z"/>
+</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>""",
+      );
+      expect(response.statusCode, 207, reason: response.body);
+      for (final entry in DavMultiStatus.parse(
+        utf8.decode(response.bodyBytes),
+      ).entries) {
+        final data = entry.property(caldav, 'calendar-data')?.innerText;
+        if (data == null) continue;
+        final href = calendar.resolve(entry.href);
+        final stored = await client.getResource(calendar, href);
+        if (stored == null) continue;
+        final overrides = <DateTime>{};
+        for (final node in stored.parse().calendars.single.components(
+          'VEVENT',
+        )) {
+          final id = node.property('RECURRENCE-ID');
+          final title = node.property('SUMMARY')?.text ?? '';
+          if (id == null || !title.startsWith(prefix)) continue;
+          overrides.add(readEventDate(id, prague).instant()!);
+          final start = readEventDate(node.property('DTSTART')!, prague);
+          explicit.add((title, start.instant()!, start.allDay));
+        }
+        // DAViCal Go expands the master and EXDATEs, but ignores explicit overrides.
+        for (final event in IcalDocument.parse(
+          data,
+        ).calendars.single.components('VEVENT')) {
+          final title = event.property('SUMMARY')?.text ?? '';
+          if (!title.startsWith(prefix)) continue;
+          final start = readEventDate(event.property('DTSTART')!, prague);
+          if (overrides.contains(start.instant())) continue;
+          oracle.add((title, start.instant()!, start.allDay));
+        }
+      }
+    }
+    expect(
+      actual.map((event) => (event.title, event.start.toUtc(), event.allDay)),
+      unorderedEquals([...oracle, ...explicit]),
+    );
+  }
+
+  EventDraft changed(
+    EventDraft before, {
+    String? title,
+    Duration? move,
+    Uri? calendar,
+    List<EventAlarm>? alarms,
+  }) {
+    final times = before.times;
+    return EventDraft(
+      calendar: calendar ?? before.calendar,
+      times: move == null
+          ? times
+          : EventTimes(
+              times.start.add(move),
+              times.end.add(move),
+              allDay: times.allDay,
+              tzid: times.tzid,
+              utc: times.utc,
+            ),
+      title: title ?? before.title,
+      notes: before.notes,
+      location: before.location,
+      rule: before.rule,
+      alarms: alarms ?? before.alarms,
+    );
+  }
+
+  Future<void> track(String prefix) async {
+    for (final event in occurrences(await cache.snapshot(), prefix)) {
+      fixture.written.add(event.source!.resource.href);
+    }
+  }
+
+  for (final allDay in [false, true]) {
+    test(
+      'create, move, edit and delete a ${allDay ? 'date' : 'zoned'} event with a reminder',
+      () async {
+        await sync.run();
+        final writer = EventWriter(cache, client, prague);
+        final start = DateTime.utc(2026, 3, 28, allDay ? 0 : 9);
+        await writer.create(
+          EventDraft(
+            calendar: personal,
+            times: EventTimes(
+              start,
+              start.add(Duration(hours: allDay ? 24 : 1)),
+              allDay: allDay,
+              tzid: allDay ? null : prague.name,
+            ),
+            title: 'Phase 2 single',
+            alarms: [EventAlarm.before(Duration(hours: allDay ? 15 : 1))],
+          ),
+        );
+        await track('Phase 2 single');
+        var event = occurrences(
+          await cache.snapshot(),
+          'Phase 2 single',
+        ).single;
+        final href = event.source!.resource.href;
+        expect(href.pathSegments.last, matches(r'^[0-9a-f-]{36}\.ics$'));
+        expect(
+          event.source!.master.property('UID')!.rawValue,
+          href.pathSegments.last.split('.').first,
+        );
+        final original = event.source!.resource.raw;
+        expect(original, contains('TRIGGER:-PT${allDay ? 15 : 1}H'));
+        expect(original.contains('BEGIN:VTIMEZONE'), !allDay);
+        await compareExpansion('Phase 2 single');
+
+        var before = EventDraft.forEvent(event, prague);
+        await writer.edit(
+          event.source!,
+          EventPatch(
+            before,
+            changed(
+              before,
+              title: 'Phase 2 single edited',
+              move: const Duration(days: 1),
+            ),
+          ),
+          EditScope.all,
+        );
+        event = occurrences(await cache.snapshot(), 'Phase 2 single').single;
+        expect(event.source!.master.property('SEQUENCE')?.rawValue, '1');
+        expect(
+          event.source!.master.components('VALARM').single.serialize(),
+          before.alarms.single.original!.serialize(),
+        );
+        await compareExpansion('Phase 2 single');
+
+        before = EventDraft.forEvent(event, prague);
+        await writer.edit(
+          event.source!,
+          EventPatch(before, changed(before, calendar: work)),
+          EditScope.all,
+        );
+        fixture.written.remove(href);
+        await track('Phase 2 single');
+        event = occurrences(await cache.snapshot(), 'Phase 2 single').single;
+        expect(event.calendar.href, work);
+        expect(await client.getResource(personal, href), isNull);
+        await writer.edit(event.source!, null, EditScope.all);
+        expect(occurrences(await cache.snapshot(), 'Phase 2 single'), isEmpty);
+        await compareExpansion('Phase 2 single');
+      },
+    );
+  }
+
+  test(
+    'creates new recurring date and zoned events that expand across DST',
+    () async {
+      final options = await fixture.request('OPTIONS', personal);
+      expect(options.statusCode, 200);
+      expect(options.headers['dav'], isNot(contains('calendar-no-timezone')));
+      await sync.run();
+      final writer = EventWriter(cache, client, prague);
+      for (final allDay in [false, true]) {
+        final start = DateTime.utc(2026, 3, 28, allDay ? 0 : 9);
+        await writer.create(
+          EventDraft(
+            calendar: personal,
+            times: EventTimes(
+              start,
+              start.add(Duration(hours: allDay ? 24 : 1)),
+              allDay: allDay,
+              tzid: allDay ? null : prague.name,
+            ),
+            title: 'Phase 2 new recurrence ${allDay ? 'date' : 'zoned'}',
+            rule: 'FREQ=DAILY;COUNT=4',
+            alarms: [const EventAlarm.before(Duration(hours: 15))],
+          ),
+        );
+        await track('Phase 2 new recurrence');
+      }
+      final actual = occurrences(
+        await cache.snapshot(),
+        'Phase 2 new recurrence',
+      );
+      expect(actual, hasLength(8));
+      expect(
+        actual.where((event) => !event.allDay).map((event) => event.start.hour),
+        everyElement(9),
+      );
+      await compareExpansion('Phase 2 new recurrence');
+    },
+  );
+
+  test(
+    'a split rolls back its prepared branch before retrying a 412',
+    () async {
+      final original = vcalendar(
+        vevent('phase2-split-race', [
+          'SUMMARY:Phase 2 split race',
+          'DTSTART;VALUE=DATE:20260324',
+          'RRULE:FREQ=DAILY;COUNT=7',
+          'X-BASE:preserved',
+        ]),
+      );
+      final href = await fixture.put(personal, 'phase2-split-race', original);
+      await sync.run();
+      final pivot = occurrences(
+        await cache.snapshot(),
+        'Phase 2 split race',
+      )[2];
+      final before = EventDraft.forEvent(pivot, prague);
+      final requests = <(String, Uri)>[];
+      var sourcePuts = 0;
+      final intercepted = _InterceptedClient(httpClient, (request) async {
+        if (request.method == 'PUT' || request.method == 'DELETE') {
+          requests.add((request.method, request.url));
+          if (request.url != href) fixture.written.add(request.url);
+        }
+        if (request.method == 'PUT' &&
+            request.url == href &&
+            sourcePuts++ == 0) {
+          final result = await fixture.request(
+            'PUT',
+            href,
+            body: original.replaceFirst(
+              'X-BASE:preserved',
+              'X-BASE:preserved\r\nX-REMOTE:kept',
+            ),
+          );
+          expect(result.statusCode, 204, reason: result.body);
+        }
+      });
+      final racing = EventWriter(
+        cache,
+        CalDavClient(intercepted, client.account, _password),
+        prague,
+      );
+      await racing.edit(
+        pivot.source!,
+        EventPatch(before, changed(before, title: 'Phase 2 split race future')),
+        EditScope.following,
+      );
+      final candidate = requests.first.$2;
+      expect(candidate, isNot(href));
+      expect(requests, [
+        ('PUT', candidate),
+        ('PUT', href),
+        ('DELETE', candidate),
+        ('PUT', candidate),
+        ('PUT', href),
+      ]);
+      expect(
+        (await client.getResource(personal, href))!.raw,
+        contains('X-REMOTE:kept'),
+      );
+      expect(
+        (await client.getResource(personal, candidate))!.raw,
+        contains('X-REMOTE:kept'),
+      );
+      await compareExpansion('Phase 2 split race');
+    },
+  );
+
+  test(
+    'conditional DELETE keeps a concurrent change until overwrite is confirmed',
+    () async {
+      final original = vcalendar(
+        vevent('phase2-delete-race', [
+          'SUMMARY:Phase 2 delete race',
+          'DTSTART;VALUE=DATE:20260324',
+        ]),
+      );
+      final href = await fixture.put(personal, 'phase2-delete-race', original);
+      await sync.run();
+      final event = occurrences(
+        await cache.snapshot(),
+        'Phase 2 delete race',
+      ).single;
+      var deletes = 0;
+      final intercepted = _InterceptedClient(httpClient, (request) async {
+        if (request.method != 'DELETE') return;
+        expect(request.headers['If-Match'], matches(r'^"[^"]+"$'));
+        expect(request.headers['Schedule-Reply'], 'F');
+        if (deletes++ != 0) return;
+        final result = await fixture.request(
+          'PUT',
+          href,
+          body: original.replaceFirst('SUMMARY:', 'X-REMOTE:kept\r\nSUMMARY:'),
+        );
+        expect(result.statusCode, 204, reason: result.body);
+      });
+      final racing = EventWriter(
+        cache,
+        CalDavClient(intercepted, client.account, _password),
+        prague,
+      );
+      await expectLater(
+        racing.edit(event.source!, null, EditScope.all),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(deletes, 1);
+      expect(
+        (await client.getResource(personal, href))!.raw,
+        contains('X-REMOTE:kept'),
+      );
+      await racing.edit(event.source!, null, EditScope.all, overwrite: true);
+      expect(deletes, 2);
+      expect(await client.getResource(personal, href), isNull);
+    },
+  );
+
+  for (final scope in EditScope.values) {
+    for (final allDay in [false, true]) {
+      test(
+        'edits and deletes ${scope.name} in a ${allDay ? 'date' : 'zoned'} recurring series',
+        () async {
+          final writer = EventWriter(cache, client, prague);
+          await sync.run();
+          final day = allDay ? ';VALUE=DATE' : ';TZID=Europe/Prague';
+          String time(int date, [String hour = '093000']) =>
+              '202603$date${allDay ? '' : 'T$hour'}';
+          final seeded = vcalendar([
+            ...vevent('phase2-series', [
+              'DTSTART$day:${time(26)}',
+              'DURATION:${allDay ? 'P1D' : 'PT1H'}',
+              'SUMMARY:Phase 2 series',
+              'RRULE:FREQ=DAILY;COUNT=9',
+              'EXDATE$day:${time(27)},${time(30)}',
+              'X-MOZ-GENERATION:7',
+              'X-KASHCAL-EXAMPLE:Keep',
+              'ORGANIZER;CN=Host:mailto:host@example.invalid',
+              'ATTENDEE;CN=Guest:mailto:guest@example.invalid',
+              'BEGIN:VALARM',
+              'ACTION:AUDIO',
+              'TRIGGER;RELATED=END:-PT9M',
+              'X-WR-ALARMUID:retain',
+              'END:VALARM',
+            ]),
+            ...vevent('phase2-series', [
+              'RECURRENCE-ID$day:${time(31)}',
+              'DTSTART$day:${time(31, '103000')}',
+              'DURATION:${allDay ? 'P1D' : 'PT1H'}',
+              'SUMMARY:Phase 2 series carried override',
+              'X-GNOME-OVERRIDE:kept',
+            ]),
+          ]);
+          final href = await fixture.put(personal, 'phase2-series', seeded);
+          await sync.run();
+          final series = occurrences(await cache.snapshot(), 'Phase 2 series');
+          expect(series, hasLength(7));
+          final pivot = series[2];
+          expect(pivot.start.day, 29);
+          final before = EventDraft.forEvent(pivot, prague);
+          final shift = allDay || scope == EditScope.all
+              ? null
+              : const Duration(hours: 1);
+          await writer.edit(
+            pivot.source!,
+            EventPatch(
+              before,
+              changed(
+                before,
+                title: 'Phase 2 series edited',
+                move: shift,
+                alarms: [
+                  ...before.alarms,
+                  const EventAlarm.before(Duration(minutes: 47)),
+                ],
+              ),
+            ),
+            scope,
+          );
+          await track('Phase 2 series');
+          final edited = occurrences(await cache.snapshot(), 'Phase 2 series');
+          expect(edited, hasLength(7));
+          final latest = await cache.snapshot();
+          final bodies = latest.resources
+              .where(
+                (item) =>
+                    item.href == href ||
+                    item.raw.contains('SUMMARY:Phase 2 series edited'),
+              )
+              .map((item) => item.raw)
+              .join();
+          expect(bodies, contains('X-MOZ-GENERATION:7'));
+          expect(bodies, contains('TRIGGER;RELATED=END:-PT9M'));
+          expect(bodies, contains('X-GNOME-OVERRIDE:kept'));
+          expect(bodies, contains('TRIGGER:-PT47M'));
+          expect(
+            bodies,
+            contains('ATTENDEE;CN=Guest:mailto:guest@example.invalid'),
+          );
+          expect(bodies, isNot(contains('RANGE=THISANDFUTURE')));
+          await compareExpansion('Phase 2 series');
+          final chosen = edited.firstWhere(
+            (event) =>
+                event.title == 'Phase 2 series edited' && event.start.day == 29,
+          );
+          await writer.edit(chosen.source!, null, scope);
+          final remaining = occurrences(
+            await cache.snapshot(),
+            'Phase 2 series',
+          );
+          expect(remaining.length, switch (scope) {
+            EditScope.all => 0,
+            EditScope.following => 2,
+            EditScope.only => 6,
+          });
+          await compareExpansion('Phase 2 series');
+        },
+      );
+    }
+  }
+
+  for (final sameProperty in [false, true]) {
+    test(
+      'conditional PUT races a raw HTTP edit with ${sameProperty ? 'overlapping' : 'independent'} changes',
+      () async {
+        final original = calendarObject('Phase 2 conflict');
+        final href = await fixture.put(personal, 'phase2-conflict', original);
+        await sync.run();
+        final index = EventIndex(await cache.snapshot(), prague);
+        final event = index
+            .between(DateTime.utc(2026, 6, 1), DateTime.utc(2026, 6, 3))
+            .singleWhere((event) => event.source!.resource.href == href);
+        final originalDraft = EventDraft.forEvent(event, prague);
+        final patch = EventPatch(
+          originalDraft,
+          changed(originalDraft, title: 'Phase 2 local change'),
+        );
+        var puts = 0;
+        final intercepted = _InterceptedClient(httpClient, (request) async {
+          if (request.method != 'PUT') return;
+          expect(request.url, href);
+          expect(request.headers['If-Match'], matches(r'^"[^"]+"$'));
+          if (puts++ != 0) return;
+          final remote = sameProperty
+              ? original.replaceFirst(
+                  'SUMMARY:Phase 2 conflict',
+                  'SUMMARY:Phase 2 remote change',
+                )
+              : original.replaceFirst(
+                  'SUMMARY:Phase 2 conflict',
+                  'SUMMARY:Phase 2 conflict\r\nX-REMOTE:retained',
+                );
+          final result = await fixture.request('PUT', href, body: remote);
+          expect(result.statusCode, 204, reason: result.body);
+        });
+        final racing = CalDavClient(intercepted, client.account, _password);
+        final writer = EventWriter(cache, racing, prague);
+        if (sameProperty) {
+          await expectLater(
+            writer.edit(event.source!, patch, EditScope.all),
+            throwsA(isA<ResourceConflict>()),
+          );
+          expect(puts, 1);
+          expect(
+            (await client.getResource(personal, href))!.raw,
+            contains('SUMMARY:Phase 2 remote change'),
+          );
+          await writer.edit(
+            event.source!,
+            patch,
+            EditScope.all,
+            overwrite: true,
+          );
+        } else {
+          await writer.edit(event.source!, patch, EditScope.all);
+          expect(
+            (await client.getResource(personal, href))!.raw,
+            contains('X-REMOTE:retained'),
+          );
+        }
+        expect(puts, 2);
+        expect(
+          (await client.getResource(personal, href))!.raw,
+          contains('SUMMARY:Phase 2 local change'),
+        );
+      },
+    );
+  }
+}
+
+class _InterceptedClient extends http.BaseClient {
+  _InterceptedClient(this.base, this.beforeSend);
+  final http.Client base;
+  final Future<void> Function(http.BaseRequest) beforeSend;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    await beforeSend(request);
+    return base.send(request);
+  }
 }

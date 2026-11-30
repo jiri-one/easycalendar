@@ -1,0 +1,331 @@
+import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_mutation.dart';
+import 'package:easycalendar/core/icalendar.dart';
+import 'package:easycalendar/platform/linux_time_zone.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/data/latest_all.dart' as zones;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'support/ical_fixtures.dart';
+
+final _calendar = Uri.parse('http://127.0.0.1:18142/easycalendar/personal/');
+final _now = DateTime.utc(2026, 11, 30, 8);
+const _localId = 'Europe/Prague';
+late tz.Location _local;
+
+CalendarEvent _event(String raw, int day) {
+  final index = EventIndex(
+    CalendarSnapshot(
+      [CalendarInfo(href: _calendar, name: 'Test', readOnly: false)],
+      [
+        CalendarResource(
+          calendar: _calendar,
+          href: _calendar.resolve('event.ics'),
+          etag: '"1"',
+          raw: raw,
+        ),
+      ],
+    ),
+    _local,
+  );
+  return index
+      .between(DateTime.utc(2026, 3, day), DateTime.utc(2026, 3, day + 1))
+      .single;
+}
+
+IcalComponent _root(String raw) => IcalDocument.parse(raw).calendars.single;
+IcalComponent _master(String raw) =>
+    _root(raw)
+        .components('VEVENT')
+        .singleWhere((event) => event.property('RECURRENCE-ID') == null);
+
+EventDraft _changes(
+  EventDraft before, {
+  String? title,
+  Duration shift = Duration.zero,
+  List<EventAlarm>? alarms,
+}) => EventDraft(
+  calendar: before.calendar,
+  title: title ?? before.title,
+  rule: before.rule,
+  times: EventTimes(
+    before.times.start.add(shift),
+    before.times.end.add(shift),
+    allDay: before.times.allDay,
+    tzid: before.times.tzid,
+    utc: before.times.utc,
+  ),
+  location: before.location,
+  notes: before.notes,
+  alarms: alarms ?? before.alarms,
+);
+
+void main() {
+  setUpAll(() {
+    zones.initializeTimeZones();
+    _local = tz.getLocation(_localId);
+  });
+
+  final keepAlarm = [
+    'BEGIN:VALARM',
+    'ACTION:EMAIL',
+    'TRIGGER;VALUE=DATE-TIME:20260324T080000Z',
+    'ATTENDEE:mailto:calendar@example.invalid',
+    'X-WR-ALARMUID:calendar-reminder',
+    'DESCRIPTION:Existing',
+    'END:VALARM',
+  ];
+  final removeAlarm = [
+    'BEGIN:VALARM',
+    'ACTION:AUDIO',
+    'TRIGGER;RELATED=END:-PT15M',
+    'X-KASHCAL-ALARM-ID:existing',
+    'END:VALARM',
+  ];
+  final raw = vcalendar([
+    'X-WR-CALNAME:Example',
+    ...vevent('event', [
+      'SUMMARY;LANGUAGE=cs:Porada',
+      'DTSTART;TZID=/freeassociation.sourceforge.net/Europe/Prague:20260324T100000',
+      'DTEND;TZID=Europe/Prague:20260324T110000',
+      'LAST-MODIFIED:20260101T000000Z',
+      'X-MOZ-GENERATION:7',
+      'ORGANIZER;CN="Team, Lead":mailto:lead@example.invalid',
+      'ATTENDEE;PARTSTAT=ACCEPTED;CN=Guest:mailto:guest@example.invalid',
+      'X-APPLE-STRUCTURED-LOCATION;X-TITLE="Meeting room":geo:50.1,14.4',
+      'DESCRIPTION:Folded text\\nSecond line and',
+      ' a continuation',
+      ...keepAlarm,
+      'X-POSITION-AFTER-ALARM:Keep',
+      ...removeAlarm,
+    ]),
+  ]);
+
+  test(
+    'preserves every other byte when editing a title or one existing alarm',
+    () {
+      final event = _event(raw, 24);
+      final source = event.source!;
+      final before = EventDraft.forEvent(event, _local);
+      final after = _changes(before, title: 'Schůzka, 1; další');
+      final writer = EventResource(source.resource, source, _local);
+      final edited = writer
+          .mutate(EventPatch(before, after), EditScope.all, _now)
+          .original!;
+      final expected = raw
+          .replaceFirst(
+            'SUMMARY;LANGUAGE=cs:Porada',
+            r'SUMMARY;LANGUAGE=cs:Schůzka\, 1\; další',
+          )
+          .replaceAll(RegExp('20260101T(?:00|12)0000Z'), '20261130T080000Z');
+      expect(edited, expected);
+
+      final alarms = _changes(
+        before,
+        alarms: [
+          before.alarms.first,
+          const EventAlarm.before(Duration(minutes: 47)),
+        ],
+      );
+      final result = writer
+          .mutate(EventPatch(before, alarms), EditScope.all, _now)
+          .original!;
+      final added = _master(result).components('VALARM').last;
+      expect(added.property('TRIGGER')!.rawValue, '-PT47M');
+      expect(
+        result.replaceFirst(added.serialize(), ''),
+        raw
+            .replaceFirst('${removeAlarm.join('\r\n')}\r\n', '')
+            .replaceAll(RegExp('20260101T(?:00|12)0000Z'), '20261130T080000Z'),
+      );
+    },
+  );
+
+  test('date-only occurrence writes preserve anchor type and leave neighbors untouched', () {
+    final recurring = vcalendar(
+      vevent('day', [
+        'SUMMARY:Series',
+        'DTSTART;VALUE=DATE:20260324',
+        'RRULE:FREQ=DAILY;COUNT=9',
+        ...keepAlarm,
+        'X-LINE-AFTER-ALARM:Keep',
+      ]),
+    );
+    final event = _event(recurring, 26);
+    final source = event.source!;
+    final before = EventDraft.forEvent(event, _local);
+    final writer = EventResource(source.resource, source, _local);
+    final edited = writer
+        .mutate(
+          EventPatch(before, _changes(before, title: 'Only')),
+          EditScope.only,
+          _now,
+        )
+        .original!;
+    final exception = _root(edited).components('VEVENT').last;
+    expect(
+      exception.property('RECURRENCE-ID')!.header,
+      'RECURRENCE-ID;VALUE=DATE',
+    );
+    expect(exception.property('RECURRENCE-ID')!.rawValue, '20260326');
+    expect(
+      exception.components('VALARM').single.serialize(),
+      "${keepAlarm.join('\r\n')}\r\n",
+    );
+    expect(edited.replaceFirst(exception.serialize(), ''), recurring);
+    final editedSource = _event(edited, 26).source!;
+    final deleted = EventResource(
+      editedSource.resource,
+      editedSource,
+      _local,
+    ).mutate(null, EditScope.only, _now).original!;
+    expect(_root(deleted).components('VEVENT'), hasLength(1));
+    expect(
+      _master(deleted).property('EXDATE')!.serialize(),
+      'EXDATE;VALUE=DATE:20260326\r\n',
+    );
+    expect(
+      deleted.indexOf('BEGIN:VALARM'),
+      lessThan(deleted.indexOf('X-LINE-AFTER-ALARM')),
+    );
+  });
+
+  test(
+    'following split truncates in UTC and moves precise exceptions and alarms',
+    () {
+      final recurring = vcalendar([
+        ...vevent('series', [
+          'SUMMARY:Series',
+          'DTSTART;TZID=$_localId:20260324T100000',
+          'DURATION:PT1H',
+          'RRULE:FREQ=DAILY;UNTIL=20260404T080000Z',
+          'EXDATE;TZID=$_localId:20260325T100000,20260330T100000',
+          ...keepAlarm,
+        ]),
+        ...vevent('series', [
+          'RECURRENCE-ID;TZID=$_localId:20260331T100000',
+          'DTSTART;TZID=$_localId:20260331T110000',
+          'X-EVOLUTION-ITEM:Retain',
+          ...removeAlarm,
+        ]),
+      ]);
+      final event = _event(recurring, 29);
+      final source = event.source!;
+      final before = EventDraft.forEvent(event, _local);
+      final result = EventResource(source.resource, source, _local).mutate(
+        EventPatch(before, _changes(before, shift: const Duration(hours: 2))),
+        EditScope.following,
+        _now,
+        newUid: 'next',
+      );
+      final past = _master(result.original!);
+      final future = _master(result.next!);
+      expect(
+        past.property('RRULE')!.rawValue,
+        'FREQ=DAILY;UNTIL=20260329T075959Z',
+      );
+      expect(
+        future.property('RRULE')!.rawValue,
+        'FREQ=DAILY;UNTIL=20260404T100000Z',
+      );
+      expect(past.property('EXDATE')!.rawValue, '20260325T100000');
+      expect(future.property('EXDATE')!.rawValue, '20260330T120000');
+      final moved = _root(result.next!).components('VEVENT').last;
+      expect(moved.property('UID')!.rawValue, 'next');
+      expect(moved.property('RECURRENCE-ID')!.rawValue, '20260331T120000');
+      expect(moved.property('DTSTART')!.rawValue, '20260331T110000');
+      expect(
+        moved.components('VALARM').single.serialize(),
+        "${removeAlarm.join('\r\n')}\r\n",
+      );
+      expect(moved.property('X-EVOLUTION-ITEM')!.rawValue, 'Retain');
+    },
+  );
+
+  test('all-occurrence move shifts EXDATE and recurrence IDs by wall time through DST', () {
+    final recurring = vcalendar([
+      ...vevent('all', [
+        'SUMMARY:Series',
+        'DTSTART;TZID=$_localId:20260327T100000',
+        'DURATION:PT1H',
+        'RRULE:FREQ=DAILY;COUNT=7',
+        'EXDATE:20260328T090000Z',
+      ]),
+      ...vevent('all', [
+        'RECURRENCE-ID:20260329T080000Z',
+        'DTSTART;TZID=$_localId:20260329T103000',
+        'SEQUENCE:4',
+        ...removeAlarm,
+      ]),
+    ]);
+    final event = _event(recurring, 27);
+    final source = event.source!;
+    final before = EventDraft.forEvent(event, _local);
+    final result = EventResource(source.resource, source, _local)
+        .mutate(
+          EventPatch(before, _changes(before, shift: const Duration(days: 1))),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    expect(_master(result).property('DTSTART')!.rawValue, '20260328T100000');
+    expect(_master(result).property('EXDATE')!.rawValue, '20260329T080000Z');
+    final exception = _root(result).components('VEVENT').last;
+    expect(exception.property('RECURRENCE-ID')!.rawValue, '20260330T080000Z');
+    expect(exception.property('DTSTART')!.rawValue, '20260329T103000');
+    expect(
+      exception.components('VALARM').single.serialize(),
+      "${removeAlarm.join('\r\n')}\r\n",
+    );
+  });
+
+  test(
+    'new timed event declares the IANA zone and uses offsets from Linux tzdata',
+    () async {
+      final local = await extendLinuxZone(_local);
+      final summer = DateTime.utc(2045, 7, 20, 10);
+      expect(
+        local.timeZone(summer.millisecondsSinceEpoch).offset,
+        const Duration(hours: 2),
+      );
+      final zone = newCalendarEvent(
+        EventDraft(
+          calendar: _calendar,
+          title: 'Meeting',
+          times: EventTimes(
+            summer,
+            summer.add(const Duration(hours: 1)),
+            allDay: false,
+            tzid: _localId,
+          ),
+          alarms: [const EventAlarm.before(Duration.zero)],
+        ),
+        '9ee5bfaa-45d1-49e3-994a-9d0f49bfa665',
+        _now,
+        local,
+      );
+      final vtimezone = zone.components('VTIMEZONE').single;
+      expect(vtimezone.property('TZID')?.text, _localId);
+      expect(
+        vtimezone
+            .components('DAYLIGHT')
+            .where(
+              (observance) =>
+                  observance.property('TZOFFSETFROM')?.rawValue == '+0100' &&
+                  observance.property('TZOFFSETTO')?.rawValue == '+0200',
+            ),
+        isNotEmpty,
+      );
+      expect(vtimezone.serialize(), contains('20450326T020000'));
+      final component = zone.components('VEVENT').single;
+      expect(component.property('DTSTART')?.parameter('TZID'), _localId);
+      expect(component.property('CREATED')?.rawValue, '20261130T080000Z');
+      expect(
+        component.components('VALARM').single.property('TRIGGER')!.rawValue,
+        'PT0S',
+      );
+    },
+  );
+}

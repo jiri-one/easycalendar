@@ -1,5 +1,5 @@
 name: easycalendar
-description: A read-only CalDAV desktop calendar.
+description: An e-ink-friendly CalDAV desktop calendar.
 publish_to: none
 version: 0.1.0+1
 

@@ -1,0 +1,910 @@
+import 'package:timezone/timezone.dart' as tz;
+
+import 'calendar.dart';
+import 'calendar_time.dart';
+import 'event_edit.dart';
+import 'icalendar.dart';
+import 'recurrence.dart';
+
+class EventPatch {
+  const EventPatch(this.before, this.after);
+
+  final EventDraft before;
+  final EventDraft after;
+
+  bool get startChanged =>
+      before.times.start != after.times.start || typeChanged;
+  bool get endChanged => before.times.end != after.times.end || typeChanged;
+  bool get typeChanged => before.times.allDay != after.times.allDay;
+  bool get ruleChanged => before.rule != after.rule;
+  bool get hasChanges =>
+      names.isNotEmpty || alarmsChanged || before.calendar != after.calendar;
+
+  Set<String> get names => {
+    if (before.title != after.title) 'SUMMARY',
+    if (before.location != after.location) 'LOCATION',
+    if (before.notes != after.notes) 'DESCRIPTION',
+    if (startChanged) 'DTSTART',
+    if (endChanged) ...['DTEND', 'DURATION'],
+    if (ruleChanged) 'RRULE',
+  };
+
+  bool get alarmsChanged =>
+      before.alarms.any((alarm) => !after.alarms.contains(alarm)) ||
+      after.alarms.any((alarm) => !before.alarms.contains(alarm));
+
+  IcalComponent apply(
+    IcalComponent node,
+    EventTimes times,
+    tz.Location local, {
+    bool exactTimes = false,
+  }) {
+    if (names.any((name) => node.properties(name).length > 1)) {
+      throw const UnsupportedEventEdit();
+    }
+    if (names.contains('SUMMARY')) {
+      node = node.setting('SUMMARY', escapeIcalText(after.title));
+    }
+    if (names.contains('LOCATION')) {
+      node = node.setting(
+        'LOCATION',
+        after.location.isEmpty ? '' : escapeIcalText(after.location),
+      );
+    }
+    if (names.contains('DESCRIPTION')) {
+      node = node.setting(
+        'DESCRIPTION',
+        after.notes.isEmpty ? '' : escapeIcalText(after.notes),
+      );
+    }
+    if (startChanged || exactTimes) node = _start(node, times);
+    if (endChanged ||
+        exactTimes ||
+        (startChanged && node.property('DURATION') != null)) {
+      node = _end(node, times, local);
+    }
+    if (ruleChanged) {
+      if (node.properties('RRULE').length > 1) {
+        throw const UnsupportedEventEdit();
+      }
+      node = node.setting('RRULE', after.rule);
+    }
+    if (alarmsChanged) {
+      final original = before.alarms
+          .map((alarm) => alarm.original)
+          .nonNulls
+          .toList();
+      final removed = [
+        for (final alarm in before.alarms)
+          if (!after.alarms.contains(alarm)) ?alarm.original,
+      ];
+      final alarms = node.components('VALARM').toList();
+      final title = node.property('SUMMARY')?.text ?? after.title;
+      final remove = _matchAlarms(original, removed, alarms);
+      node = node.withChildren([
+        for (final child in node.children)
+          if (!remove.contains(child)) child,
+        for (final alarm in after.alarms)
+          if (alarm.original == null && !before.alarms.contains(alarm))
+            alarm.component(title),
+      ]);
+    }
+    return node;
+  }
+
+  bool overlappingAlarms(IcalComponent node) {
+    final beforeCounts = <String, int>{};
+    final currentCounts = <String, int>{};
+    for (final alarm in before.alarms) {
+      if (alarm.original case final original?) {
+        beforeCounts.update(
+          original.serialize(),
+          (count) => count + 1,
+          ifAbsent: () => 1,
+        );
+      }
+    }
+    for (final alarm in node.components('VALARM')) {
+      currentCounts.update(
+        alarm.serialize(),
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    return before.alarms.any((alarm) {
+      if (alarm.original == null || after.alarms.contains(alarm)) return false;
+      final raw = alarm.original!.serialize();
+      return (currentCounts[raw] ?? 0) < beforeCounts[raw]!;
+    });
+  }
+}
+
+Set<IcalComponent> _matchAlarms(
+  List<IcalComponent> original,
+  List<IcalComponent> removed,
+  List<IcalComponent> current,
+) {
+  String? id(IcalComponent alarm) =>
+      (alarm.property('UID') ?? alarm.property('X-WR-ALARMUID'))?.rawValue;
+  final unused = current.toSet();
+  final matches = <IcalComponent, IcalComponent>{};
+  for (final alarm in original) {
+    final counterpart = unused
+        .where((node) => node.serialize() == alarm.serialize())
+        .firstOrNull;
+    if (counterpart != null) {
+      matches[alarm] = counterpart;
+      unused.remove(counterpart);
+    }
+  }
+  for (final alarm in removed.where((alarm) => !matches.containsKey(alarm))) {
+    final uid = id(alarm);
+    final candidates = unused
+        .where((node) => uid != null && id(node) == uid)
+        .toList();
+    if (candidates.length == 1) {
+      matches[alarm] = candidates.single;
+      unused.remove(candidates.single);
+    } else if (unused.length == 1 &&
+        original.where((node) => !matches.containsKey(node)).length == 1) {
+      matches[alarm] = unused.single;
+      unused.clear();
+    } else if (unused.isNotEmpty) {
+      throw const UnsupportedEventEdit();
+    }
+  }
+  return removed.map((alarm) => matches[alarm]).nonNulls.toSet();
+}
+
+IcalComponent newCalendarEvent(
+  EventDraft draft,
+  String uid,
+  DateTime now,
+  tz.Location local,
+) {
+  if (!draft.times.valid) throw const UnsupportedEventEdit();
+  final stamp = icalDateValue(now.toUtc(), utc: true);
+  final event = _end(
+    _start(
+      IcalComponent.create('VEVENT', [
+        IcalProperty.value('UID', uid),
+        IcalProperty.value('DTSTAMP', stamp),
+        IcalProperty.value('CREATED', stamp),
+        IcalProperty.value('LAST-MODIFIED', stamp),
+        IcalProperty.value('SUMMARY', escapeIcalText(draft.title)),
+        if (draft.location.isNotEmpty)
+          IcalProperty.value('LOCATION', escapeIcalText(draft.location)),
+        if (draft.notes.isNotEmpty)
+          IcalProperty.value('DESCRIPTION', escapeIcalText(draft.notes)),
+        if (draft.rule case final rule?) IcalProperty.value('RRULE', rule),
+        for (final alarm in draft.alarms) alarm.component(draft.title),
+      ]),
+      draft.times,
+    ),
+    draft.times,
+    local,
+  );
+  return withEventZone(
+    IcalComponent.create('VCALENDAR', [
+      IcalProperty.value('VERSION', '2.0'),
+      IcalProperty.value('PRODID', '-//EasyCalendar//CalDAV Calendar//EN'),
+      event,
+    ]),
+    draft.times,
+    local,
+  );
+}
+
+IcalComponent _start(IcalComponent node, EventTimes times) => node.setting(
+  'DTSTART',
+  times.value(times.start),
+  header: times.header('DTSTART', node.property('DTSTART')),
+);
+
+IcalComponent _end(IcalComponent node, EventTimes times, tz.Location local) {
+  if (!times.valid) throw const UnsupportedEventEdit();
+  final startZone = times.tzid == null
+      ? local
+      : resolveCalendarZone(times.tzid!);
+  final zone = times.utc ? tz.UTC : startZone ?? local;
+  final start = IcalDate(times.start, zone, allDay: times.allDay);
+  final end = IcalDate(times.end, zone, allDay: times.allDay);
+  final explicit = node.property('DTEND');
+  final duration = node.property('DURATION');
+  if (duration != null && explicit == null) {
+    final original = IcalDuration.parse(duration.rawValue);
+    if (original.end(start) == end.instant() &&
+        (!times.allDay || original.elapsed == Duration.zero)) {
+      return node;
+    }
+    final elapsed = end.instant()!.difference(start.instant()!);
+    if (elapsed > Duration.zero) {
+      return node.setting(
+        'DURATION',
+        icalDuration(elapsed, allDay: times.allDay, elapsed: true),
+      );
+    }
+    return node.setting('DURATION', null);
+  }
+  var format = times;
+  var endWall = times.end;
+  if (explicit != null && !times.allDay && explicit.rawValue.length > 8) {
+    final zoneId = explicit.parameter('TZID');
+    final utc = explicit.rawValue.endsWith('Z');
+    final target = utc
+        ? tz.UTC
+        : (zoneId == null ? local : resolveCalendarZone(zoneId));
+    if (target == null) throw const UnsupportedEventEdit();
+    endWall = wallClock(tz.TZDateTime.from(end.instant()!, target));
+    format = EventTimes(
+      times.start,
+      endWall,
+      allDay: false,
+      tzid: zoneId,
+      utc: utc,
+    );
+  }
+  if (!times.allDay && start.instant() == end.instant() && explicit == null) {
+    return node;
+  }
+  return node.setting(
+    'DTEND',
+    format.value(endWall),
+    header: format.header('DTEND', explicit),
+  );
+}
+
+IcalComponent _stamp(
+  IcalComponent node,
+  DateTime now, {
+  bool timing = false,
+  bool created = false,
+}) {
+  final stamp = icalDateValue(now.toUtc(), utc: true);
+  node = node.setting('DTSTAMP', stamp).setting('LAST-MODIFIED', stamp);
+  if (timing) {
+    final sequence =
+        int.tryParse(node.property('SEQUENCE')?.rawValue ?? '0') ?? 0;
+    node = node.setting('SEQUENCE', '${sequence + 1}');
+  }
+  return created ? node.setting('CREATED', stamp) : node;
+}
+
+class EventResource {
+  EventResource(CalendarResource resource, EventSource source, this.local)
+    : document = resource.parse(),
+      anchor = source.anchor {
+    if (!document.wellFormed ||
+        source.uid == null ||
+        resource.href != source.resource.href) {
+      throw const UnsupportedEventEdit();
+    }
+    root = document.calendars.single;
+    final events = root.components('VEVENT').toList();
+    if (events.isEmpty ||
+        events.any((event) => event.property('UID')?.rawValue != source.uid)) {
+      throw const ResourceConflict();
+    }
+    final masters = events
+        .where((node) => node.property('RECURRENCE-ID') == null)
+        .toList();
+    if (masters.length != 1) throw const UnsupportedEventEdit();
+    master = masters.single;
+    final ids = <DateTime>{};
+    overrides = [
+      for (final node in events)
+        if (node.property('RECURRENCE-ID') case final property?)
+          (readEventDate(property, local).instant()!, node),
+    ];
+    if (overrides.any((item) => !ids.add(item.$1))) {
+      throw const UnsupportedEventEdit();
+    }
+    occurrence = overrides.where((item) => item.$1 == anchor).firstOrNull?.$2;
+    if (source.component != source.master &&
+        source.component.property('RECURRENCE-ID')?.parameter('RANGE') !=
+            null) {
+      throw const UnsupportedEventEdit();
+    }
+    final start = master.property('DTSTART');
+    if (start == null ||
+        master.properties('DTSTART').length != 1 ||
+        master.properties('UID').length != 1) {
+      throw const UnsupportedEventEdit();
+    }
+    date = readEventDate(start, local);
+  }
+
+  final IcalDocument document;
+  final DateTime anchor;
+  final tz.Location local;
+  late final IcalComponent root;
+  late final IcalComponent master;
+  late final IcalComponent? occurrence;
+  late final List<(DateTime, IcalComponent)> overrides;
+  late final IcalDate date;
+
+  bool get _recurring =>
+      overrides.isNotEmpty ||
+      master.property('RRULE') != null ||
+      master.property('RDATE') != null;
+
+  static const _identity = ['DTSTART', 'RRULE', 'RDATE', 'EXDATE', 'EXRULE'];
+
+  String _properties(IcalComponent node, Iterable<String> names) => names
+      .map(
+        (name) => node
+            .properties(name)
+            .map((property) => '${property.header}:${property.rawValue}')
+            .join(),
+      )
+      .join('\u0000');
+
+  bool conflicts(EventResource latest, EventPatch? patch, EditScope scope) {
+    if (patch == null && scope == EditScope.all) {
+      return document.serialize() != latest.document.serialize();
+    }
+    if (_recurring != latest._recurring) return true;
+    if (scope != EditScope.all &&
+        _properties(master, _identity) !=
+            latest._properties(latest.master, _identity)) {
+      return true;
+    }
+    final target = scope == EditScope.only ? occurrence ?? master : master;
+    final current = scope == EditScope.only
+        ? latest.occurrence ?? latest.master
+        : latest.master;
+    if (scope == EditScope.only &&
+        (occurrence == null) != (latest.occurrence == null)) {
+      return true;
+    }
+    if (scope == EditScope.following &&
+        (occurrence?.serialize() != latest.occurrence?.serialize() ||
+            patch == null && _overrideContents != latest._overrideContents)) {
+      return true;
+    }
+    if (patch == null) {
+      return occurrence?.serialize() != latest.occurrence?.serialize();
+    }
+    final dependencies = {
+      ...patch.names,
+      if (scope == EditScope.only && occurrence == null) ...[
+        'DTSTART',
+        'DTEND',
+        'DURATION',
+      ],
+      if (patch.startChanged || patch.endChanged) ...[
+        'DTSTART',
+        'DTEND',
+        'DURATION',
+      ],
+      if (scope == EditScope.all && patch.startChanged) ..._identity,
+    };
+    if (scope == EditScope.only && occurrence != null) {
+      for (final name in ['SUMMARY', 'LOCATION', 'DESCRIPTION']) {
+        if (dependencies.contains(name) &&
+            target.property(name) == null &&
+            current.property(name) == null &&
+            master.property(name)?.text != latest.master.property(name)?.text) {
+          return true;
+        }
+      }
+    }
+    return _properties(target, dependencies) !=
+            latest._properties(current, dependencies) ||
+        patch.alarmsChanged && patch.overlappingAlarms(current);
+  }
+
+  String get _overrideContents => overrides
+      .where((item) => !item.$1.isBefore(anchor))
+      .map((item) => item.$2.serialize())
+      .join();
+
+  ({String? original, String? next}) mutate(
+    EventPatch? patch,
+    EditScope scope,
+    DateTime now, {
+    String? newUid,
+  }) {
+    final target = scope == EditScope.only ? occurrence ?? master : master;
+    final zoneId = target.property('DTSTART')?.parameter('TZID');
+    if (zoneId != null &&
+        resolveCalendarZone(zoneId) == null &&
+        (scope != EditScope.all ||
+            patch?.startChanged == true ||
+            patch?.endChanged == true)) {
+      throw const UnsupportedEventEdit();
+    }
+    if (scope == EditScope.all && patch == null) {
+      _checkWholeObject();
+      return (original: null, next: null);
+    }
+    if (scope == EditScope.all) {
+      if (patch!.typeChanged &&
+          (overrides.isNotEmpty ||
+              [
+                'EXDATE',
+                'RDATE',
+                'EXRULE',
+              ].any((name) => master.property(name) != null))) {
+        throw const UnsupportedEventEdit();
+      }
+      if (patch.before.calendar != patch.after.calendar) _checkWholeObject();
+      if (patch.startChanged && _recurring) _checkRanges();
+      final times = _seriesTimes(date, patch);
+      final updated = _stamp(
+        patch.apply(master, times, local),
+        now,
+        timing: patch.startChanged || patch.endChanged || patch.ruleChanged,
+      );
+      if (patch.startChanged || patch.ruleChanged) _validateRuleStart(updated);
+      final delta = times.start.difference(date.wall);
+      final shifted = [
+        for (final child in root.children)
+          if (identical(child, master))
+            _shiftDates(updated, delta)
+          else if (child is IcalComponent && child.name == 'VEVENT')
+            if (delta != Duration.zero)
+              _stamp(_shiftDates(child, delta), now, timing: true)
+            else
+              child
+          else
+            child,
+      ];
+      final result = root.withChildren(shifted);
+      return (
+        original: _serialize(
+          patch.typeChanged ? withEventZone(result, times, local) : result,
+        ),
+        next: null,
+      );
+    }
+    _checkRanges();
+    _checkAnchor();
+    if (scope == EditScope.only) {
+      return (original: _only(patch, now), next: null);
+    }
+    return _following(patch, now, newUid);
+  }
+
+  String _serialize(IcalComponent changed) =>
+      document.replacing(root, changed).serialize();
+
+  void _checkWholeObject() {
+    if (root.children.whereType<IcalComponent>().any(
+      (node) => node.name != 'VEVENT' && node.name != 'VTIMEZONE',
+    )) {
+      throw const UnsupportedEventEdit();
+    }
+  }
+
+  void _checkRanges() {
+    if (overrides.any(
+          (item) =>
+              item.$2.property('RECURRENCE-ID')?.parameter('RANGE') != null,
+        ) ||
+        master.property('EXRULE') != null) {
+      throw const UnsupportedEventEdit();
+    }
+  }
+
+  void _validateRuleStart(IcalComponent node) {
+    final start = readEventDate(node.property('DTSTART')!, local);
+    if (start.instant(omitGap: true) == null ||
+        node
+            .properties('RRULE')
+            .any(
+              (property) => property.rawValue
+                  .split(';')
+                  .any(
+                    (part) =>
+                        part.toUpperCase().startsWith('UNTIL=') &&
+                        (part.length == 14) != start.allDay,
+                  ),
+            ) ||
+        !node
+            .properties('RRULE')
+            .every(
+              (property) =>
+                  EventRule.parse(property.rawValue, start).matchesStart(start),
+            )) {
+      throw const UnsupportedEventEdit();
+    }
+  }
+
+  void _checkAnchor() {
+    if (occurrence != null ||
+        date.instant() == anchor ||
+        master
+            .properties('RDATE')
+            .any(
+              (property) => property.rawValue
+                  .split(',')
+                  .any(
+                    (value) =>
+                        readEventDate(
+                          property,
+                          local,
+                          value.split('/').first,
+                        ).instant() ==
+                        anchor,
+                  ),
+            )) {
+      return;
+    }
+    for (final property in master.properties('RRULE')) {
+      if (EventRule.parse(property.rawValue, date)
+          .starts(date, anchor, anchor.add(const Duration(seconds: 1)))
+          .isNotEmpty) {
+        return;
+      }
+    }
+    throw const ResourceConflict();
+  }
+
+  EventTimes _seriesTimes(
+    IcalDate initial,
+    EventPatch patch, {
+    bool useRdate = false,
+  }) {
+    final masterTimes = _timesAt(initial, useRdate: useRdate);
+    final from = patch.before.times;
+    final to = patch.after.times;
+    final startDelta = to.start.difference(from.start);
+    final endDelta = to.end.difference(from.end);
+    return EventTimes(
+      masterTimes.start.add(startDelta),
+      masterTimes.end.add(endDelta),
+      allDay: to.allDay,
+      tzid: patch.typeChanged ? to.tzid : masterTimes.tzid,
+      utc: patch.typeChanged ? to.utc : masterTimes.utc,
+    );
+  }
+
+  EventTimes _timesAt(IcalDate start, {required bool useRdate}) {
+    final property = master.property('DTSTART')!;
+    final end = master.property('DTEND');
+    final duration = master.property('DURATION');
+    final elapsed = end == null
+        ? null
+        : readEventDate(end, local).instant()!.difference(date.instant()!);
+    var instant = duration != null
+        ? IcalDuration.parse(duration.rawValue).end(start)
+        : start.instant()!.add(elapsed ?? Duration(days: start.allDay ? 1 : 0));
+    if (useRdate) {
+      for (final property in master.properties('RDATE')) {
+        for (final value in property.rawValue.split(',')) {
+          final parts = value.split('/');
+          if (parts.length != 2 ||
+              readEventDate(property, local, parts.first).instant() !=
+                  start.instant()) {
+            continue;
+          }
+          final span = parts.last;
+          instant = span.startsWith(RegExp(r'\+?P'))
+              ? IcalDuration.parse(span).end(start)
+              : readEventDate(property, local, span).instant()!;
+        }
+      }
+    }
+    return EventTimes(
+      start.wall,
+      start.allDay
+          ? instant
+          : wallClock(tz.TZDateTime.from(instant, start.zone)),
+      allDay: start.allDay,
+      tzid: property.parameter('TZID'),
+      utc: property.rawValue.endsWith('Z'),
+    );
+  }
+
+  IcalDate get _pivot => date.at(
+    date.allDay ? anchor : wallClock(tz.TZDateTime.from(anchor, date.zone)),
+  );
+
+  IcalComponent _anchorProperty(IcalComponent node, String name) {
+    final property = master.property('DTSTART')!;
+    final params = [
+      for (final parameter in property.parameters)
+        if (parameter.name == 'VALUE' || parameter.name == 'TZID')
+          '${parameter.name}=${parameter.rawValue}',
+    ];
+    return node.setting(
+      name,
+      icalDateValue(
+        _pivot.wall,
+        allDay: date.allDay,
+        utc: property.rawValue.endsWith('Z'),
+      ),
+      header: [name, ...params].join(';'),
+    );
+  }
+
+  String _only(EventPatch? patch, DateTime now) {
+    if (patch == null) {
+      final template = _anchorProperty(
+        master.setting('EXDATE', null),
+        'EXDATE',
+      ).property('EXDATE')!;
+      final matches = master
+          .properties('EXDATE')
+          .any(
+            (property) => property.rawValue
+                .split(',')
+                .any(
+                  (value) =>
+                      readEventDate(property, local, value).instant() == anchor,
+                ),
+          );
+      final children = master.children.toList();
+      if (!matches) {
+        final index = children.indexWhere((child) => child is IcalComponent);
+        children.insert(index < 0 ? children.length : index, template);
+      }
+      final updated = _stamp(master.withChildren(children), now, timing: true);
+      return _serialize(
+        root.withChildren([
+          for (final child in root.children)
+            if (identical(child, master))
+              updated
+            else if (!identical(child, occurrence))
+              child,
+        ]),
+      );
+    }
+    if (patch.ruleChanged || patch.typeChanged) {
+      throw const UnsupportedEventEdit();
+    }
+    var node =
+        occurrence ??
+        master.withChildren([
+          for (final child in master.children)
+            if (child is! IcalProperty ||
+                !['RRULE', 'EXDATE', 'RDATE', 'EXRULE'].contains(child.name))
+              child,
+        ]);
+    final times = occurrence == null
+        ? _seriesTimes(_pivot, patch, useRdate: true)
+        : patch.after.times;
+    if (occurrence == null) {
+      node = _anchorProperty(node, 'RECURRENCE-ID');
+    }
+    node = _stamp(
+      patch.apply(node, times, local, exactTimes: occurrence == null),
+      now,
+      timing: patch.startChanged || patch.endChanged,
+    );
+    return _serialize(
+      root.withChildren([
+        for (final child in root.children)
+          if (identical(child, occurrence)) node else child,
+        if (occurrence == null) node,
+      ]),
+    );
+  }
+
+  ({String? original, String? next}) _following(
+    EventPatch? patch,
+    DateTime now,
+    String? newUid,
+  ) {
+    if (patch?.typeChanged == true ||
+        master.properties('RRULE').length > 1 ||
+        anchor.isBefore(date.instant()!)) {
+      throw const UnsupportedEventEdit();
+    }
+    final property = master.property('RRULE');
+    final raw = property?.rawValue;
+    final rule = raw == null ? null : EventRule.parse(raw, date);
+    var countBefore = 0;
+    if (rule?.count != null) {
+      countBefore = anchor == date.instant()
+          ? 0
+          : 1 + rule!.starts(date, date.instant()!, anchor).take(200000).length;
+      if (countBefore > 200000) throw const UnsupportedEventEdit();
+    }
+    if (rule != null &&
+        patch != null &&
+        !patch.ruleChanged &&
+        anchor != date.instant() &&
+        (rule.count == null || countBefore < rule.count!) &&
+        (rule.until == null || !rule.until!.isBefore(anchor)) &&
+        rule
+            .starts(date, anchor, anchor.add(const Duration(seconds: 1)))
+            .isEmpty) {
+      throw const UnsupportedEventEdit();
+    }
+    final parts = raw?.split(';') ?? [];
+    final cutoff = date.allDay
+        ? _pivot.wall.subtract(const Duration(days: 1))
+        : date.zone != local ||
+              master.property('DTSTART')!.parameter('TZID') != null ||
+              master.property('DTSTART')!.rawValue.endsWith('Z')
+        ? anchor.subtract(const Duration(seconds: 1))
+        : _pivot.wall.subtract(const Duration(seconds: 1));
+    final cutoffUtc =
+        !date.allDay &&
+        (master.property('DTSTART')!.parameter('TZID') != null ||
+            master.property('DTSTART')!.rawValue.endsWith('Z'));
+    String? oldRule;
+    if (raw != null && date.instant()!.isBefore(anchor)) {
+      if (rule!.until != null && rule.until!.isBefore(anchor)) {
+        oldRule = raw;
+      } else if (rule.count != null && countBefore >= rule.count!) {
+        oldRule = raw;
+      } else {
+        oldRule = [
+          ...parts.where((part) => !_isRuleEnd(part)),
+          if (rule.count != null)
+            'COUNT=$countBefore'
+          else
+            'UNTIL=${icalDateValue(cutoff, allDay: date.allDay, utc: cutoffUtc)}',
+        ].join(';');
+      }
+    }
+    final keepsOld = date.instant()!.isBefore(anchor);
+    if (!keepsOld) _checkWholeObject();
+    final oldMaster = _stamp(
+      _partitionDates(master, past: true).setting('RRULE', oldRule),
+      now,
+      timing: true,
+    );
+    final oldRoot = root.withChildren([
+      for (final child in root.children)
+        if (identical(child, master))
+          oldMaster
+        else if (!overrides.any(
+          (entry) => identical(entry.$2, child) && !entry.$1.isBefore(anchor),
+        ))
+          child,
+    ]);
+    final original = keepsOld ? _serialize(oldRoot) : null;
+    if (patch == null) return (original: original, next: null);
+
+    final times = _seriesTimes(_pivot, patch);
+    final delta = times.start.difference(_pivot.wall);
+    final futureRule = rule?.until?.isBefore(anchor) == true
+        ? null
+        : rule?.count == null
+        ? raw
+        : countBefore >= rule!.count!
+        ? null
+        : [
+            ...parts.where((part) => !_isRuleEnd(part)),
+            'COUNT=${rule.count! - countBefore}',
+          ].join(';');
+    final nextMaster = _stamp(
+      _shiftDates(
+        patch.apply(
+          _partitionDates(
+            master,
+            past: false,
+          ).setting('RRULE', futureRule).setting('UID', newUid!),
+          times,
+          local,
+          exactTimes: true,
+        ),
+        delta,
+        shiftUntil: !patch.ruleChanged,
+      ),
+      now,
+      timing: true,
+      created: true,
+    );
+    _validateRuleStart(nextMaster);
+    final nextRoot = root.withChildren([
+      for (final child in root.children)
+        if (identical(child, master))
+          nextMaster
+        else if (child is IcalComponent && child.name == 'VEVENT')
+          if (overrides.any(
+            (entry) => identical(entry.$2, child) && !entry.$1.isBefore(anchor),
+          ))
+            _stamp(
+              _shiftDates(
+                (identical(child, occurrence) && !patch.ruleChanged
+                        ? patch.apply(child, patch.after.times, local)
+                        : child)
+                    .setting('UID', newUid),
+                delta,
+              ),
+              now,
+              timing: delta != Duration.zero,
+            )
+          else
+            ...const <IcalNode>[]
+        else if (child is! IcalComponent || child.name == 'VTIMEZONE')
+          child,
+    ]);
+    return (original: original, next: _serialize(nextRoot));
+  }
+
+  IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
+      node.withChildren([
+        for (final child in node.children)
+          if (child is IcalProperty &&
+              (child.name == 'EXDATE' || child.name == 'RDATE'))
+            ?_partitionProperty(child, past)
+          else
+            child,
+      ]);
+
+  IcalProperty? _partitionProperty(IcalProperty property, bool past) {
+    final dates = property.rawValue
+        .split(',')
+        .where((value) {
+          final when = readEventDate(
+            property,
+            local,
+            value.split('/').first,
+          ).instant()!;
+          return when.isBefore(anchor) == past;
+        })
+        .join(',');
+    return dates.isEmpty ? null : property.withRawValue(dates);
+  }
+
+  IcalComponent _shiftDates(
+    IcalComponent node,
+    Duration delta, {
+    bool shiftUntil = false,
+  }) {
+    if (delta == Duration.zero) return node;
+    return node.withChildren([
+      for (final child in node.children)
+        if (child is IcalProperty &&
+            ['EXDATE', 'RDATE', 'RECURRENCE-ID'].contains(child.name))
+          child.withRawValue(
+            child.rawValue
+                .split(',')
+                .map(
+                  (value) => value
+                      .split('/')
+                      .map(
+                        (part) => part.startsWith(RegExp(r'\+?P'))
+                            ? part
+                            : _shiftValue(part, delta, child),
+                      )
+                      .join('/'),
+                )
+                .join(','),
+          )
+        else if (shiftUntil && child is IcalProperty && child.name == 'RRULE')
+          child.withRawValue(
+            child.rawValue
+                .split(';')
+                .map(
+                  (part) => part.toUpperCase().startsWith('UNTIL=')
+                      ? 'UNTIL=${_shiftValue(part.substring(6), delta, null)}'
+                      : part,
+                )
+                .join(';'),
+          )
+        else
+          child,
+    ]);
+  }
+
+  String _shiftValue(String value, Duration delta, IcalProperty? property) {
+    final parsed = property == null
+        ? IcalDate.parse(value, date.zone)
+        : readEventDate(property, local, value);
+    if (parsed.allDay) {
+      return icalDateValue(parsed.wall.add(delta), allDay: true);
+    }
+    final tzid = property?.parameter('TZID');
+    if (tzid != null && resolveCalendarZone(tzid) == null) {
+      throw const UnsupportedEventEdit();
+    }
+    final wall = wallClock(tz.TZDateTime.from(parsed.instant()!, date.zone));
+    final moved = date.at(wall.add(delta)).instant(omitGap: true);
+    if (moved == null) throw const UnsupportedEventEdit();
+    return icalDateValue(
+      wallClock(tz.TZDateTime.from(moved, parsed.zone)),
+      utc: value.endsWith('Z'),
+    );
+  }
+}
+
+bool _isRuleEnd(String part) =>
+    part.toUpperCase().startsWith('COUNT=') ||
+    part.toUpperCase().startsWith('UNTIL=');

@@ -1,0 +1,278 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:timezone/timezone.dart' as tz;
+
+import '../core/calendar.dart';
+import '../core/event_edit.dart';
+import '../core/event_mutation.dart';
+import 'cache.dart';
+import 'caldav.dart';
+
+class EventMissing implements Exception {
+  const EventMissing();
+}
+
+class PartialCalendarWrite implements Exception {
+  const PartialCalendarWrite();
+}
+
+class EventWriter {
+  EventWriter(this.cache, this.client, this.zone, {this.now = DateTime.now});
+
+  final CalendarCache cache;
+  final CalDavClient client;
+  final tz.Location zone;
+  final DateTime Function() now;
+
+  Future<void> create(EventDraft draft) async {
+    await _writable(draft.calendar);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final uid = randomCalendarUid();
+      final href = _href(draft.calendar, uid);
+      if (await client.getResource(draft.calendar, href) != null) continue;
+      final bytes = utf8.encode(
+        newCalendarEvent(draft, uid, now(), zone).serialize(),
+      );
+      final String? etag;
+      try {
+        etag = await _insert(draft.calendar, href, bytes);
+      } on ResourceConflict {
+        if (attempt == 0) continue;
+        rethrow;
+      } on Exception catch (error) {
+        if (!_uncertain(error)) rethrow;
+        final CalendarResource? actual;
+        try {
+          actual = await client.getResource(draft.calendar, href);
+        } on Exception {
+          throw const PartialCalendarWrite();
+        }
+        if (actual == null) rethrow;
+        await cache.applyWrite(draft.calendar, {href: actual});
+        return;
+      }
+      await _refresh(draft.calendar, href, written: (etag, bytes));
+      return;
+    }
+    throw const ResourceConflict();
+  }
+
+  Future<void> edit(
+    EventSource source,
+    EventPatch? patch,
+    EditScope scope, {
+    bool overwrite = false,
+  }) async {
+    final calendar = source.resource.calendar;
+    final href = source.resource.href;
+    final destination = patch?.after.calendar ?? calendar;
+    if (patch != null && !patch.hasChanges) return;
+    await _writable(calendar);
+    if (destination != calendar) {
+      await _writable(destination);
+      if (scope == EditScope.only) throw const UnsupportedEventEdit();
+    }
+    final baseline = EventResource(source.resource, source, zone);
+    final uid = randomCalendarUid();
+    final stamp = now();
+    var fresh = await _fresh(source);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      ResourcePrecondition.existing(fresh);
+      final latest = EventResource(fresh, source, zone);
+      if ((!overwrite || attempt > 0) &&
+          fresh.etag != source.resource.etag &&
+          baseline.conflicts(latest, patch, scope)) {
+        throw const ResourceConflict();
+      }
+      final result = latest.mutate(patch, scope, stamp, newUid: uid);
+      var original = result.original;
+      var next = result.next;
+      if (scope == EditScope.all && destination != calendar) {
+        next = original;
+        original = null;
+      }
+      (String?, List<int>)? sourceWrite;
+      (String?, List<int>)? destinationWrite;
+      try {
+        if (next != null) {
+          (sourceWrite, destinationWrite) = await _twoResources(
+            fresh,
+            original,
+            destination,
+            _href(destination, uid),
+            next,
+          );
+        } else {
+          sourceWrite = await _replace(fresh, original);
+        }
+      } on DavFailure catch (failure) {
+        if (failure.status == 404 &&
+            await client.getResource(calendar, href) == null) {
+          await cache.applyWrite(calendar, {href: null});
+          throw const EventMissing();
+        }
+        rethrow;
+      } on ResourceConflict {
+        if (attempt > 0) rethrow;
+        final previous = fresh;
+        fresh = await _fresh(source);
+        if (overwrite &&
+            EventResource(
+              previous,
+              source,
+              zone,
+            ).conflicts(EventResource(fresh, source, zone), patch, scope)) {
+          rethrow;
+        }
+        continue;
+      }
+      if (original == null) {
+        await cache.applyWrite(calendar, {href: null});
+      } else {
+        await _refresh(calendar, href, written: sourceWrite);
+      }
+      if (next != null) {
+        await _refresh(
+          destination,
+          _href(destination, uid),
+          written: destinationWrite,
+        );
+      }
+      return;
+    }
+  }
+
+  Future<void> _writable(Uri href) async {
+    final calendar = (await cache.calendars())
+        .where((item) => item.href == href)
+        .firstOrNull;
+    if (calendar == null || calendar.readOnly) {
+      throw const UnsupportedEventEdit();
+    }
+  }
+
+  Future<CalendarResource> _fresh(EventSource source) async {
+    final calendar = source.resource.calendar;
+    final href = source.resource.href;
+    final fresh = await client.getResource(calendar, href);
+    if (fresh == null) {
+      await cache.applyWrite(calendar, {href: null});
+      throw const EventMissing();
+    }
+    return fresh;
+  }
+
+  Uri _href(Uri calendar, String uid) {
+    final parts = calendar.pathSegments.toList();
+    if (parts.lastOrNull == '') parts.removeLast();
+    return calendar.replace(pathSegments: [...parts, '$uid.ics'], query: null);
+  }
+
+  Future<void> _refresh(
+    Uri calendar,
+    Uri href, {
+    required (String?, List<int>)? written,
+  }) async {
+    try {
+      CalendarResource? saved;
+      try {
+        saved = await client.getResource(calendar, href);
+      } on Exception catch (error) {
+        if (!_uncertain(error) || written == null || written.$1 == null) {
+          rethrow;
+        }
+        saved = CalendarResource.bytes(
+          calendar: calendar,
+          href: href,
+          etag: written.$1!,
+          bytes: written.$2,
+        );
+        ResourcePrecondition.existing(saved);
+      }
+      await cache.applyWrite(calendar, {href: saved});
+    } catch (_) {
+      throw const PartialCalendarWrite();
+    }
+  }
+
+  bool _uncertain(Object error) =>
+      error is TimeoutException ||
+      error is http.ClientException ||
+      error is DavFailure && (error.status ?? 0) >= 500;
+
+  Future<String?> _insert(Uri calendar, Uri href, List<int> bytes) =>
+      client.putResource(
+        calendar,
+        href,
+        bytes,
+        const ResourcePrecondition.newResource(),
+      );
+
+  Future<(String?, List<int>)?> _replace(
+    CalendarResource fresh,
+    String? raw,
+  ) async {
+    if (raw == null) {
+      await client.deleteResource(fresh);
+      return null;
+    }
+    final bytes = utf8.encode(raw);
+    final etag = await client.putResource(
+      fresh.calendar,
+      fresh.href,
+      bytes,
+      ResourcePrecondition.existing(fresh),
+    );
+    return (etag, bytes);
+  }
+
+  Future<((String?, List<int>)?, (String?, List<int>))> _twoResources(
+    CalendarResource fresh,
+    String? original,
+    Uri calendar,
+    Uri href,
+    String next,
+  ) async {
+    // Prepare the destination first so a partial failure leaves a recoverable copy.
+    final bytes = utf8.encode(next);
+    final String? etag;
+    try {
+      etag = await _insert(calendar, href, bytes);
+    } on Exception catch (error) {
+      if (_uncertain(error)) throw const PartialCalendarWrite();
+      rethrow;
+    }
+    try {
+      final changed = await _replace(fresh, original);
+      return (changed, (etag, bytes));
+    } on Exception catch (error) {
+      if (_uncertain(error)) {
+        final CalendarResource? actual;
+        try {
+          actual = await client.getResource(fresh.calendar, fresh.href);
+        } on Exception {
+          throw const PartialCalendarWrite();
+        }
+        if (original == null && actual == null ||
+            actual != null && actual.raw == original) {
+          return (null, (etag, bytes));
+        }
+        if (actual?.etag != fresh.etag) throw const PartialCalendarWrite();
+      }
+      try {
+        final created = await client.getResource(calendar, href);
+        if (created != null) {
+          if (etag == null || created.etag != etag) {
+            throw const ResourceConflict();
+          }
+          await client.deleteResource(created);
+        }
+      } on Exception {
+        throw const PartialCalendarWrite();
+      }
+      rethrow;
+    }
+  }
+}

@@ -9,10 +9,11 @@ Future<T?> calendarPopover<T>(
   BuildContext anchor,
   Widget child, {
   double width = 380,
+  Offset? location,
 }) {
   final box = anchor.findRenderObject()! as RenderBox;
-  final point = box.localToGlobal(Offset.zero);
-  final anchorHeight = box.size.height;
+  final point = location ?? box.localToGlobal(Offset.zero);
+  final anchorHeight = location == null ? box.size.height : 0.0;
   return showGeneralDialog<T>(
     context: anchor,
     barrierDismissible: true,
@@ -51,10 +52,11 @@ Future<T?> calendarPopover<T>(
 }
 
 class EventDetails extends StatelessWidget {
-  const EventDetails(this.event, this.today, {super.key});
+  const EventDetails(this.event, this.today, {super.key, this.onEdit});
 
   final CalendarEvent event;
   final DateTime today;
+  final ValueChanged<CalendarEvent>? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -110,6 +112,21 @@ class EventDetails extends StatelessWidget {
               ],
             ),
           ),
+          if (event.calendar.readOnly) ...[
+            const SizedBox(height: 12),
+            _Detail(Icons.lock_outline, l10n.calendar, l10n.readOnlyEvent),
+          ] else if (event.source?.uid != null && onEdit != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () {
+                final edit = onEdit!;
+                Navigator.pop(context);
+                edit(event);
+              },
+              icon: const Icon(Icons.edit_outlined),
+              label: Text(l10n.editEvent),
+            ),
+          ],
         ],
       ),
     );
@@ -200,6 +217,7 @@ class EventChip extends StatelessWidget {
     this.bar = false,
     this.showTime = false,
     this.vertical = false,
+    this.canDrag = false,
   });
 
   final CalendarEvent event;
@@ -207,13 +225,14 @@ class EventChip extends StatelessWidget {
   final bool bar;
   final bool showTime;
   final bool vertical;
+  final bool canDrag;
 
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
     final title = eventTitle(event, dates.l10n);
     final time = dates.time(event.start);
-    return Semantics(
+    final button = Semantics(
       label: event.allDay ? '${dates.l10n.allDay}, $title' : '$time, $title',
       excludeSemantics: true,
       button: true,
@@ -298,6 +317,34 @@ class EventChip extends StatelessWidget {
           },
         ),
       ),
+    );
+    if (!canDrag || event.calendar.readOnly || event.source?.uid == null) {
+      return button;
+    }
+    return Draggable<CalendarEvent>(
+      data: event,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      maxSimultaneousDrags: 1,
+      feedback: Transform.translate(
+        offset: const Offset(8, 8),
+        child: Material(
+          color: Colors.transparent,
+          child: OutlinedPanel(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 240),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Text(title, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+          ),
+        ),
+      ),
+      childWhenDragging: Opacity(opacity: 0.4, child: button),
+      child: button,
     );
   }
 }

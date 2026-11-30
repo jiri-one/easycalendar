@@ -3,13 +3,36 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_time.dart';
 import '../core/event_index.dart';
+import '../core/event_edit.dart';
+import '../core/event_mutation.dart';
+import 'event_editor.dart';
+import 'event_reminders.dart';
 import 'calendar_views.dart';
 import 'event_popover.dart';
 import 'presentation.dart';
+
+class CalendarEditing {
+  const CalendarEditing({
+    required this.create,
+    required this.update,
+    required this.saveDefaults,
+    this.defaults = const ([], []),
+    this.lastCalendar,
+  });
+
+  final Future<void> Function(EventDraft) create;
+  final Future<void> Function(EventSource, EventPatch?, EditScope, bool) update;
+  final Future<void> Function(List<EventAlarm>, List<EventAlarm>) saveDefaults;
+  final (List<EventAlarm>, List<EventAlarm>) defaults;
+  final Uri? lastCalendar;
+
+  List<EventAlarm> alarmsFor(bool allDay) => allDay ? defaults.$2 : defaults.$1;
+}
 
 enum SyncStatus { idle, busy, done, error }
 
@@ -27,6 +50,7 @@ class CalendarScreen extends StatefulWidget {
     this.status = SyncStatus.idle,
     this.statusDetail,
     this.notice,
+    this.editing,
   });
 
   final EventIndex index;
@@ -38,12 +62,13 @@ class CalendarScreen extends StatefulWidget {
   final SyncStatus status;
   final String? statusDetail;
   final String? notice;
+  final CalendarEditing? editing;
 
   @override
-  State<CalendarScreen> createState() => _CalendarScreenState();
+  CalendarScreenState createState() => CalendarScreenState();
 }
 
-class _CalendarScreenState extends State<CalendarScreen> {
+class CalendarScreenState extends State<CalendarScreen> {
   late DateTime _selected = _today;
   DateTime get _now => widget.index.displayTime(widget.now());
   DateTime get _today => dayOf(_now);
@@ -53,6 +78,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
   Timer? _clock;
   (EventIndex, DateTime, DateTime)? _eventRange;
   List<CalendarEvent> _visibleEvents = [];
+  final _createButton = GlobalKey();
+  final _pendingDeletes = <_PendingDelete>[];
+  final _commits = <Future<bool>>{};
+  String? _operationError;
+
+  List<CalendarInfo> get _writable => [
+    for (final calendar in widget.calendars)
+      if (!calendar.readOnly) calendar,
+  ];
 
   @override
   void initState() {
@@ -63,6 +97,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
   @override
   void dispose() {
     _clock?.cancel();
+    for (final pending in _pendingDeletes) {
+      pending.timer.cancel();
+    }
     super.dispose();
   }
 
@@ -91,8 +128,350 @@ class _CalendarScreenState extends State<CalendarScreen> {
     if (_view == CalendarView.month) _select(shiftDays(_selected, offset));
   }
 
-  void _openEvent(BuildContext anchor, CalendarEvent event) =>
-      unawaited(calendarPopover(anchor, EventDetails(event, _today)));
+  void _openEvent(BuildContext anchor, CalendarEvent event) => unawaited(
+    calendarPopover(
+      anchor,
+      EventDetails(
+        event,
+        _today,
+        onEdit: widget.editing == null ? null : _edit,
+      ),
+    ),
+  );
+
+  void _createToday() {
+    final anchor = _createButton.currentContext;
+    if (anchor == null) return;
+    final now = _now;
+    final start = _today.add(
+      Duration(minutes: (now.hour * 60 + now.minute) ~/ 30 * 30),
+    );
+    unawaited(
+      _quickAdd(
+        anchor,
+        EventTimes(
+          start,
+          start.add(const Duration(minutes: 30)),
+          allDay: false,
+        ),
+      ),
+    );
+  }
+
+  void _createOnGrid(BuildContext anchor, EventTimes times, Offset location) =>
+      unawaited(_quickAdd(anchor, times, location));
+
+  Future<void> _quickAdd(
+    BuildContext anchor,
+    EventTimes selected, [
+    Offset? location,
+  ]) async {
+    final editing = widget.editing!;
+    final l = Dates(context).l10n;
+    final calendars = _writable;
+    if (calendars.isEmpty) {
+      _dialog(l.newEvent, Text(l.noWritableCalendar));
+      return;
+    }
+    final calendar =
+        calendars
+            .where((item) => item.href == editing.lastCalendar)
+            .firstOrNull ??
+        calendars.first;
+    final times = EventTimes(
+      selected.start,
+      selected.end,
+      allDay: selected.allDay,
+      tzid: selected.allDay ? null : widget.index.zone.name,
+    );
+    final initial = EventDraft(calendar: calendar.href, times: times);
+    final caption = Dates(context).range(
+      CalendarEvent(
+        calendar: calendar,
+        start: times.start,
+        end: times.end,
+        allDay: times.allDay,
+        title: '',
+      ),
+      _today,
+    );
+    final draft = await calendarPopover<EventDraft>(
+      anchor,
+      QuickAdd(
+        draft: initial,
+        calendars: calendars,
+        caption: caption,
+        defaultAlarms: editing.alarmsFor(times.allDay),
+        save: (draft) async {
+          await editing.create(draft);
+          return true;
+        },
+      ),
+      width: 410,
+      location: location,
+    );
+    if (!mounted || draft == null) return;
+    await editDialog<void>(
+      context,
+      EventEditor(
+        initial: draft,
+        calendars: calendars,
+        zone: widget.index.zone,
+        alarmsFor: editing.alarmsFor,
+        save: (draft) async {
+          await editing.create(draft);
+          return true;
+        },
+      ),
+    );
+  }
+
+  void _edit(CalendarEvent event) {
+    final source = event.source;
+    final editing = widget.editing;
+    if (event.calendar.readOnly || source == null || editing == null) return;
+    final initial = EventDraft.forEvent(event, widget.index.zone);
+    unawaited(
+      editDialog<void>(
+        context,
+        EventEditor(
+          initial: initial,
+          calendars: _writable,
+          zone: widget.index.zone,
+          participants: source.hasParticipants,
+          save: (draft) async {
+            final patch = EventPatch(initial, draft);
+            if (!patch.hasChanges) return true;
+            final scope = await _editScope(source, patch: patch);
+            if (scope == null || !mounted) return false;
+            await _writeWithConflict(
+              (overwrite) => editing.update(source, patch, scope, overwrite),
+            );
+            return true;
+          },
+          delete: () async {
+            final scope = await _editScope(source, deleting: true);
+            if (scope == null || !mounted) return false;
+            _stageDelete(source, scope, editing);
+            return true;
+          },
+        ),
+      ),
+    );
+  }
+
+  void _move(CalendarEvent event, DateTime when, {required bool dateOnly}) {
+    final source = event.source;
+    final editing = widget.editing;
+    if (source == null || editing == null || event.calendar.readOnly) return;
+    final systemZone = widget.index.zone;
+    final draft = EventDraft.forEvent(event, systemZone);
+    final original = draft.times;
+    DateTime start;
+    if (event.allDay) {
+      start = dayOf(when);
+    } else {
+      final display = wallClock(event.start);
+      final target = dateOnly
+          ? DateTime.utc(
+              when.year,
+              when.month,
+              when.day,
+              display.hour,
+              display.minute,
+              display.second,
+            )
+          : when;
+      final instant = IcalDate(
+        target,
+        systemZone,
+        allDay: false,
+      ).instant(omitGap: true);
+      if (instant == null) {
+        setState(() => _operationError = Dates(context).l10n.invalidSchedule);
+        return;
+      }
+      final tzid = original.tzid;
+      final zone = original.utc
+          ? tz.UTC
+          : tzid == null
+          ? systemZone
+          : resolveCalendarZone(tzid);
+      if (zone == null) {
+        setState(() => _operationError = Dates(context).l10n.unsupportedEdit);
+        return;
+      }
+      start = wallClock(tz.TZDateTime.from(instant, zone));
+    }
+    final shift = start.difference(original.start);
+    if (shift == Duration.zero) return;
+    final patch = EventPatch(
+      draft,
+      EventDraft(
+        calendar: draft.calendar,
+        title: draft.title,
+        location: draft.location,
+        notes: draft.notes,
+        rule: draft.rule,
+        alarms: draft.alarms,
+        times: EventTimes(
+          start,
+          original.end.add(shift),
+          allDay: original.allDay,
+          tzid: original.tzid,
+          utc: original.utc,
+        ),
+      ),
+    );
+    unawaited(_saveMove(source, patch, editing));
+  }
+
+  Future<void> _saveMove(
+    EventSource source,
+    EventPatch patch,
+    CalendarEditing editing,
+  ) async {
+    final scope = await _editScope(source, patch: patch);
+    if (scope == null || !mounted) return;
+    setState(() => _operationError = null);
+    try {
+      await _writeWithConflict(
+        (overwrite) => editing.update(source, patch, scope, overwrite),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+      }
+    }
+  }
+
+  Future<EditScope?> _editScope(
+    EventSource source, {
+    EventPatch? patch,
+    bool deleting = false,
+  }) async {
+    if (!source.recurring) return EditScope.all;
+    final l = Dates(context).l10n;
+    final onlyAllowed =
+        patch == null ||
+        (!patch.ruleChanged &&
+            !patch.typeChanged &&
+            patch.before.calendar == patch.after.calendar);
+    return editDialog<EditScope>(
+      context,
+      _EditChoices<EditScope>(
+        title: deleting ? l.deletingSeries : l.modifyingSeries,
+        choices: [
+          (l.onlyThis, onlyAllowed ? EditScope.only : null),
+          (
+            l.thisFollowing,
+            patch?.typeChanged == true ? null : EditScope.following,
+          ),
+          (l.allOccurrences, EditScope.all),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _writeWithConflict(Future<void> Function(bool) write) async {
+    try {
+      await write(false);
+    } on ResourceConflict {
+      if (!mounted) return;
+      final l = Dates(context).l10n;
+      final overwrite = await editDialog<bool>(
+        context,
+        _EditChoices<bool>(
+          title: l.eventConflict,
+          choices: [(l.overwriteEvent, true), (l.discardChanges, false)],
+          cancel: false,
+        ),
+      );
+      if (overwrite == true) {
+        await write(true);
+      } else if (mounted) {
+        widget.sync();
+      }
+    }
+  }
+
+  void _stageDelete(
+    EventSource source,
+    EditScope scope,
+    CalendarEditing editing,
+  ) {
+    final pending = _PendingDelete(source, scope, editing);
+    pending.timer = Timer(
+      const Duration(seconds: 6),
+      () => unawaited(_commitDelete(pending)),
+    );
+    setState(() {
+      _pendingDeletes.add(pending);
+      _operationError = null;
+    });
+  }
+
+  void _undo(_PendingDelete pending) {
+    pending.timer.cancel();
+    setState(() => _pendingDeletes.remove(pending));
+  }
+
+  Future<bool> _commitDelete(_PendingDelete pending) {
+    pending.timer.cancel();
+    final commit = _performDelete(pending);
+    _commits.add(commit);
+    unawaited(commit.whenComplete(() => _commits.remove(commit)));
+    return commit;
+  }
+
+  Future<bool> _performDelete(_PendingDelete pending) async {
+    setState(() => pending.saving = true);
+    try {
+      await _writeWithConflict(
+        (overwrite) => pending.editing.update(
+          pending.source,
+          null,
+          pending.scope,
+          overwrite,
+        ),
+      );
+      return true;
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _pendingDeletes.remove(pending));
+    }
+  }
+
+  Future<bool> flushPendingDeletes() async {
+    final results = await Future.wait([
+      ..._commits,
+      for (final pending in _pendingDeletes.toList())
+        if (!pending.saving) _commitDelete(pending),
+    ]);
+    return results.every((saved) => saved);
+  }
+
+  void _openDefaults() {
+    final editing = widget.editing!;
+    unawaited(
+      editDialog<void>(
+        context,
+        DefaultRemindersDialog(
+          editing.defaults.$1,
+          editing.defaults.$2,
+          editing.saveDefaults,
+        ),
+      ),
+    );
+  }
 
   Future<void> _search() async {
     final result = await showGeneralDialog<CalendarEvent>(
@@ -175,6 +554,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
       (l.menu, 'F10'),
       (l.sidebar, 'F9'),
       (l.sync, 'F5 / Ctrl+R'),
+      if (widget.editing != null) (l.newEvent, 'Ctrl+N'),
       (l.close, 'Ctrl+Q / Ctrl+W'),
       (l.search, 'Ctrl+F'),
       (l.shortcuts, 'Ctrl+?'),
@@ -235,27 +615,44 @@ class _CalendarScreenState extends State<CalendarScreen> {
         ? dates.capitalized(dates.monthYear(_selected))
         : '${dates.shortDay(first)} – ${dates.shortDay(shiftDays(last, -1))} ${shiftDays(last, -1).year}';
 
+    final displayed = _pendingDeletes.isEmpty
+        ? _visibleEvents
+        : _visibleEvents
+              .where(
+                (event) => !_pendingDeletes.any(
+                  (pending) => pending.covers(event.source),
+                ),
+              )
+              .toList();
+    final editing = widget.editing != null;
+    final canCreateOnGrid = editing && _writable.isNotEmpty;
     final view = switch (_view) {
       CalendarView.month => MonthView(
         first: first,
         selected: _selected,
         today: _today,
-        events: _visibleEvents,
+        events: displayed,
         onSelect: _select,
         onEvent: _openEvent,
+        onCreate: canCreateOnGrid ? _createOnGrid : null,
+        onEdit: editing ? _edit : null,
+        onMove: editing ? _move : null,
       ),
       CalendarView.week => WeekView(
         first: first,
         selected: _selected,
         now: _now,
-        events: _visibleEvents,
+        events: displayed,
         onEvent: _openEvent,
+        onCreate: canCreateOnGrid ? _createOnGrid : null,
+        onEdit: editing ? _edit : null,
+        onMove: editing ? _move : null,
       ),
       CalendarView.agenda => AgendaView(
         first: first,
         last: last,
         today: _today,
-        events: _visibleEvents,
+        events: displayed,
         onEvent: _openEvent,
       ),
     };
@@ -275,6 +672,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
     return CallbackShortcuts(
       bindings: {
+        if (editing)
+          const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+              _createToday,
         const SingleActivator(LogicalKeyboardKey.f10): _toggleMenu,
         const SingleActivator(LogicalKeyboardKey.f9): _toggleSidebar,
         const SingleActivator(LogicalKeyboardKey.f5): widget.sync,
@@ -338,6 +738,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         selected: _sidebar,
                       ),
                       const SizedBox(width: 10),
+                      if (editing) ...[
+                        KeyedSubtree(
+                          key: _createButton,
+                          child: _icon(l.newEvent, Icons.add, _createToday),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       OutlinedButton(
                         onPressed: () => _select(_today),
                         child: Text(l.today),
@@ -396,6 +803,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             leadingIcon: const Icon(Icons.sync),
                             child: Text(l.sync),
                           ),
+                          if (editing)
+                            MenuItemButton(
+                              onPressed: _openDefaults,
+                              leadingIcon: const Icon(Icons.notifications_none),
+                              child: Text(l.defaultReminders),
+                            ),
                           MenuItemButton(
                             onPressed: widget.openAccount,
                             leadingIcon: const Icon(Icons.person_outline),
@@ -453,6 +866,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ),
               if (widget.statusDetail case final detail?)
                 _Notice(Icons.sync_problem, detail),
+              if (_operationError case final error?)
+                _Notice(Icons.error_outline, error),
               if (widget.notice case final notice?)
                 _Notice(Icons.schedule, notice),
               Expanded(
@@ -479,6 +894,32 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         ),
                 ),
               ),
+              for (final pending in _pendingDeletes)
+                if (!pending.saving)
+                  Container(
+                    color: ink,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 15,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          l.eventDeleted,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () => _undo(pending),
+                          child: Text(l.undo),
+                        ),
+                      ],
+                    ),
+                  ),
             ],
           ),
         ),
@@ -879,4 +1320,66 @@ class _SearchState extends State<_Search> {
       ],
     );
   }
+}
+
+class _PendingDelete {
+  _PendingDelete(this.source, this.scope, this.editing);
+
+  final EventSource source;
+  final EditScope scope;
+  final CalendarEditing editing;
+  late final Timer timer;
+  bool saving = false;
+
+  bool covers(EventSource? other) {
+    if (other?.resource.href != source.resource.href) return false;
+    return switch (scope) {
+      EditScope.only => other!.anchor == source.anchor,
+      EditScope.following => !other!.anchor.isBefore(source.anchor),
+      EditScope.all => true,
+    };
+  }
+}
+
+class _EditChoices<T> extends StatelessWidget {
+  const _EditChoices({
+    required this.title,
+    required this.choices,
+    this.cancel = true,
+  });
+
+  final String title;
+  final List<(String, T?)> choices;
+  final bool cancel;
+
+  @override
+  Widget build(BuildContext context) => editorPanel(
+    Material(
+      color: Colors.white,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          for (final (label, value) in choices)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: OutlinedButton(
+                onPressed: value == null
+                    ? null
+                    : () => Navigator.pop(context, value),
+                child: Text(label),
+              ),
+            ),
+          if (cancel)
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(Dates(context).l10n.cancel),
+            ),
+        ],
+      ),
+    ),
+    width: 455,
+  );
 }

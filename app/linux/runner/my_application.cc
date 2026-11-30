@@ -48,6 +48,39 @@ static void desktop_method_call(FlMethodChannel*, FlMethodCall* call,
   }
 }
 
+static void close_prepared(GObject* object, GAsyncResult* result,
+                           gpointer data) {
+  auto* window = GTK_WINDOW(data);
+  g_autoptr(FlMethodResponse) response =
+      fl_method_channel_invoke_method_finish(FL_METHOD_CHANNEL(object), result,
+                                             nullptr);
+  g_object_set_data(G_OBJECT(window), "close-pending", nullptr);
+  if (response != nullptr && FL_IS_METHOD_SUCCESS_RESPONSE(response)) {
+    FlValue* value =
+        fl_method_success_response_get_result(
+            FL_METHOD_SUCCESS_RESPONSE(response));
+    if (value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL &&
+        fl_value_get_bool(value)) {
+      g_object_set_data(G_OBJECT(window), "close-approved", GINT_TO_POINTER(1));
+      gtk_window_close(window);
+    }
+  }
+  g_object_unref(window);
+}
+
+static gboolean prepare_close(GtkWidget* window, GdkEvent*,
+                              FlMethodChannel* channel) {
+  if (g_object_get_data(G_OBJECT(window), "close-approved") != nullptr) {
+    return FALSE;
+  }
+  if (g_object_get_data(G_OBJECT(window), "close-pending") == nullptr) {
+    g_object_set_data(G_OBJECT(window), "close-pending", GINT_TO_POINTER(1));
+    fl_method_channel_invoke_method(channel, "prepareClose", nullptr, nullptr,
+                                    close_prepared, g_object_ref(window));
+  }
+  return TRUE;
+}
+
 static void first_frame_cb(FlView* view, GtkWindow* window) {
   gtk_widget_show(GTK_WIDGET(window));
   gtk_widget_grab_focus(GTK_WIDGET(view));
@@ -82,6 +115,9 @@ static void my_application_activate(GApplication* application) {
       "easycalendar/desktop", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(channel, desktop_method_call, window,
                                             nullptr);
+  g_object_set_data_full(G_OBJECT(window), "desktop-channel", g_object_ref(channel),
+                         g_object_unref);
+  g_signal_connect(window, "delete-event", G_CALLBACK(prepare_close), channel);
 }
 
 static void my_application_class_init(MyApplicationClass* klass) {

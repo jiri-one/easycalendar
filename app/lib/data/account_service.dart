@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
+import '../core/event_edit.dart';
 import 'cache.dart';
 import 'caldav.dart';
 import 'sync.dart';
+import 'event_writer.dart';
 
 enum CalendarError {
   network,
@@ -17,6 +20,8 @@ enum CalendarError {
   secret,
   noPassword,
   storage,
+  unsupportedEdit,
+  writeNeedsSync,
 }
 
 class CalendarService {
@@ -74,19 +79,54 @@ class CalendarService {
     }
   }
 
-  Future<void> sync(Account account) async {
+  Future<void> _pending = Future.value();
+
+  Future<T> _ordered<T>(Future<T> Function() operation) {
+    final result = _pending.then((_) => operation());
+    _pending = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  Future<CalDavClient> _client(Account account) async {
     final String? password;
     try {
       password = await passwords.read(account.secretKey);
     } on Exception {
       throw CalendarError.secret;
     }
-    final value = password;
-    if (value == null) throw CalendarError.noPassword;
-    await _network(
-      () => CalendarSync(cache, CalDavClient(httpClient, account, value)).run(),
-    );
+    if (password == null) throw CalendarError.noPassword;
+    return CalDavClient(httpClient, account, password);
   }
+
+  Future<void> sync(Account account) => _ordered(
+    () => _network(() async {
+      await CalendarSync(cache, await _client(account)).run();
+    }),
+  );
+
+  Future<void> write(
+    Account account,
+    tz.Location zone,
+    Future<void> Function(EventWriter) operation,
+  ) => _ordered(
+    () => _network(() async {
+      try {
+        await operation(EventWriter(cache, await _client(account), zone));
+      } on UnsupportedEventEdit {
+        throw CalendarError.unsupportedEdit;
+      } on PartialCalendarWrite {
+        throw CalendarError.writeNeedsSync;
+      } on FormatException {
+        throw CalendarError.unsupportedEdit;
+      } on StateError {
+        throw CalendarError.unsupportedEdit;
+      } on ArgumentError {
+        throw CalendarError.unsupportedEdit;
+      } on UnsupportedError {
+        throw CalendarError.unsupportedEdit;
+      }
+    }),
+  );
 
   Future<T> _network<T>(Future<T> Function() operation) async {
     try {

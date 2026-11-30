@@ -22,6 +22,8 @@ String calendarErrorText(AppLocalizations l, CalendarError error) =>
       CalendarError.secret => l.secretError,
       CalendarError.noPassword => l.missingPassword,
       CalendarError.storage => l.storageError,
+      CalendarError.unsupportedEdit => l.unsupportedEdit,
+      CalendarError.writeNeedsSync => l.writeNeedsSync,
     };
 
 class AccountScreen extends StatefulWidget {

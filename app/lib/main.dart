@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'core/calendar.dart';
 import 'core/event_index.dart';
+import 'core/event_edit.dart';
 import 'data/account_service.dart';
 import 'data/cache.dart';
 import 'l10n/app_localizations.dart';
@@ -18,6 +20,7 @@ import 'ui/presentation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  setDesktopCloseHandler(null);
   final (font, zone) = await (desktopFont(), systemZone()).wait;
   runApp(
     EasyCalendarApp(
@@ -137,6 +140,9 @@ class _CalendarRoot extends StatefulWidget {
 
 class _CalendarRootState extends State<_CalendarRoot> {
   final _http = http.Client();
+  final _screen = GlobalKey<CalendarScreenState>();
+  Future<void>? _activeWrite;
+  Map<String, String> _preferences = {};
   late final _service = CalendarService(
     widget.cache,
     const DesktopPasswords(),
@@ -155,6 +161,17 @@ class _CalendarRootState extends State<_CalendarRoot> {
   @override
   void initState() {
     super.initState();
+    setDesktopCloseHandler(() async {
+      if (!(await _screen.currentState?.flushPendingDeletes() ?? true)) {
+        return false;
+      }
+      try {
+        await _activeWrite;
+      } catch (_) {
+        return false;
+      }
+      return true;
+    });
     unawaited(_load());
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _sync());
   }
@@ -162,6 +179,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   @override
   void dispose() {
     _timer?.cancel();
+    setDesktopCloseHandler(null);
     _http.close();
     unawaited(widget.cache.close());
     super.dispose();
@@ -182,11 +200,13 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Future<void> _reload() async {
     final snapshot = await widget.cache.snapshot();
+    final preferences = await widget.cache.preferences();
     final index = EventIndex(snapshot, widget.zone);
     if (mounted) {
       setState(() {
         _calendars = snapshot.calendars;
         _index = index;
+        _preferences = preferences;
       });
     }
   }
@@ -248,6 +268,11 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Future<void> _openAccount() async {
     if (_accountOpen) return;
     _accountOpen = true;
+    if (!(await _screen.currentState?.flushPendingDeletes() ?? true) ||
+        !mounted) {
+      _accountOpen = false;
+      return;
+    }
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (route) => AccountScreen(
@@ -273,6 +298,64 @@ class _CalendarRootState extends State<_CalendarRoot> {
     }
   }
 
+  List<EventAlarm> _defaults(String key) {
+    final encoded = _preferences[key];
+    if (encoded == null) return [];
+    try {
+      final values = jsonDecode(encoded);
+      if (values is! List) return [];
+      return [
+        for (final seconds in values.whereType<int>())
+          if (seconds >= 0) EventAlarm.before(Duration(seconds: seconds)),
+      ];
+    } on FormatException {
+      return [];
+    }
+  }
+
+  Future<void> _saveDefaults(
+    List<EventAlarm> timed,
+    List<EventAlarm> allDay,
+  ) async {
+    final preferences = {
+      'timedReminders': jsonEncode(
+        timed.map((alarm) => alarm.before!.inSeconds).toList(),
+      ),
+      'allDayReminders': jsonEncode(
+        allDay.map((alarm) => alarm.before!.inSeconds).toList(),
+      ),
+    };
+    await widget.cache.setPreferences(preferences);
+    if (mounted) {
+      setState(() => _preferences = {..._preferences, ...preferences});
+    }
+  }
+
+  Future<void> _write(Future<void> operation, {Uri? remember}) async {
+    _activeWrite = operation;
+    try {
+      await operation;
+      if (mounted && remember != null) {
+        try {
+          await widget.cache.setPreferences({
+            'lastCalendar': remember.toString(),
+          });
+        } on Exception {
+          if (mounted) setState(() => _error = CalendarError.storage);
+        }
+      }
+    } finally {
+      if (identical(_activeWrite, operation)) _activeWrite = null;
+      if (mounted) {
+        try {
+          await _reload();
+        } on Exception {
+          if (mounted) setState(() => _error = CalendarError.storage);
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
@@ -291,8 +374,30 @@ class _CalendarRootState extends State<_CalendarRoot> {
         ),
       );
     }
-    if (_account == null) return AccountScreen(connect: _connect);
+    final account = _account;
+    if (account == null) return AccountScreen(connect: _connect);
     return CalendarScreen(
+      key: _screen,
+      editing: CalendarEditing(
+        lastCalendar: Uri.tryParse(_preferences['lastCalendar'] ?? ''),
+        defaults: (_defaults('timedReminders'), _defaults('allDayReminders')),
+        saveDefaults: _saveDefaults,
+        create: (draft) => _write(
+          _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.create(draft),
+          ),
+          remember: draft.calendar,
+        ),
+        update: (source, patch, scope, overwrite) => _write(
+          _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.edit(source, patch, scope, overwrite: overwrite),
+          ),
+        ),
+      ),
       index: _index!,
       calendars: _calendars,
       sync: _sync,

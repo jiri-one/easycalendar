@@ -1,14 +1,16 @@
 # EasyCalendar
 
-EasyCalendar is a read-only CalDAV desktop calendar for Linux with Czech and English interfaces. It uses an e-ink-friendly theme with high contrast, outlines and small calendar color markers.
+EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English interfaces. It uses an e-ink-friendly theme with high contrast, outlines and small calendar color markers.
 
 ## Features
 
 - Month, week and agenda views, a mini calendar, calendar visibility and keyboard navigation.
-- Search and event details from the offline cache.
+- Case- and accent-insensitive search and event details from the offline cache.
 - One CalDAV account, configured with the server address or a calendar URL. Passwords are stored in the desktop Secret Service.
-- Sync on startup, every five minutes and on demand with F5 or Ctrl+R. The SQLite cache stores the original iCalendar resource and its ETag.
+- Sync on startup, every five minutes and on demand with F5 or Ctrl+R. The SQLite cache stores the iCalendar resource and its ETag. Edits use the current server copy and a conditional write.
 - Client-side recurrence, exceptions and all-day dates, with timed events shown in the system time zone.
+- Online event editing, recurring series scopes, drag-to-move and deletion with undo. Use **Ctrl+N** or select an empty date or time slot to create an event.
+- Preset and custom reminders, including reminders at a chosen time before an all-day event. Configure defaults for new events from the main menu.
 
 ## Build and run
 
@@ -35,10 +37,12 @@ flutter test
 ./integration_test_server/server.sh stop
 ```
 
-The integration tests use rootless Podman and a synthetic account at `127.0.0.1:18142`. Run the script with `reset` to recreate its database. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase1` to `flutter test`. These captures use Noto Sans from `/usr/share/fonts/noto`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
+The integration tests use rootless Podman and a synthetic account at `127.0.0.1:18142`. Run the script with `reset` to recreate its database. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase2` to `flutter test`. These captures use Noto Sans from `/usr/share/fonts/noto`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
 
 ## Limits
 
-Linux only. Editing, reminders and calendar management are outside this release. Accounts require HTTPS except for loopback testing. Unknown custom time zone definitions are preserved in the cache and displayed using the system time zone. Search shows one date per matching event series.
+Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
+
+Unknown custom time zones display in the system time zone. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. Complex rules are preserved as iCalendar and some series changes require a compatible recurrence pattern. Calendar management and import/export are outside this release.
 
 GPL-3.0. See [LICENSE](LICENSE).

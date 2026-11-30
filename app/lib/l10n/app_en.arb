@@ -54,5 +54,129 @@
   "storageError": "Local data could not be read or saved.",
   "secretError": "Could not access the system password store. Check that it is running and unlocked.",
   "timezoneError": "System time zone could not be determined. Times are shown in UTC.",
-  "retry": "Try again"
+  "retry": "Try again",
+  "newEvent": "New event",
+  "editEvent": "Edit event",
+  "eventTitleField": "Title",
+  "editDetails": "Edit Details",
+  "saveEvent": "Save Event",
+  "done": "Done",
+  "startDate": "Start date",
+  "endDate": "End date",
+  "startTime": "Start time",
+  "endTime": "End time",
+  "weekdayRepeat": "Monday–Friday",
+  "repeat": "Repeat",
+  "noRepeat": "Does not repeat",
+  "daily": "Daily",
+  "weekly": "Weekly",
+  "monthly": "Monthly",
+  "yearly": "Yearly",
+  "ends": "Ends",
+  "neverEnds": "Never",
+  "repeatCount": "Number of occurrences",
+  "repeatUntil": "On a date",
+  "replaceRule": "Replace rule",
+  "reminders": "Reminders",
+  "defaultReminders": "Default reminders",
+  "timedEvents": "Timed events",
+  "allDayEvents": "All-day events",
+  "addReminder": "Add reminder",
+  "editReminder": "Edit reminder",
+  "removeReminder": "Remove reminder",
+  "atStart": "At event start",
+  "customReminder": "Custom offset",
+  "allDayReminder": "Days before at a set time",
+  "dayOffset": "Days before",
+  "reminderTime": "Reminder time",
+  "amount": "Amount",
+  "unit": "Unit",
+  "minutes": "Minutes",
+  "hours": "Hours",
+  "days": "Days",
+  "weeks": "Weeks",
+  "relativeEnd": "Relative to event end",
+  "relativeStart": "Relative to event start",
+  "absoluteReminder": "At a fixed time",
+  "deleteEvent": "Delete event",
+  "eventDeleted": "Event deleted",
+  "undo": "Undo",
+  "modifyingSeries": "Modify multiple events?",
+  "deletingSeries": "Delete multiple events?",
+  "onlyThis": "Only this event",
+  "thisFollowing": "This and following",
+  "allOccurrences": "All events",
+  "readOnlyEvent": "This event is part of a read-only calendar. You cannot change or delete it.",
+  "participantsNotice": "EasyCalendar sends no invitations or updates. Your server may notify participants if automatic scheduling is enabled.",
+  "eventConflict": "Another client changed this event",
+  "overwriteEvent": "Overwrite",
+  "discardChanges": "Discard my changes",
+  "eventMissing": "Another client removed this event.",
+  "unsupportedEdit": "EasyCalendar cannot safely apply this change to this event.",
+  "writeNeedsSync": "The server may have saved part or all of the change. Sync to check the result.",
+  "invalidSchedule": "Check the dates, times and repeat settings.",
+  "writeOffline": "The server is unavailable. Changes need a connection.",
+  "reminderDisplay": "Display",
+  "reminderAudio": "Audio",
+  "reminderEmail": "Email",
+  "noWritableCalendar": "No writable calendar is available.",
+  "reminderBefore": "{offset} before",
+  "reminderAfter": "{offset} after",
+  "reminderAtTime": "{offset} before at {time}",
+  "@reminderBefore": {
+    "placeholders": {
+      "offset": {
+        "type": "String"
+      }
+    }
+  },
+  "@reminderAfter": {
+    "placeholders": {
+      "offset": {
+        "type": "String"
+      }
+    }
+  },
+  "@reminderAtTime": {
+    "placeholders": {
+      "offset": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "minuteOffset": "{count, plural, one {1 minute} other {{count} minutes}}",
+  "@minuteOffset": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hourOffset": "{count, plural, one {1 hour} other {{count} hours}}",
+  "@hourOffset": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dayOffsetLabel": "{count, plural, one {1 day} other {{count} days}}",
+  "@dayOffsetLabel": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "weekOffset": "{count, plural, one {1 week} other {{count} weeks}}",
+  "@weekOffset": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }
