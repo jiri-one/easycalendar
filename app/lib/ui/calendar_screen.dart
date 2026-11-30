@@ -50,6 +50,17 @@ enum SyncStatus { idle, busy, done, error }
 
 enum CalendarView { month, week, agenda }
 
+const _headerControlExtent = 36.0;
+const _headerLabelPadding = EdgeInsets.symmetric(horizontal: 12);
+const _headerMenuStyle = MenuStyle(
+  backgroundColor: WidgetStatePropertyAll(Colors.white),
+  elevation: WidgetStatePropertyAll(0),
+  side: WidgetStatePropertyAll(BorderSide(color: ink)),
+  shape: WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(5))),
+  ),
+);
+
 class CalendarScreen extends StatefulWidget {
   const CalendarScreen({
     super.key,
@@ -1103,14 +1114,22 @@ class CalendarScreenState extends State<CalendarScreen> {
         _windowTruncated = result.truncated;
       }
     }
-    final period = switch (_view) {
-      CalendarView.month => dates.capitalized(dates.monthYear(_selected)),
-      CalendarView.week => [
+    String periodTitle({required bool includeYear}) {
+      if (_view != CalendarView.week) {
+        return dates.capitalized(
+          includeYear ? dates.monthYear(_selected) : dates.month(_selected),
+        );
+      }
+      return [
         if (dates.weekNumbers) l.weekNumberLabel(dates.weekNumber(first)),
-        dates.period(first, shiftDays(last, -1)),
-      ].join(' · '),
-      CalendarView.agenda => dates.capitalized(dates.monthYear(_selected)),
-    };
+        dates.period(first, shiftDays(last, -1), includeYear: includeYear),
+      ].join(' · ');
+    }
+
+    final period = periodTitle(includeYear: true);
+    final shortPeriod = _selected.year == _today.year
+        ? periodTitle(includeYear: false)
+        : period;
 
     final displayed = _pendingChanges.isEmpty
         ? _visibleEvents
@@ -1168,6 +1187,11 @@ class CalendarScreenState extends State<CalendarScreen> {
       ),
     };
     final sidebarOpen = _sidebar ?? _sidebarFits(context);
+    final legend = [
+      if (!sidebarOpen && _view != CalendarView.agenda)
+        for (final calendar in widget.calendars)
+          if (calendar.visible && calendar.available) calendar,
+    ];
     final sidebar = sidebarOpen
         ? SizedBox(
             key: const Key('calendar-sidebar'),
@@ -1269,212 +1293,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         child: Scaffold(
           body: Column(
             children: [
-              LayoutBuilder(
-                builder: (context, size) {
-                  final textTheme = Theme.of(context).textTheme;
-                  double measure(String text, TextStyle? style) {
-                    final painter = TextPainter(
-                      text: TextSpan(text: text, style: style),
-                      textDirection: Directionality.of(context),
-                      textScaler: MediaQuery.textScalerOf(context),
-                    )..layout();
-                    final width = painter.width;
-                    painter.dispose();
-                    return width;
-                  }
-
-                  final headingStyle = textTheme.headlineSmall?.copyWith(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                  );
-                  final control = scaledExtent(context, 36);
-                  final navigationWidth =
-                      control * (editing ? 4 : 3) +
-                      measure(l.today, textTheme.labelLarge) +
-                      76;
-                  final switchWidth = [l.month, l.week, l.agenda]
-                      .map((label) => measure(label, textTheme.labelLarge) + 32)
-                      .reduce((a, b) => a + b);
-                  final status = switch (widget.status) {
-                    SyncStatus.idle => '',
-                    SyncStatus.busy => l.syncing,
-                    SyncStatus.done => l.synced,
-                    SyncStatus.error => l.syncError,
-                  };
-                  final trailingWidth =
-                      3 * control +
-                      46 +
-                      measure(status, const TextStyle(fontSize: 13));
-                  final compact =
-                      size.maxWidth <
-                      navigationWidth +
-                          switchWidth +
-                          trailingWidth +
-                          measure(period, headingStyle);
-                  final compactStyle = headingStyle?.copyWith(fontSize: 20);
-                  final titleBelow =
-                      compact &&
-                      size.maxWidth <
-                          navigationWidth + measure(period, compactStyle);
-                  final heading = Text(
-                    period,
-                    style: compact ? compactStyle : headingStyle,
-                  );
-                  final navigation = Row(
-                    children: [
-                      _icon(
-                        l.sidebar,
-                        Icons.view_sidebar_outlined,
-                        _toggleSidebar,
-                        selected: sidebarOpen,
-                      ),
-                      const SizedBox(width: 10),
-                      if (editing) ...[
-                        KeyedSubtree(
-                          key: _createButton,
-                          child: _icon(l.newEvent, Icons.add, _createToday),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      OutlinedButton(
-                        onPressed: _goToToday,
-                        child: Text(l.today),
-                      ),
-                      const SizedBox(width: 8),
-                      _icon(
-                        l.previous,
-                        Icons.chevron_left,
-                        () => _stepPeriod(-1),
-                      ),
-                      _icon(l.next, Icons.chevron_right, () => _stepPeriod(1)),
-                      if (!titleBelow) ...[
-                        const SizedBox(width: 9),
-                        Expanded(child: heading),
-                      ],
-                    ],
-                  );
-                  final trailing = Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _SyncIndicator(
-                        status: widget.status,
-                        onPressed: widget.sync,
-                        compact: compact,
-                      ),
-                      const SizedBox(width: 6),
-                      _icon(l.search, Icons.search, _search),
-                      MenuAnchor(
-                        controller: _menu,
-                        style: MenuStyle(
-                          backgroundColor: const WidgetStatePropertyAll(
-                            Colors.white,
-                          ),
-                          elevation: const WidgetStatePropertyAll(0),
-                          side: const WidgetStatePropertyAll(
-                            BorderSide(color: ink),
-                          ),
-                          shape: WidgetStatePropertyAll(
-                            RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                          ),
-                        ),
-                        menuChildren: [
-                          MenuItemButton(
-                            onPressed: widget.sync,
-                            leadingIcon: const Icon(Icons.sync),
-                            child: Text(l.sync),
-                          ),
-                          MenuItemButton(
-                            onPressed: _openSettings,
-                            leadingIcon: const Icon(Icons.settings_outlined),
-                            child: Text(l.settings),
-                          ),
-                          if (widget.createCalendar != null)
-                            MenuItemButton(
-                              onPressed: _manageCalendars,
-                              leadingIcon: const Icon(
-                                Icons.calendar_month_outlined,
-                              ),
-                              child: Text(l.manageCalendars),
-                            ),
-                          if (widget.importFile != null)
-                            MenuItemButton(
-                              onPressed: importCalendar,
-                              leadingIcon: const Icon(Icons.file_open_outlined),
-                              child: Text(l.importCalendarFile),
-                            ),
-                          if (widget.exportCalendar != null)
-                            MenuItemButton(
-                              onPressed: _exportCalendar,
-                              leadingIcon: const Icon(Icons.save_alt),
-                              child: Text(l.exportCalendarFile),
-                            ),
-                          MenuItemButton(
-                            onPressed: widget.openAccount,
-                            leadingIcon: const Icon(Icons.person_outline),
-                            child: Text(l.account),
-                          ),
-                          MenuItemButton(
-                            onPressed: () => _showShortcuts(dates),
-                            leadingIcon: const Icon(Icons.keyboard_outlined),
-                            child: Text(l.shortcuts),
-                          ),
-                          MenuItemButton(
-                            onPressed: () =>
-                                _dialog(l.about, Text(l.aboutBody)),
-                            leadingIcon: const Icon(Icons.info_outline),
-                            child: Text(l.about),
-                          ),
-                        ],
-                        builder: (_, _, _) =>
-                            _icon(l.menu, Icons.menu, _toggleMenu),
-                      ),
-                    ],
-                  );
-                  final switcher = _ViewSwitcher(
-                    current: _view,
-                    onSelect: _setView,
-                  );
-                  return Container(
-                    padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
-                    decoration: const BoxDecoration(
-                      border: Border(bottom: BorderSide(color: ink)),
-                    ),
-                    child: compact
-                        ? Column(
-                            children: [
-                              navigation,
-                              if (titleBelow)
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: heading,
-                                ),
-                              const SizedBox(height: 5),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: switcher,
-                                    ),
-                                  ),
-                                  trailing,
-                                ],
-                              ),
-                            ],
-                          )
-                        : Row(
-                            children: [
-                              Expanded(child: navigation),
-                              switcher,
-                              const SizedBox(width: 22),
-                              trailing,
-                            ],
-                          ),
-                  );
-                },
-              ),
+              _header(dates, period, shortPeriod, sidebarOpen),
               if (_windowTruncated)
                 _Notice(Icons.info_outline, l.recurrenceLimit),
               if (widget.statusDetail case final detail?)
@@ -1485,26 +1304,39 @@ class CalendarScreenState extends State<CalendarScreen> {
                 _Notice(Icons.schedule, notice),
               Expanded(
                 child: LayoutBuilder(
-                  builder: (context, size) => _sidebarFits(context)
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ?sidebar,
-                            Expanded(child: view),
-                          ],
-                        )
-                      : Stack(
-                          children: [
-                            Positioned.fill(child: view),
-                            if (sidebar != null)
-                              Positioned(
-                                top: 0,
-                                bottom: 0,
-                                left: 0,
-                                child: sidebar,
+                  builder: (context, size) => Column(
+                    children: [
+                      Expanded(
+                        child: _sidebarFits(context)
+                            ? Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ?sidebar,
+                                  Expanded(child: view),
+                                ],
+                              )
+                            : Stack(
+                                children: [
+                                  Positioned.fill(child: view),
+                                  if (sidebar != null)
+                                    Positioned(
+                                      top: 0,
+                                      bottom: 0,
+                                      left: 0,
+                                      child: sidebar,
+                                    ),
+                                ],
                               ),
-                          ],
+                      ),
+                      if (legend.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: size.maxHeight / 4,
+                          ),
+                          child: _CalendarLegend(legend),
                         ),
+                    ],
+                  ),
                 ),
               ),
               for (final pending in _pendingChanges)
@@ -1542,11 +1374,270 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  Widget _header(
+    Dates dates,
+    String period,
+    String shortPeriod,
+    bool sidebarOpen,
+  ) {
+    final l = dates.l10n;
+    final views = {
+      CalendarView.month: l.month,
+      CalendarView.week: l.week,
+      CalendarView.agenda: l.agenda,
+    };
+    return Container(
+      key: const Key('calendar-header'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: ink)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final control = scaledExtent(context, _headerControlExtent);
+          final headingStyle = Theme.of(context).textTheme.headlineSmall!
+              .copyWith(fontSize: 24, fontWeight: FontWeight.w800);
+          final todayStyle = controlText(context, 15);
+          final viewStyle = controlText(context, 14, FontWeight.w700);
+
+          double textWidth(String text, TextStyle? style) {
+            final painter = TextPainter(
+              text: TextSpan(text: text, style: style),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+              locale: Localizations.localeOf(context),
+            )..layout();
+            final width = painter.width.ceilToDouble();
+            painter.dispose();
+            return width;
+          }
+
+          final todayWidth = math.max(
+            control,
+            textWidth(l.today, todayStyle) + _headerLabelPadding.horizontal,
+          );
+          final viewWidths = [
+            for (final label in views.values)
+              math.max(
+                60.0,
+                textWidth(label, viewStyle) + _headerLabelPadding.horizontal,
+              ),
+          ];
+          final segmentWidth = 2 + viewWidths.reduce((a, b) => a + b);
+          final navigationWidth =
+              control * (widget.editing == null ? 3 : 4) + todayWidth + 8;
+          final actionsWidth = control * 3;
+          const gap = 12.0;
+          final fixedWidth = navigationWidth + actionsWidth + 2 * gap;
+          final width = constraints.maxWidth;
+          final useMenu = width < fixedWidth + segmentWidth;
+          final controlsWidth = fixedWidth + (useMenu ? control : segmentWidth);
+          final titleSpace = width - controlsWidth - gap;
+          final fullTitleFits = textWidth(period, headingStyle) <= titleSpace;
+          final titleInRow =
+              fullTitleFits ||
+              textWidth(shortPeriod, headingStyle) <= titleSpace;
+          final heading = Text(
+            titleInRow && !fullTitleFits ? shortPeriod : period,
+            key: const Key('calendar-period'),
+            semanticsLabel: period,
+            style: headingStyle,
+          );
+
+          final navigation = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _icon(
+                l.sidebar,
+                Icons.view_sidebar_outlined,
+                _toggleSidebar,
+                selected: sidebarOpen,
+              ),
+              if (widget.editing != null)
+                KeyedSubtree(
+                  key: _createButton,
+                  child: _icon(l.newEvent, Icons.add, _createToday),
+                ),
+              const SizedBox(width: 4),
+              SizedBox(
+                width: todayWidth,
+                height: control,
+                child: OutlinedButton(
+                  onPressed: _goToToday,
+                  style: OutlinedButton.styleFrom(
+                    padding: _headerLabelPadding,
+                    textStyle: todayStyle,
+                  ),
+                  child: Text(l.today),
+                ),
+              ),
+              const SizedBox(width: 4),
+              _icon(l.previous, Icons.chevron_left, () => _stepPeriod(-1)),
+              _icon(l.next, Icons.chevron_right, () => _stepPeriod(1)),
+            ],
+          );
+          final switcher = useMenu
+              ? MenuAnchor(
+                  style: _headerMenuStyle,
+                  menuChildren: [
+                    for (final entry in views.entries)
+                      MenuItemButton(
+                        onPressed: () => _setView(entry.key),
+                        leadingIcon: Icon(
+                          Icons.check,
+                          color: entry.key == _view ? ink : Colors.transparent,
+                        ),
+                        child: Semantics(
+                          selected: entry.key == _view,
+                          child: Text(entry.value),
+                        ),
+                      ),
+                  ],
+                  builder: (_, controller, _) => _icon(
+                    '${l.changeViews} · ${views[_view]}',
+                    switch (_view) {
+                      CalendarView.month => Icons.calendar_month_outlined,
+                      CalendarView.week => Icons.view_week_outlined,
+                      CalendarView.agenda => Icons.view_agenda_outlined,
+                    },
+                    () => controller.isOpen
+                        ? controller.close()
+                        : controller.open(),
+                    dropdown: true,
+                  ),
+                )
+              : _ViewSwitcher(
+                  current: _view,
+                  onSelect: _setView,
+                  views: views,
+                  widths: viewWidths,
+                  height: control,
+                  style: viewStyle,
+                );
+          final actions = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _syncIndicator(dates),
+              _icon(l.search, Icons.search, _search),
+              _mainMenu(dates),
+            ],
+          );
+          final controls = Row(
+            children: [
+              navigation,
+              const SizedBox(width: gap),
+              Expanded(
+                child: titleInRow
+                    ? Row(
+                        children: [
+                          Expanded(child: heading),
+                          const SizedBox(width: gap),
+                          switcher,
+                        ],
+                      )
+                    : Center(child: switcher),
+              ),
+              const SizedBox(width: gap),
+              actions,
+            ],
+          );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (width >= controlsWidth)
+                controls
+              else
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(width: controlsWidth, child: controls),
+                ),
+              if (!titleInRow) ...[const SizedBox(height: 6), heading],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _syncIndicator(Dates dates) {
+    final l = dates.l10n;
+    final (icon, label) = switch (widget.status) {
+      SyncStatus.idle => (Icons.sync, l.sync),
+      SyncStatus.busy => (Icons.sync, l.syncing),
+      SyncStatus.done => (Icons.cloud_done_outlined, l.synced),
+      SyncStatus.error => (Icons.sync_problem, l.syncError),
+    };
+    return Semantics(
+      liveRegion: true,
+      child: _icon(
+        label,
+        icon,
+        widget.status == SyncStatus.busy ? null : widget.sync,
+      ),
+    );
+  }
+
+  Widget _mainMenu(Dates dates) {
+    final l = dates.l10n;
+    return MenuAnchor(
+      controller: _menu,
+      style: _headerMenuStyle,
+      menuChildren: [
+        MenuItemButton(
+          onPressed: widget.sync,
+          leadingIcon: const Icon(Icons.sync),
+          child: Text(l.sync),
+        ),
+        MenuItemButton(
+          onPressed: _openSettings,
+          leadingIcon: const Icon(Icons.settings_outlined),
+          child: Text(l.settings),
+        ),
+        if (widget.createCalendar != null)
+          MenuItemButton(
+            onPressed: _manageCalendars,
+            leadingIcon: const Icon(Icons.calendar_month_outlined),
+            child: Text(l.manageCalendars),
+          ),
+        if (widget.importFile != null)
+          MenuItemButton(
+            onPressed: importCalendar,
+            leadingIcon: const Icon(Icons.file_open_outlined),
+            child: Text(l.importCalendarFile),
+          ),
+        if (widget.exportCalendar != null)
+          MenuItemButton(
+            onPressed: _exportCalendar,
+            leadingIcon: const Icon(Icons.save_alt),
+            child: Text(l.exportCalendarFile),
+          ),
+        MenuItemButton(
+          onPressed: widget.openAccount,
+          leadingIcon: const Icon(Icons.person_outline),
+          child: Text(l.account),
+        ),
+        MenuItemButton(
+          onPressed: () => _showShortcuts(dates),
+          leadingIcon: const Icon(Icons.keyboard_outlined),
+          child: Text(l.shortcuts),
+        ),
+        MenuItemButton(
+          onPressed: () => _dialog(l.about, Text(l.aboutBody)),
+          leadingIcon: const Icon(Icons.info_outline),
+          child: Text(l.about),
+        ),
+      ],
+      builder: (_, _, _) => _icon(l.menu, Icons.menu, _toggleMenu),
+    );
+  }
+
   Widget _icon(
     String tooltip,
     IconData icon,
-    VoidCallback onPressed, {
+    VoidCallback? onPressed, {
     bool selected = false,
+    bool dropdown = false,
   }) => IconButton(
     onPressed: onPressed,
     tooltip: tooltip,
@@ -1554,12 +1645,65 @@ class CalendarScreenState extends State<CalendarScreen> {
     style: IconButton.styleFrom(
       foregroundColor: ink,
       backgroundColor: Colors.white,
-      side: selected ? const BorderSide(color: ink, width: 2) : BorderSide.none,
+      side: selected || dropdown
+          ? BorderSide(color: ink, width: selected ? 2 : 1)
+          : BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      minimumSize: Size.square(scaledExtent(context, 36)),
+      minimumSize: Size.square(scaledExtent(context, _headerControlExtent)),
+      fixedSize: Size.square(scaledExtent(context, _headerControlExtent)),
+      padding: dropdown ? EdgeInsets.zero : null,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
-    icon: Icon(icon, size: 21),
+    icon: dropdown
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17),
+              const Icon(Icons.arrow_drop_down, size: 12),
+            ],
+          )
+        : Icon(icon, size: 21),
+  );
+}
+
+class _CalendarLegend extends StatelessWidget {
+  const _CalendarLegend(this.calendars);
+
+  final List<CalendarInfo> calendars;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const Key('calendar-legend'),
+    width: double.infinity,
+    decoration: const BoxDecoration(
+      border: Border(top: BorderSide(color: rule)),
+    ),
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 6,
+        children: [
+          for (final calendar in calendars)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CalendarMarker(calendar, announce: false),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    calendar.name,
+                    semanticsLabel: Dates(context).l10n
+                        .calendarTooltip(calendar.markerText, calendar.name),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+    ),
   );
 }
 
@@ -1586,96 +1730,57 @@ class _Notice extends StatelessWidget {
   );
 }
 
-class _SyncIndicator extends StatelessWidget {
-  const _SyncIndicator({
-    required this.status,
-    required this.onPressed,
-    required this.compact,
-  });
-
-  final SyncStatus status;
-  final VoidCallback onPressed;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = Dates(context).l10n;
-    final (icon, label) = switch (status) {
-      SyncStatus.idle => (Icons.sync, l.sync),
-      SyncStatus.busy => (Icons.sync, l.syncing),
-      SyncStatus.done => (Icons.cloud_done_outlined, l.synced),
-      SyncStatus.error => (Icons.sync_problem, l.syncError),
-    };
-    return Semantics(
-      liveRegion: true,
-      child: Tooltip(
-        message: label,
-        child: TextButton(
-          onPressed: status == SyncStatus.busy ? null : onPressed,
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            minimumSize: Size.square(scaledExtent(context, 36)),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 18),
-              if (!compact && status != SyncStatus.idle) ...[
-                const SizedBox(width: 6),
-                Text(label, style: const TextStyle(fontSize: 13)),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ViewSwitcher extends StatelessWidget {
-  const _ViewSwitcher({required this.current, required this.onSelect});
+  const _ViewSwitcher({
+    required this.current,
+    required this.onSelect,
+    required this.views,
+    required this.widths,
+    required this.height,
+    required this.style,
+  });
 
   final CalendarView current;
   final ValueChanged<CalendarView> onSelect;
+  final Map<CalendarView, String> views;
+  final List<double> widths;
+  final double height;
+  final TextStyle? style;
 
   @override
-  Widget build(BuildContext context) {
-    final l = Dates(context).l10n;
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      padding: const EdgeInsets.all(1),
-      decoration: BoxDecoration(
-        border: Border.all(color: ink),
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Wrap(
-        children: [
-          for (final (view, label) in [
-            (CalendarView.month, l.month),
-            (CalendarView.week, l.week),
-            (CalendarView.agenda, l.agenda),
-          ])
-            Semantics(
-              selected: view == current,
+  Widget build(BuildContext context) => Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      border: Border.all(color: ink),
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, entry) in views.entries.indexed)
+          SizedBox(
+            width: widths[i],
+            height: height - 2,
+            child: Semantics(
+              selected: entry.key == current,
               child: TextButton(
-                onPressed: () => onSelect(view),
+                onPressed: () => onSelect(entry.key),
                 style: TextButton.styleFrom(
                   shape: const RoundedRectangleBorder(),
-                  backgroundColor: view == current ? ink : Colors.white,
-                  foregroundColor: view == current ? Colors.white : ink,
-                  minimumSize: Size(60, scaledExtent(context, 34)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  backgroundColor: entry.key == current ? ink : Colors.white,
+                  foregroundColor: entry.key == current ? Colors.white : ink,
+                  minimumSize: Size.zero,
+                  padding: _headerLabelPadding,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: controlText(context, 14, FontWeight.w700),
+                  textStyle: style,
                 ),
-                child: Text(label),
+                child: Text(entry.value),
               ),
             ),
-        ],
-      ),
-    );
-  }
+          ),
+      ],
+    ),
+  );
 }
 
 class _Sidebar extends StatelessWidget {

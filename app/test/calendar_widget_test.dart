@@ -124,6 +124,48 @@ CalendarSnapshot _monthFeedback({bool many = false}) {
   );
 }
 
+CalendarSnapshot _phase6bSample() {
+  final sample = _monthFeedback();
+  final work = CalendarInfo(
+    href: _local.resolve('work/'),
+    name: 'Práce a pravidelné porady',
+  );
+  return CalendarSnapshot(
+    [
+      ...sample.calendars,
+      work,
+      CalendarInfo(
+        href: _local.resolve('family/'),
+        name: 'Rodina a společné události',
+      ),
+      CalendarInfo(
+        href: _local.resolve('hidden/'),
+        name: 'Hidden',
+        visible: false,
+      ),
+      CalendarInfo(
+        href: _local.resolve('unavailable/'),
+        name: 'Unavailable',
+        available: false,
+      ),
+    ],
+    [
+      ...sample.resources,
+      CalendarResource(
+        calendar: work.href,
+        href: work.href.resolve('today.ics'),
+        etag: '"today"',
+        raw: vcalendar(
+          vevent('work-today', [
+            'SUMMARY:Porada',
+            'DTSTART;VALUE=DATE:20261130',
+          ]),
+        ),
+      ),
+    ],
+  );
+}
+
 CalendarSnapshot _sample() {
   final personal = CalendarInfo(
     href: _local.resolve('personal/'),
@@ -415,6 +457,321 @@ void main() {
       _press(tester, key, modifier: LogicalKeyboardKey.altLeft);
   Future<void> control(WidgetTester tester, LogicalKeyboardKey key) =>
       _press(tester, key, modifier: LogicalKeyboardKey.controlLeft);
+
+  final header = find.byKey(const Key('calendar-header'));
+  final periodTitle = find.byKey(const Key('calendar-period'));
+  final legend = find.byKey(const Key('calendar-legend'));
+  final todayCell = find.byKey(const Key('month-today-cell'));
+  final dayHeader = find.byKey(const Key('week-day-header'));
+  final canEdit = CalendarEditing(
+    create: (_) async {},
+    update: (_, _, _, _) async {},
+    saveDefaults: (_, _) async {},
+  );
+
+  for (final points in [12.0, 18.0]) {
+    for (final (width, height) in [
+      (640.0, 480.0),
+      (1000.0, 720.0),
+      (1440.0, 900.0),
+      (2000.0, 1080.0),
+    ]) {
+      final tag = '${width.toInt()}-${points.toInt()}pt';
+      testWidgets('phase 6b header in all views at $tag', (tester) async {
+        await _size(tester, Size(width, height));
+        final prefs = ValueNotifier(
+          const CalendarPreferences({'weekNumbers': 'true'}),
+        );
+        addTearDown(prefs.dispose);
+        await _paint(
+          tester,
+          screen(
+            sample: _monthFeedback(),
+            editing: canEdit,
+            now: DateTime.utc(2026, 11, 30, 13, 30),
+          ),
+          locale: const Locale('en'),
+          desktop: DesktopAppearance(
+            points: points,
+            timeLocale: feedbackDesktop.timeLocale,
+            firstWeekday: feedbackDesktop.firstWeekday,
+          ),
+          preferences: prefs,
+        );
+
+        for (final (view, icon, label, type, nextLabel) in [
+          (
+            CalendarView.month,
+            Icons.calendar_month_outlined,
+            'Month',
+            MonthView,
+            'Week',
+          ),
+          (
+            CalendarView.week,
+            Icons.view_week_outlined,
+            'Week',
+            WeekView,
+            'Agenda',
+          ),
+          (
+            CalendarView.agenda,
+            Icons.view_agenda_outlined,
+            'Agenda',
+            AgendaView,
+            null,
+          ),
+        ]) {
+          expect(find.byType(type), findsOneWidget);
+          final compactControl = find.widgetWithIcon(IconButton, icon);
+          final viewControl = compactControl.evaluate().isNotEmpty
+              ? compactControl
+              : find.descendant(of: header, matching: find.text(label));
+          if (width == 640 && points == 18) {
+            expect(compactControl, findsOneWidget);
+          }
+          final headerBounds = tester.getRect(header);
+          final today = find.descendant(
+            of: header,
+            matching: find.text('Today'),
+          );
+          final controlY = tester.getCenter(today).dy;
+          Rect controlBounds(Finder finder) {
+            final match = find.descendant(of: header, matching: finder);
+            expect(match.hitTestable(), findsOneWidget);
+            final bounds = tester.getRect(match);
+            expect(bounds.center.dy, closeTo(controlY, 0.5));
+            expect(headerBounds.contains(bounds.center), isTrue);
+            return bounds;
+          }
+
+          final previous = controlBounds(find.byIcon(Icons.chevron_left));
+          final next = controlBounds(find.byIcon(Icons.chevron_right));
+          final switcher = controlBounds(viewControl);
+          final sync = controlBounds(find.byIcon(Icons.cloud_done_outlined));
+          final search = controlBounds(find.byIcon(Icons.search));
+          final menu = controlBounds(find.byIcon(Icons.menu));
+          controlBounds(find.byIcon(Icons.view_sidebar_outlined));
+          controlBounds(find.byIcon(Icons.add));
+          expect(previous.right, lessThan(next.left));
+          expect(next.right, lessThan(switcher.left));
+          expect(switcher.right, lessThan(sync.left));
+          expect(sync.right, lessThan(search.left));
+          expect(search.right, lessThan(menu.left));
+          final title = tester.getRect(periodTitle);
+          final titleWidget = tester.widget<Text>(periodTitle);
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: periodTitle, matching: find.byType(RichText)),
+          );
+          final lines = paragraph.getBoxesForSelection(
+            TextSelection(
+              baseOffset: 0,
+              extentOffset: titleWidget.data!.length,
+            ),
+          );
+          expect(lines.map((line) => line.top).toSet(), hasLength(1));
+          expect(headerBounds.contains(title.center), isTrue);
+          final titleInRow = title.center.dy < controlY + 0.5;
+          if (width >= 1440 || width == 1000 && points == 12) {
+            expect(titleInRow, isTrue);
+          } else if (width == 640) {
+            expect(titleInRow, isFalse);
+          }
+          if (!titleInRow) {
+            expect(title.top, greaterThan(tester.getRect(today).bottom));
+          }
+          final expectedPeriod = view == CalendarView.week
+              ? 'Week 49 · 30. 11. – 6. 12.'
+              : 'Listopad';
+          expect(titleWidget.data, startsWith(expectedPeriod));
+          expect(titleWidget.semanticsLabel, '$expectedPeriod 2026');
+          await _shot(tester, 'header-${view.name}-$tag', crop: header);
+
+          if (view == CalendarView.week && width == 1000) {
+            final currentDay = find.descendant(
+              of: dayHeader,
+              matching: find.text('Po 30'),
+            );
+            final dayBounds = tester.getRect(dayHeader);
+            expect(
+              dayBounds.height,
+              closeTo(tester.getSize(currentDay).height + 8, 0.01),
+            );
+            final invertedCell = tester.widget<Container>(
+              find
+                  .ancestor(of: currentDay, matching: find.byType(Container))
+                  .first,
+            );
+            expect(invertedCell.color, ink);
+            expect(tester.widget<Text>(currentDay).style?.color, Colors.white);
+            await _shot(
+              tester,
+              'week-day-header-${points.toInt()}pt',
+              crop: dayHeader,
+            );
+          }
+
+          if (nextLabel != null) {
+            if (compactControl.evaluate().isNotEmpty) {
+              await tester.tap(compactControl);
+              await tester.pumpAndSettle();
+            }
+            await tester.tap(find.text(nextLabel).hitTestable());
+            await tester.pumpAndSettle();
+          }
+        }
+      });
+    }
+
+    testWidgets('phase 6b month today and overflow at ${points.toInt()}pt', (
+      tester,
+    ) async {
+      await _size(tester, const Size(1000, 620));
+      final prefs = ValueNotifier(
+        const CalendarPreferences({'monthZoom': '1'}),
+      );
+      addTearDown(prefs.dispose);
+      await _paint(
+        tester,
+        screen(
+          sample: _phase6bSample(),
+          now: DateTime.utc(2026, 11, 30, 13, 30),
+        ),
+        locale: const Locale('en'),
+        desktop: DesktopAppearance(
+          points: points,
+          timeLocale: feedbackDesktop.timeLocale,
+          firstWeekday: feedbackDesktop.firstWeekday,
+        ),
+        preferences: prefs,
+      );
+      final decoration =
+          tester.widget<DecoratedBox>(todayCell).decoration as BoxDecoration;
+      expect(decoration.border, Border.all(color: ink, width: 3));
+      final bounds = tester.getRect(todayCell);
+      expect(
+        bounds.height,
+        closeTo(tester.getSize(row(lastWeek)).height, 0.01),
+      );
+      final event = chip('Tankování');
+      final overflow = find.descendant(
+        of: row(lastWeek),
+        matching: find.text('+1'),
+      );
+      for (final content in [event, overflow]) {
+        expect(content.hitTestable(), findsOneWidget);
+        final contentBounds = tester.getRect(content);
+        expect(bounds.deflate(3).contains(contentBounds.topLeft), isTrue);
+        expect(contentBounds.bottom, lessThanOrEqualTo(bounds.bottom - 3));
+      }
+      await _shot(tester, 'month-today-${points.toInt()}pt');
+      await tester.tap(overflow);
+      await tester.pumpAndSettle();
+      expect(find.text('Porada').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(event);
+      await tester.pumpAndSettle();
+      expect(find.text('Tankování').hitTestable(), findsWidgets);
+    });
+  }
+
+  testWidgets('phase 6b collapsed legend and marker and chip tooltips', (
+    tester,
+  ) async {
+    await _size(tester, const Size(640, 560));
+    Iterable<String> accessibleTooltips() => tester.semantics
+        .simulatedAccessibilityTraversal()
+        .map((node) => node.getSemanticsData().tooltip);
+    await _paint(
+      tester,
+      screen(sample: _phase6bSample(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    Finder legendName(String name) =>
+        find.descendant(of: legend, matching: find.text(name));
+    final personal = legendName('Kalendář');
+    final work = legendName('Práce a pravidelné porady');
+    final family = legendName('Rodina a společné události');
+    expect(
+      tester.getSemantics(personal).getSemanticsData().label,
+      'K · Kalendář',
+    );
+    expect(work.hitTestable(), findsOneWidget);
+    expect(family.hitTestable(), findsOneWidget);
+    expect(
+      tester.getTopLeft(family).dy,
+      greaterThan(tester.getTopLeft(personal).dy),
+    );
+    expect(legendName('Hidden'), findsNothing);
+    expect(legendName('Unavailable'), findsNothing);
+    await _shot(tester, 'legend-month-640-18pt', crop: legend);
+
+    final event = chip('Tankování');
+    final marker = find.descendant(
+      of: event,
+      matching: find.byType(CalendarMarker),
+    );
+    expect(accessibleTooltips(), contains('Tankování · Kalendář'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(header));
+    await mouse.moveTo(tester.getCenter(marker));
+    await tester.pump();
+    expect(find.text('K · Kalendář'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(find.text('K · Kalendář'), findsNothing);
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.text('K · Kalendář'), findsOneWidget);
+    expect(find.text('Tankování · Kalendář'), findsNothing);
+    await _shot(tester, 'marker-tooltip');
+    await mouse.moveTo(
+      tester.getCenter(
+        find.descendant(of: event, matching: find.text('Tankování')),
+      ),
+    );
+    await tester.pumpAndSettle(const Duration(milliseconds: 600));
+    expect(find.text('Tankování · Kalendář'), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    expect(legend, findsOneWidget);
+    await _shot(tester, 'legend-week-640-18pt', crop: legend);
+    await selectView(tester, LogicalKeyboardKey.digit3);
+    expect(legend, findsNothing);
+    tester.view.physicalSize = const Size(1440, 900);
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    final sidebar = find.byKey(const Key('calendar-sidebar'));
+    expect(sidebar, findsOneWidget);
+    expect(legend, findsNothing);
+    expect(accessibleTooltips(), contains('K · Kalendář'));
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(sidebar, findsNothing);
+    expect(legend, findsOneWidget);
+  });
+
+  testWidgets('phase 6b week title preserves years across New Year', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1000, 640));
+    await _paint(
+      tester,
+      screen(editing: canEdit, now: DateTime.utc(2026, 12, 31, 11)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    expect(tester.widget<Text>(periodTitle).data, '28. 12. 2026 – 3. 1. 2027');
+    final todayButton = find.descendant(
+      of: header,
+      matching: find.text('Today'),
+    );
+    expect(
+      tester.getTopLeft(periodTitle).dy,
+      greaterThan(tester.getBottomLeft(todayButton).dy),
+    );
+  });
 
   testWidgets('startup, Today and date navigation reveal the month week row', (
     tester,
@@ -1954,14 +2311,23 @@ void main() {
           findsOneWidget,
         );
         if (full) {
-          final heading = find.text('Week 49 · 30. 11. – 6. 12. 2026');
-          expect(heading, findsOneWidget);
+          const weekTitle = 'Week 49 · 30. 11. – 6. 12.';
+          final heading = find.descendant(
+            of: periodTitle,
+            matching: find.byType(RichText),
+          );
+          final title = tester.widget<Text>(periodTitle);
+          expect(title.data, startsWith(weekTitle));
+          expect(title.semanticsLabel, '$weekTitle 2026');
           final paragraph = tester.renderObject<RenderParagraph>(heading);
           expect(paragraph.didExceedMaxLines, isFalse);
           expect(
             paragraph
                 .getBoxesForSelection(
-                  const TextSelection(baseOffset: 18, extentOffset: 31),
+                  TextSelection(
+                    baseOffset: 18,
+                    extentOffset: title.data!.length,
+                  ),
                 )
                 .isNotEmpty,
             isTrue,

@@ -234,6 +234,7 @@ class Dates {
 
   String time(DateTime date) => clockFormat.format(date);
   String shortDate(DateTime date) => dateFormat.format(date);
+  String month(DateTime date) => _format('LLLL', date);
   String monthYear(DateTime date) => _format('LLLL yyyy', date);
   String weekday(DateTime date) => _format('EEE', date);
   String fullDay(DateTime date) => DateFormat.MMMMEEEEd(locale).format(date);
@@ -241,14 +242,17 @@ class Dates {
   int weekNumber(DateTime date) =>
       calendarWeekNumber(date, firstWeekday, minimumDays);
 
-  String period(DateTime first, DateTime last) {
+  String period(DateTime first, DateTime last, {bool includeYear = true}) {
     if (first.year != last.year) {
       return '${shortDate(first)} – ${shortDate(last)}';
     }
     if (Intl.shortLocale(locale) == 'cs') {
-      return '${_format('d. M.', first)} – ${_format('d. M. y', last)}';
+      return '${_format('d. M.', first)} – ${_format(includeYear ? 'd. M. y' : 'd. M.', last)}';
     }
-    return '${shortDay(first)} – ${DateFormat.yMMMd(locale).format(last)}';
+    final end = includeYear
+        ? DateFormat.yMMMd(locale).format(last)
+        : shortDay(last);
+    return '${shortDay(first)} – $end';
   }
 
   String capitalized(String value) =>
@@ -395,10 +399,16 @@ class _CalendarToggleTileState extends State<CalendarToggleTile> {
 }
 
 class CalendarMarker extends StatelessWidget {
-  const CalendarMarker(this.calendar, {super.key, this.size = 8});
+  const CalendarMarker(
+    this.calendar, {
+    super.key,
+    this.size = 8,
+    this.announce = true,
+  });
 
   final CalendarInfo calendar;
   final double size;
+  final bool announce;
 
   @override
   Widget build(BuildContext context) {
@@ -407,37 +417,72 @@ class CalendarMarker extends StatelessWidget {
         raw != null && RegExp(r'^#[\da-fA-F]{6}([\da-fA-F]{2})?$').hasMatch(raw)
         ? int.parse(raw.substring(1, 7), radix: 16)
         : null;
-    return Semantics(
-      label: calendar.name,
-      excludeSemantics: true,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 3),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border(
-            top: const BorderSide(color: ink),
-            left: const BorderSide(color: ink),
-            right: const BorderSide(color: ink),
-            bottom: BorderSide(
-              color: hex == null ? ink : Color(0xff000000 | hex),
-              width: 2,
+    return calendarTooltip(
+      Dates(context).l10n.calendarTooltip(calendar.markerText, calendar.name),
+      announce: announce,
+      child: ExcludeSemantics(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border(
+              top: const BorderSide(color: ink),
+              left: const BorderSide(color: ink),
+              right: const BorderSide(color: ink),
+              bottom: BorderSide(
+                color: hex == null ? ink : Color(0xff000000 | hex),
+                width: 2,
+              ),
             ),
           ),
-        ),
-        child: Text(
-          calendar.markerText,
-          maxLines: 1,
-          style: TextStyle(
-            fontSize: size < 12 ? 12 : size,
-            height: 1.05,
-            color: ink,
-            fontWeight: FontWeight.w800,
+          child: Text(
+            calendar.markerText,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: size < 12 ? 12 : size,
+              height: 1.05,
+              color: ink,
+              fontWeight: FontWeight.w800,
+            ),
           ),
         ),
       ),
     );
   }
 }
+
+Widget calendarTooltip(
+  String message, {
+  required Widget child,
+  bool announce = true,
+}) => RawTooltip(
+  semanticsTooltip: announce ? message : null,
+  hoverDelay: const Duration(milliseconds: 500),
+  triggerMode: TooltipTriggerMode.manual,
+  animationStyle: AnimationStyle.noAnimation,
+  ignorePointer: true,
+  positionDelegate: (details) => positionDependentBox(
+    size: details.overlaySize,
+    childSize: details.tooltipSize,
+    target: details.target,
+    verticalOffset: details.targetSize.height / 2 + 5,
+    preferBelow: true,
+  ),
+  tooltipBuilder: (context, _) => Container(
+    margin: const EdgeInsets.symmetric(horizontal: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: ink,
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      message,
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: Colors.white, fontSize: 13),
+    ),
+  ),
+  child: child,
+);
 
 class OutlinedPanel extends StatelessWidget {
   const OutlinedPanel({super.key, required this.child});

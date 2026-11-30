@@ -523,7 +523,7 @@ class _DayStrip extends StatelessWidget {
               if (hidden[i] case final more when more > 0)
                 Positioned(
                   left: i * width + 5,
-                  bottom: 2,
+                  bottom: 4,
                   width: width - 10,
                   height: scaledExtent(context, 18),
                   child: Builder(
@@ -581,6 +581,7 @@ class _DayBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final dates = Dates(context);
     final current = day == today;
+    final highlight = current && onSelect != null;
     final active = day == selected;
     final outside = day.month != selected.month;
     final dragging =
@@ -588,6 +589,7 @@ class _DayBackground extends StatelessWidget {
         !(day.isBefore(drag!.$1) && day.isBefore(drag!.$2)) &&
         !(day.isAfter(drag!.$1) && day.isAfter(drag!.$2));
     final background = DecoratedBox(
+      key: highlight ? const Key('month-today-cell') : null,
       decoration: BoxDecoration(
         color: dragging
             ? rule
@@ -596,10 +598,12 @@ class _DayBackground extends StatelessWidget {
             : active
             ? rule
             : Colors.white,
-        border: const Border(
-          top: BorderSide(color: rule),
-          right: BorderSide(color: rule),
-        ),
+        border: highlight
+            ? Border.all(color: ink, width: 3)
+            : const Border(
+                top: BorderSide(color: rule),
+                right: BorderSide(color: rule),
+              ),
       ),
       child: onSelect == null
           ? null
@@ -837,15 +841,17 @@ class _WeekViewState extends State<WeekView> {
             : 6);
     return Column(
       children: [
-        SizedBox(
-          height: scaledExtent(context, 46),
+        IntrinsicHeight(
+          key: const Key('week-day-header'),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(width: gutter),
               for (final day in days)
                 Expanded(
                   child: Container(
                     alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
                     color: day == today ? ink : Colors.white,
                     child: Text(
                       '${dates.capitalized(dates.weekday(day))} ${day.day}',

@@ -264,9 +264,11 @@ class EventChip extends StatelessWidget {
     final dates = Dates(context);
     final title = eventTitle(event, dates.l10n);
     final time = dates.time(event.start);
+    final tooltip = dates.l10n.calendarTooltip(title, event.calendar.name);
     final button = Semantics(
       label:
           '${event.calendar.name}, ${event.allDay ? dates.l10n.allDay : time}, $title',
+      tooltip: tooltip,
       excludeSemantics: true,
       button: true,
       onTap: () => onTap(context, event),
@@ -366,8 +368,9 @@ class EventChip extends StatelessWidget {
         ),
       ),
     );
+    final chip = calendarTooltip(tooltip, announce: false, child: button);
     if (!canDrag || event.calendar.readOnly || event.source?.uid == null) {
-      return button;
+      return chip;
     }
     return Draggable<CalendarEvent>(
       data: event,
@@ -391,8 +394,8 @@ class EventChip extends StatelessWidget {
           ),
         ),
       ),
-      childWhenDragging: Opacity(opacity: 0.4, child: button),
-      child: button,
+      childWhenDragging: Opacity(opacity: 0.4, child: chip),
+      child: chip,
     );
   }
 }

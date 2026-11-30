@@ -181,6 +181,13 @@
   "nextPage": "Next page",
   "calendarUnavailable": "Unavailable",
   "calendarMarker": "Calendar marker",
+  "calendarTooltip": "{item} · {calendar}",
+  "@calendarTooltip": {
+    "placeholders": {
+      "item": {"type": "String"},
+      "calendar": {"type": "String"}
+    }
+  },
   "calendarInputLimit": "The calendar exceeds the size or complexity limit. Previously synced events are still available.",
   "importParticipantsNotice": "This file contains meeting participants. Importing them can trigger notifications on some servers.",
   "importDropParticipants": "Remove participants from imported events",
