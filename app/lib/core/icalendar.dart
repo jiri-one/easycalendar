@@ -53,6 +53,18 @@ class IcalProperty extends IcalNode {
     this.parameters,
   );
 
+  factory IcalProperty.value(
+    String header,
+    String value, {
+    String ending = '\r\n',
+  }) {
+    if (header.contains(RegExp(r'[\r\n]')) ||
+        value.contains(RegExp(r'[\r\n]'))) {
+      throw ArgumentError('Invalid iCalendar content line');
+    }
+    return _parse(_fold('$header:$value', ending) + ending)!;
+  }
+
   static IcalProperty? _parse(String raw) {
     final unfolded = raw
         .replaceAll(RegExp(r'(\r\n|\r|\n)[ \t]'), '')
@@ -138,7 +150,53 @@ class IcalComponent extends IcalNode {
   final IcalProperty? _end;
   final List<IcalNode> children;
 
+  factory IcalComponent.create(String name, Iterable<IcalNode> children) =>
+      IcalComponent._(
+        IcalProperty.value('BEGIN', name),
+        children,
+        IcalProperty.value('END', name),
+      );
+
   String get name => _begin.rawValue.toUpperCase();
+
+  String get lineEnding =>
+      RegExp(r'(\r\n|\r|\n)$').firstMatch(_begin.serialize())?.group(0) ??
+      '\r\n';
+
+  bool get wellFormed =>
+      _end != null &&
+      children.every(
+        (node) => switch (node) {
+          IcalComponent() => node.wellFormed,
+          IcalProperty() =>
+            node.name != 'END' && !_forbiddenControls.hasMatch(node.rawValue),
+          IcalLiteral(:final raw) => raw.trim().isEmpty,
+          _ => false,
+        },
+      );
+
+  IcalComponent withChildren(Iterable<IcalNode> nodes) =>
+      IcalComponent._(_begin, nodes, _end);
+
+  IcalComponent setting(String name, String? value, {String? header}) {
+    final current = property(name);
+    if (current == null && value == null) return this;
+    final replacement = value == null
+        ? null
+        : current != null && (header == null || header == current.header)
+        ? current.withRawValue(value)
+        : IcalProperty.value(header ?? name, value, ending: lineEnding);
+    if (current == null) {
+      final nodes = children.toList();
+      final component = nodes.indexWhere((node) => node is IcalComponent);
+      nodes.insert(component < 0 ? nodes.length : component, replacement!);
+      return withChildren(nodes);
+    }
+    return withChildren([
+      for (final node in children)
+        if (identical(current, node)) ?replacement else node,
+    ]);
+  }
 
   Iterable<IcalComponent> components(String name) =>
       children.whereType<IcalComponent>().where((node) => node.name == name);
@@ -202,6 +260,16 @@ class IcalDocument extends IcalNode {
 
   final List<IcalNode> children;
 
+  bool get wellFormed =>
+      calendars.length == 1 &&
+      children.every(
+        (node) => switch (node) {
+          IcalComponent() => node.name == 'VCALENDAR' && node.wellFormed,
+          IcalLiteral(:final raw) => raw.trim().isEmpty,
+          _ => false,
+        },
+      );
+
   Iterable<IcalComponent> get calendars => children
       .whereType<IcalComponent>()
       .where((node) => node.name == 'VCALENDAR');
@@ -243,6 +311,8 @@ int _outsideQuotes(String line, String token, [int start = 0]) {
   return -1;
 }
 
+final _forbiddenControls = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]');
+
 String _fold(String line, String ending) {
   final result = StringBuffer();
   var width = 0;
@@ -258,3 +328,9 @@ String _fold(String line, String ending) {
   }
   return result.toString();
 }
+
+String escapeIcalText(String value) => value
+    .replaceAll(r'\', r'\\')
+    .replaceAll(RegExp(r'\r\n|\r|\n'), r'\n')
+    .replaceAll(',', r'\,')
+    .replaceAll(';', r'\;');

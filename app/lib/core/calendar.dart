@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'icalendar.dart';
 
 class Account {
@@ -38,16 +40,36 @@ class CalendarInfo {
 
 class CalendarResource {
   const CalendarResource({
+    required Uri calendar,
+    required Uri href,
+    required String etag,
+    required String raw,
+  }) : this._(calendar, href, etag, raw, null);
+
+  const CalendarResource._(
+    this.calendar,
+    this.href,
+    this.etag,
+    this._raw,
+    this._bytes,
+  );
+
+  CalendarResource.bytes({
     required this.calendar,
     required this.href,
     required this.etag,
-    required this.raw,
-  });
+    required List<int> bytes,
+  }) : _raw = null,
+       _bytes = List.unmodifiable(bytes);
 
   final Uri calendar;
   final Uri href;
   final String etag;
-  final String raw;
+  final String? _raw;
+  final List<int>? _bytes;
+
+  List<int> get bytes => _bytes ?? utf8.encode(_raw!);
+  String get raw => _raw ?? decodeIcalendar(_bytes!);
 
   IcalDocument parse() => IcalDocument.parse(raw);
 }
@@ -93,6 +115,7 @@ class CalendarEvent {
     required this.title,
     this.location = '',
     this.notes = '',
+    this.source,
   });
 
   final CalendarInfo calendar;
@@ -102,4 +125,23 @@ class CalendarEvent {
   final String title;
   final String location;
   final String notes;
+  final EventSource? source;
+}
+
+class EventSource {
+  const EventSource(this.resource, this.master, this.component, this.anchor);
+
+  final CalendarResource resource;
+  final IcalComponent master;
+  final IcalComponent component;
+  final DateTime anchor;
+
+  String? get uid => master.property('UID')?.rawValue;
+  bool get recurring => ['RRULE', 'RDATE', 'RECURRENCE-ID'].any(
+    (name) => master.property(name) != null || component.property(name) != null,
+  );
+  bool get hasParticipants => [master, component].any(
+    (node) =>
+        node.property('ORGANIZER') != null || node.property('ATTENDEE') != null,
+  );
 }

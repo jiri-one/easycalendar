@@ -1,10 +1,8 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../core/calendar.dart';
-import '../core/icalendar.dart';
 
 class CalendarCache {
   CalendarCache._(this._db);
@@ -14,7 +12,10 @@ class CalendarCache {
     final db = await databaseFactoryFfi.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 2,
+        onUpgrade: (db, old, _) async {
+          if (old < 2) await _createPreferences(db);
+        },
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onCreate: (db, _) async {
           await db.execute('''
@@ -41,13 +42,35 @@ CREATE TABLE resource (
   raw BLOB NOT NULL,
   PRIMARY KEY (calendar, href)
 )''');
+          await _createPreferences(db);
         },
       ),
     );
     return CalendarCache._(db);
   }
 
+  static Future<void> _createPreferences(Database db) => db.execute(
+    'CREATE TABLE preference (name TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  );
+
   final Database _db;
+
+  Future<Map<String, String>> preferences() async => {
+    for (final row in await _db.query('preference'))
+      row['name'] as String: row['value'] as String,
+  };
+
+  Future<void> setPreferences(Map<String, String> values) =>
+      _db.transaction((tx) async {
+        final batch = tx.batch();
+        for (final entry in values.entries) {
+          batch.insert('preference', {
+            'name': entry.key,
+            'value': entry.value,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await batch.commit(noResult: true);
+      });
 
   Future<Account?> account() async {
     final row = (await _db.query('account')).firstOrNull;
@@ -65,7 +88,14 @@ CREATE TABLE resource (
     List<CalendarInfo> calendars, {
     required bool replace,
   }) => _db.transaction((tx) async {
-    if (replace) await tx.delete('calendar');
+    if (replace) {
+      await tx.delete('calendar');
+      await tx.delete(
+        'preference',
+        where: 'name = ?',
+        whereArgs: ['lastCalendar'],
+      );
+    }
     await tx.insert('account', {
       'id': 1,
       'secret_key': account.secretKey,
@@ -133,11 +163,11 @@ read_only=excluded.read_only
     final rows = await tx.query('resource');
     final resources = rows
         .map(
-          (row) => CalendarResource(
+          (row) => CalendarResource.bytes(
             calendar: Uri.parse(row['calendar'] as String),
             href: Uri.parse(row['href'] as String),
             etag: row['etag'] as String,
-            raw: decodeIcalendar(row['raw'] as Uint8List),
+            bytes: row['raw'] as Uint8List,
           ),
         )
         .toList();
@@ -161,7 +191,17 @@ read_only=excluded.read_only
     Uri calendar,
     String? token,
     Map<Uri, CalendarResource?> changes,
-  ) => _db.transaction((tx) async {
+  ) => _apply(calendar, changes, updateToken: true, token: token);
+
+  Future<void> applyWrite(Uri calendar, Map<Uri, CalendarResource?> changes) =>
+      _apply(calendar, changes, updateToken: false);
+
+  Future<void> _apply(
+    Uri calendar,
+    Map<Uri, CalendarResource?> changes, {
+    required bool updateToken,
+    String? token,
+  }) => _db.transaction((tx) async {
     final batch = tx.batch();
     for (final MapEntry(key: href, value: resource) in changes.entries) {
       if (resource == null) {
@@ -175,16 +215,18 @@ read_only=excluded.read_only
           'calendar': calendar.toString(),
           'href': href.toString(),
           'etag': resource.etag,
-          'raw': Uint8List.fromList(utf8.encode(resource.raw)),
+          'raw': Uint8List.fromList(resource.bytes),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }
-    batch.update(
-      'calendar',
-      {'sync_token': token},
-      where: 'href = ?',
-      whereArgs: [calendar.toString()],
-    );
+    if (updateToken) {
+      batch.update(
+        'calendar',
+        {'sync_token': token},
+        where: 'href = ?',
+        whereArgs: [calendar.toString()],
+      );
+    }
     await batch.commit(noResult: true);
   });
 

@@ -15,15 +15,22 @@ class EventIndex {
     for (final resource in snapshot.resources) {
       final calendar = calendars[resource.calendar];
       if (calendar == null) continue;
+      final IcalDocument document;
+      try {
+        document = resource.parse();
+      } on FormatException {
+        continue;
+      }
+      if (!document.wellFormed) continue;
       var index = 0;
-      for (final root in resource.parse().calendars) {
+      for (final root in document.calendars) {
         for (final component in root.components('VEVENT')) {
           final uid =
               component.property('UID')?.rawValue ??
               '${resource.href}#${index++}';
           series
               .putIfAbsent((calendar.href, uid), () => _Series(calendar, zone))
-              .add(component);
+              .add(component, resource);
         }
       }
     }
@@ -42,10 +49,10 @@ class EventIndex {
   }
 
   List<CalendarEvent> search(String input, DateTime today) {
-    final terms = input.trim().toLowerCase().split(RegExp(r'\s+'));
+    final terms = _searchText(input.trim()).split(RegExp(r'\s+'));
     if (terms.first.isEmpty) return [];
     bool matches(CalendarEvent event) => terms.every(
-      '${event.title} ${event.location} ${event.notes}'.toLowerCase().contains,
+      _searchText('${event.title} ${event.location} ${event.notes}').contains,
     );
     final query = _Query(shiftDays(today, -365), shiftDays(today, 366), zone);
     final hits = <CalendarEvent>[];
@@ -108,9 +115,11 @@ class _Series {
   final CalendarInfo calendar;
   final tz.Location zone;
   IcalComponent? _master;
+  final _resources = <IcalComponent, CalendarResource>{};
   final List<IcalComponent> _exceptions = [];
 
-  void add(IcalComponent component) {
+  void add(IcalComponent component, CalendarResource resource) {
+    _resources[component] = resource;
     if (component.property('RECURRENCE-ID') == null) {
       _master ??= component;
     } else {
@@ -119,16 +128,17 @@ class _Series {
   }
 
   bool mightMatch(List<String> terms) {
-    final text = [?_master, ..._exceptions]
-        .expand(
-          (node) => [
-            'SUMMARY',
-            'LOCATION',
-            'DESCRIPTION',
-          ].map((name) => node.property(name)?.text ?? ''),
-        )
-        .join(' ')
-        .toLowerCase();
+    final text = _searchText(
+      [?_master, ..._exceptions]
+          .expand(
+            (node) => [
+              'SUMMARY',
+              'LOCATION',
+              'DESCRIPTION',
+            ].map((name) => node.property(name)?.text ?? ''),
+          )
+          .join(' '),
+    );
     return terms.every(text.contains);
   }
 
@@ -181,8 +191,9 @@ class _Series {
   CalendarEvent _event(
     IcalComponent node,
     IcalDate date,
-    IcalDuration duration,
-  ) {
+    IcalDuration duration, {
+    DateTime? anchor,
+  }) {
     final start = date.instant()!;
     final end = duration.end(date);
     String text(String name) =>
@@ -195,6 +206,12 @@ class _Series {
       title: text('SUMMARY'),
       location: text('LOCATION'),
       notes: text('DESCRIPTION'),
+      source: EventSource(
+        _resources[node]!,
+        _master ?? node,
+        node,
+        anchor ?? _date(node, 'RECURRENCE-ID')?.instant() ?? start,
+      ),
     );
   }
 
@@ -306,7 +323,7 @@ class _Series {
     for (final MapEntry(key: key, value: (node, date)) in exact.entries) {
       if (_cancelled(node)) continue;
       final span = _duration(node, date) ?? occurrences[key]?.$2 ?? duration;
-      final event = _event(node, date, span);
+      final event = _event(node, date, span, anchor: key);
       if (query.includes(event)) yield event;
     }
     for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
@@ -315,8 +332,50 @@ class _Series {
       if (range != null && _cancelled(range.$2)) continue;
       final event = range == null
           ? _event(master, date, span)
-          : _event(range.$2, date.at(date.wall.add(range.$3)), range.$4);
+          : _event(
+              range.$2,
+              date.at(date.wall.add(range.$3)),
+              range.$4,
+              anchor: key,
+            );
       if (query.includes(event)) yield event;
     }
   }
 }
+
+String _searchText(String text) => text
+    .toLowerCase()
+    .replaceAll(_combiningMarks, '')
+    .replaceAllMapped(_accentedLetters, (match) => _baseLetters[match[0]]!);
+
+final _combiningMarks = RegExp(r'\p{Mn}', unicode: true);
+final _baseLetters = {
+  for (final [base, variants]
+      in _canonicalAccents
+          .trim()
+          .split(RegExp(r'\s+'))
+          .map((group) => group.split(':')))
+    for (final rune in variants.runes) String.fromCharCode(rune): base,
+};
+final _accentedLetters = RegExp('[${_baseLetters.keys.join()}]', unicode: true);
+
+const _canonicalAccents = '''
+<:≮ =:≠ >:≯ a:àáâãäåāăąǎǟǡǻȁȃȧḁạảấầẩẫậắằẳẵặ b:ḃḅḇ c:çćĉċčḉ d:ďḋḍḏḑḓ
+e:èéêëēĕėęěȅȇȩḕḗḙḛḝẹẻẽếềểễệ f:ḟ g:ĝğġģǧǵḡ h:ĥȟḣḥḧḩḫẖ i:ìíîïĩīĭįǐȉȋḭḯỉị j:ĵǰ
+k:ķǩḱḳḵ l:ĺļľḷḹḻḽ m:ḿṁṃ n:ñńņňǹṅṇṉṋ o:òóôõöōŏőơǒǫǭȍȏȫȭȯȱṍṏṑṓọỏốồổỗộớờởỡợ
+p:ṕṗ r:ŕŗřȑȓṙṛṝṟ s:śŝşšșṡṣṥṧṩ t:ţťțṫṭṯṱẗ u:ùúûüũūŭůűųưǔǖǘǚǜȕȗṳṵṷṹṻụủứừửữự
+v:ṽṿ w:ŵẁẃẅẇẉẘ x:ẋẍ y:ýÿŷȳẏẙỳỵỷỹ z:źżžẑẓẕ ¨:΅῁῭΅ æ:ǣǽ ø:ǿ ſ:ẛ ʒ:ǯ
+α:άἀἁἂἃἄἅἆἇὰάᾀᾁᾂᾃᾄᾅᾆᾇᾰᾱᾲᾳᾴᾶᾷ ε:έἐἑἒἓἔἕὲέ η:ήἠἡἢἣἤἥἦἧὴήᾐᾑᾒᾓᾔᾕᾖᾗῂῃῄῆῇ
+ι:ΐίϊἰἱἲἳἴἵἶἷὶίῐῑῒΐῖῗ ο:όὀὁὂὃὄὅὸό ρ:ῤῥ υ:ΰϋύὐὑὒὓὔὕὖὗὺύῠῡῢΰῦῧ
+ω:ώὠὡὢὣὤὥὦὧὼώᾠᾡᾢᾣᾤᾥᾦᾧῲῳῴῶῷ ϒ:ϓϔ а:ӑӓ г:ѓ е:ѐёӗ ж:ӂӝ з:ӟ и:йѝӣӥ к:ќ о:ӧ
+у:ўӯӱӳ ч:ӵ ы:ӹ э:ӭ і:ї ѵ:ѷ ә:ӛ ө:ӫ א:אַאָאּ ב:בּבֿ ג:גּ ד:דּ ה:הּ ו:וּוֹ ז:זּ ט:טּ י:יִיּ
+ך:ךּ כ:כּכֿ ל:לּ מ:מּ נ:נּ ס:סּ ף:ףּ פ:פּפֿ צ:צּ ק:קּ ר:רּ ש:שׁשׂשּׁשּׂשּ ת:תּ ײ:ײַ ا:آأإ و:ؤ ي:ئ
+ہ:ۂ ے:ۓ ە:ۀ क:क़ ख:ख़ ग:ग़ ज:ज़ ड:ड़ ढ:ढ़ न:ऩ फ:फ़ य:य़ र:ऱ ळ:ऴ ড:ড় ঢ:ঢ় য:য় ਖ:ਖ਼ ਗ:ਗ਼
+ਜ:ਜ਼ ਫ:ਫ਼ ਲ:ਲ਼ ਸ:ਸ਼ ଡ:ଡ଼ ଢ:ଢ଼ େ:ୈ ೂ:ೊ ೂೕ:ೋ ೕ:ೀೇ ೖ:ೈ ෙ:ේ ො:ෝ ཀ:ཀྵ ག:གྷ ཌ:ཌྷ ད:དྷ བ:བྷ
+ཛ:ཛྷ ဥ:ဦ ᬵ:ᬻᬽᭃ ᾿:῍῎῏ ῾:῝῞῟ ←:↚ →:↛ ↔:↮ ⇐:⇍ ⇒:⇏ ⇔:⇎ ∃:∄ ∈:∉ ∋:∌ ∣:∤ ∥:∦ ∼:≁
+≃:≄ ≅:≇ ≈:≉ ≍:≭ ≡:≢ ≤:≰ ≥:≱ ≲:≴ ≳:≵ ≶:≸ ≷:≹ ≺:⊀ ≻:⊁ ≼:⋠ ≽:⋡ ⊂:⊄ ⊃:⊅ ⊆:⊈ ⊇:⊉
+⊑:⋢ ⊒:⋣ ⊢:⊬ ⊨:⊭ ⊩:⊮ ⊫:⊯ ⊲:⋪ ⊳:⋫ ⊴:⋬ ⊵:⋭ ⫝:⫝̸ う:ゔ か:が き:ぎ く:ぐ け:げ こ:ご さ:ざ し:じ
+す:ず せ:ぜ そ:ぞ た:だ ち:ぢ つ:づ て:で と:ど は:ばぱ ひ:びぴ ふ:ぶぷ へ:べぺ ほ:ぼぽ ゝ:ゞ ウ:ヴ カ:ガ キ:ギ
+ク:グ ケ:ゲ コ:ゴ サ:ザ シ:ジ ス:ズ セ:ゼ ソ:ゾ タ:ダ チ:ヂ ツ:ヅ テ:デ ト:ド ハ:バパ ヒ:ビピ フ:ブプ ヘ:ベペ
+ホ:ボポ ワ:ヷ ヰ:ヸ ヱ:ヹ ヲ:ヺ ヽ:ヾ 𐗒:𐗉 𐗚:𐗤 𑂙:𑂚 𑂛:𑂜 𑂥:𑂫 𑎄:𑎅 𑒹:𑒻
+''';

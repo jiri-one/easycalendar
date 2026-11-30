@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/data/account_service.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
@@ -9,6 +10,8 @@ import 'package:easycalendar/data/sync.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:timezone/timezone.dart' as tz;
 import 'package:xml/xml.dart';
 
 final _root = Uri.parse('http://127.0.0.1:18142/');
@@ -62,6 +65,83 @@ class _Passwords implements PasswordStore {
 }
 
 void main() {
+  test('caches malformed UTF-8 and incomplete resources beside a readable event', () async {
+    final good =
+        'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:good\r\n'
+        'DTSTART:20261130T090000Z\r\nSUMMARY:Petřín & sady\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+    final invalid = [66, 69, 71, 73, 78, 255, 128, 10];
+    final mock = MockClient((request) async {
+      if (request.body.contains('sync-collection')) {
+        return _response(
+          _multi(
+            [
+                  for (final name in ['good', 'broken', 'invalid'])
+                    _entry('/cal/$name.ics', '<d:getetag>"$name"</d:getetag>'),
+                ].join() +
+                _token('token'),
+          ),
+        );
+      }
+      expect(request.method, 'REPORT');
+      final report = _multi(
+        [
+          _entry(
+            '/cal/good.ics',
+            '<d:getetag>"good"</d:getetag>'
+                '<c:calendar-data>${good.replaceAll('&', '&amp;')}</c:calendar-data>',
+          ),
+          _entry(
+            '/cal/broken.ics',
+            '<d:getetag>"broken"</d:getetag>'
+                '<c:calendar-data>BEGIN:VCALENDAR</c:calendar-data>',
+          ),
+          _entry(
+            '/cal/invalid.ics',
+            '<d:getetag>"invalid"</d:getetag>'
+                '<c:calendar-data>PLACEHOLDER</c:calendar-data>',
+          ),
+        ].join(),
+      ).split('PLACEHOLDER');
+      return http.Response.bytes([
+        ...utf8.encode(report.first),
+        ...invalid,
+        ...utf8.encode(report.last),
+      ], 207);
+    });
+    addTearDown(mock.close);
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    final calendar = CalendarInfo(href: _cal, name: 'Test');
+    await cache.saveCalendars([calendar]);
+    await CalendarSync(
+      cache,
+      CalDavClient(mock, _account, _password),
+    ).syncCalendar(calendar);
+    final snapshot = await cache.snapshot();
+    expect(snapshot.resources, hasLength(3));
+    expect(
+      snapshot.resources
+          .singleWhere((resource) => resource.href.path.endsWith('invalid.ics'))
+          .bytes,
+      invalid,
+    );
+    expect(
+      snapshot.resources
+          .singleWhere((resource) => resource.href.path.endsWith('good.ics'))
+          .raw,
+      good,
+    );
+    final index = EventIndex(snapshot, tz.UTC);
+    expect(
+      index.search('PETRIN', DateTime.utc(2026, 11, 30)).single.title,
+      'Petřín & sady',
+    );
+    expect(
+      index.search('r\u030cin', DateTime.utc(2026, 11, 30)).single.title,
+      'Petřín & sady',
+    );
+  });
+
   test('parses namespaced properties, successful propstats and tombstones', () {
     final xml = _multi('''
 <d:response><d:href>/cal/a&amp;b.ics</d:href>
@@ -169,102 +249,85 @@ ${_token('opaque &amp; token')}''');
     }
   });
 
-  test(
-    'uses ETags when sync is unsupported and fetches only changed objects',
-    () async {
-      var failing = false;
-      var revised = false;
-      final requests = <String>[];
-      final mock = MockClient((request) async {
-        requests.add('${request.method} ${request.url.path}');
-        if (request.method == 'REPORT' &&
-            request.body.contains('<D:sync-collection')) {
-          return _response('', status: 501);
-        }
-        if (request.method == 'PROPFIND') {
-          return _response(
-            _multi(
-              _entry(
-                    '/cal/',
-                    '<d:resourcetype><d:collection/></d:resourcetype>',
-                  ) +
-                  _entry(
-                    '/cal/a.ics',
-                    '<d:getetag>"${revised ? 'new' : 'old'}"</d:getetag>',
-                  ) +
-                  (revised
-                      ? ''
-                      : _entry('/cal/b.ics', '<d:getetag>"b"</d:getetag>')),
-            ),
-          );
-        }
-        if (request.method == 'REPORT') {
-          if (failing) return _response(_multi(''));
-          return _response(
-            _multi(
-              [
-                for (final file in ['a', 'b'])
-                  if (request.body.contains('/cal/$file.ics'))
-                    _entry(
-                      '/cal/$file.ics',
-                      '<d:getetag>"report"</d:getetag><c:calendar-data>XML</c:calendar-data>',
-                    ),
-              ].join(),
-            ),
-          );
-        }
-        final etag = request.url.path.endsWith('a.ics')
-            ? revised
-                  ? 'new'
-                  : 'old'
-            : 'b';
+  test('uses ETags when sync is unsupported and fetches only changed objects', () async {
+    var failing = false;
+    var revised = false;
+    final requests = <String>[];
+    final mock = MockClient((request) async {
+      requests.add('${request.method} ${request.url.path}');
+      if (request.method == 'REPORT' &&
+          request.body.contains('<D:sync-collection')) {
+        return _response('', status: 501);
+      }
+      if (request.method == 'PROPFIND') {
         return _response(
-          '\uFEFFBEGIN:VCALENDAR\r\nX-SOURCE:$etag\nEND:VCALENDAR\r\n',
-          status: 200,
-          headers: {'etag': '"$etag"'},
+          _multi(
+            _entry(
+                  '/cal/',
+                  '<d:resourcetype><d:collection/></d:resourcetype>',
+                ) +
+                _entry(
+                  '/cal/a.ics',
+                  '<d:getetag>"${revised ? 'new' : 'old'}"</d:getetag>',
+                ) +
+                (revised
+                    ? ''
+                    : _entry('/cal/b.ics', '<d:getetag>"b"</d:getetag>')),
+          ),
         );
-      });
-      addTearDown(mock.close);
-      final cache = await CalendarCache.open(':memory:');
-      addTearDown(cache.close);
-      final calendar = CalendarInfo(href: _cal, name: 'Calendar');
-      await cache.saveCalendars([calendar]);
-      final sync = CalendarSync(cache, CalDavClient(mock, _account, _password));
-      await sync.syncCalendar(calendar);
-      expect((await cache.snapshot()).resources, hasLength(2));
-      expect(
-        requests.where((request) => request.startsWith('GET')),
-        hasLength(2),
-      );
+      }
+      if (request.method == 'REPORT') {
+        if (failing) return _response(_multi(''));
+        return _response(
+          _multi(
+            [
+              for (final file in ['a', 'b'])
+                if (request.body.contains('/cal/$file.ics'))
+                  _entry(
+                    '/cal/$file.ics',
+                    '<d:getetag>"${file == 'a' ? (revised ? 'new' : 'old') : 'b'}"</d:getetag>'
+                        '<c:calendar-data>\uFEFFBEGIN:VCALENDAR\r\nX-SOURCE:${file == 'a' ? (revised ? 'new' : 'old') : 'b'}\nEND:VCALENDAR\r\n</c:calendar-data>',
+                  ),
+            ].join(),
+          ),
+        );
+      }
+      throw StateError('Unexpected request ${request.method}');
+    });
+    addTearDown(mock.close);
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    final calendar = CalendarInfo(href: _cal, name: 'Calendar');
+    await cache.saveCalendars([calendar]);
+    final sync = CalendarSync(cache, CalDavClient(mock, _account, _password));
+    await sync.syncCalendar(calendar);
+    expect((await cache.snapshot()).resources, hasLength(2));
+    expect(requests.where((request) => request.startsWith('GET')), isEmpty);
 
-      requests.clear();
-      await sync.syncCalendar(calendar);
-      expect(requests, ['REPORT /cal/', 'PROPFIND /cal/']);
+    requests.clear();
+    await sync.syncCalendar(calendar);
+    expect(requests, ['REPORT /cal/', 'PROPFIND /cal/']);
 
-      failing = true;
-      revised = true;
-      await expectLater(
-        sync.syncCalendar(calendar),
-        throwsA(isA<DavFailure>()),
-      );
-      expect((await cache.snapshot()).resources, hasLength(2));
-      expect(
-        (await cache.snapshot()).resources
-            .firstWhere((r) => r.href.path.endsWith('a.ics'))
-            .etag,
-        '"old"',
-      );
+    failing = true;
+    revised = true;
+    await expectLater(sync.syncCalendar(calendar), throwsA(isA<DavFailure>()));
+    expect((await cache.snapshot()).resources, hasLength(2));
+    expect(
+      (await cache.snapshot()).resources
+          .firstWhere((r) => r.href.path.endsWith('a.ics'))
+          .etag,
+      '"old"',
+    );
 
-      failing = false;
-      await sync.syncCalendar(calendar);
-      final current = (await cache.snapshot()).resources.single;
-      expect(current.etag, '"new"');
-      expect(
-        current.raw,
-        '\uFEFFBEGIN:VCALENDAR\r\nX-SOURCE:new\nEND:VCALENDAR\r\n',
-      );
-    },
-  );
+    failing = false;
+    await sync.syncCalendar(calendar);
+    final current = (await cache.snapshot()).resources.single;
+    expect(current.etag, '"new"');
+    expect(
+      current.raw,
+      '\uFEFFBEGIN:VCALENDAR\r\nX-SOURCE:new\nEND:VCALENDAR\r\n',
+    );
+  });
 
   test('reconciles an invalidated opaque token without adopting a failed partial report', () async {
     var listing = false;
@@ -356,6 +419,64 @@ ${_token('opaque &amp; token')}''');
     expect((await cache.snapshot()).resources.single.raw, 'cached');
     expect(secrets.values, {account.secretKey: _password});
   });
+  test(
+    'migrates a v1 cache without changing its account or calendar visibility',
+    () async {
+      final scratch = await Directory('../.ai/test-cache')
+          .create(recursive: true);
+      final directory = await scratch.createTemp('migration-');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/calendar.sqlite';
+      sqfliteFfiInit();
+      final original = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE account (id INTEGER PRIMARY KEY, secret_key TEXT, url TEXT, username TEXT)',
+            );
+            await db.execute(
+              'CREATE TABLE calendar (href TEXT PRIMARY KEY, name TEXT, color TEXT, read_only INTEGER, visible INTEGER, sync_token TEXT)',
+            );
+            await db.execute(
+              'CREATE TABLE resource (calendar TEXT, href TEXT, etag TEXT, raw BLOB, PRIMARY KEY (calendar, href))',
+            );
+          },
+        ),
+      );
+      await original.insert('account', {
+        'id': 1,
+        'secret_key': 'saved-key',
+        'url': _root.toString(),
+        'username': 'test',
+      });
+      await original.insert('calendar', {
+        'href': _cal.toString(),
+        'name': 'Test',
+        'read_only': 0,
+        'visible': 0,
+        'sync_token': 'saved-token',
+      });
+      await original.insert('resource', {
+        'calendar': _cal.toString(),
+        'href': _cal.resolve('original.ics').toString(),
+        'etag': '"original"',
+        'raw': utf8.encode('BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n'),
+      });
+      await original.close();
+      final cache = await CalendarCache.open(path);
+      addTearDown(cache.close);
+      expect((await cache.account())?.secretKey, 'saved-key');
+      expect((await cache.calendars()).single.visible, isFalse);
+      expect((await cache.calendars()).single.syncToken, 'saved-token');
+      expect((await cache.snapshot()).resources.single.etag, '"original"');
+      expect(await cache.preferences(), isEmpty);
+      await cache.setPreferences({'timedReminders': '[2820]'});
+      expect(await cache.preferences(), {'timedReminders': '[2820]'});
+    },
+  );
+
   test('reopens the offline cache with raw resources, sync state and visibility', () async {
     final scratch = await Directory('../.ai/test-cache')
         .create(recursive: true);
