@@ -150,7 +150,7 @@ class _CalendarGridState extends State<_CalendarGrid> {
 }
 
 double _stripHeader(BuildContext context, {required bool month}) =>
-    month ? scaledExtent(context, 32) : 6;
+    month ? scaledExtent(context, 26) : 6;
 
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
@@ -228,14 +228,16 @@ class _MonthViewState extends State<MonthView> {
           heightFor(grid.min),
           heightFor(grid.max),
         );
-        final standard = (viewportHeight / 6).clamp(
+        // At the default zoom the six weeks fill the window, leaving no empty band below them.
+        final standard = math.max(
+          viewportHeight / 6,
           math.min(heightFor(grid.initial), largest),
-          math.min(heightFor(4), largest),
         );
+        final tallest = math.max(largest, standard);
         final rowHeight = level == grid.min
             ? heightFor(grid.min)
             : standard +
-                  (largest - standard) *
+                  (tallest - standard) *
                       (level - grid.initial) /
                       (grid.max - grid.initial);
         return Column(
@@ -745,7 +747,7 @@ class _DayBackground extends StatelessWidget {
           : Align(
               alignment: Alignment.topLeft,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(5, 3, 0, 0),
+                padding: const EdgeInsets.fromLTRB(5, 2, 0, 0),
                 child: TextButton(
                   onPressed: () => onSelect!(day),
                   style: TextButton.styleFrom(
@@ -760,7 +762,7 @@ class _DayBackground extends StatelessWidget {
                         : BorderSide.none,
                     minimumSize: Size(
                       scaledExtent(context, 28),
-                      scaledExtent(context, 26),
+                      scaledExtent(context, 22),
                     ),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
