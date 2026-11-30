@@ -396,15 +396,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       exportName: '${name.isEmpty ? 'calendar' : name}.ics',
     );
     if (target == null) return null;
-    final staging = await Directory(path.dirname(target))
-        .createTemp('.easycalendar-');
-    try {
-      final file = File(path.join(staging.path, 'export.ics'));
-      await file.writeAsBytes(bytes, flush: true);
-      await file.rename(target);
-    } finally {
-      await staging.delete(recursive: true);
-    }
+    await writeCalendarFile(target, bytes);
     return true;
   }
 

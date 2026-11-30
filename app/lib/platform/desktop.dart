@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart' as path;
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -70,6 +73,18 @@ Future<String?> chooseCalendarFile({String? exportName}) =>
       exportName == null ? 'openCalendarFile' : 'saveCalendarFile',
       exportName,
     );
+
+Future<void> writeCalendarFile(String target, List<int> bytes) async {
+  final staging = await Directory(path.dirname(target))
+      .createTemp('.easycalendar-');
+  try {
+    final file = File(path.join(staging.path, 'export.ics'));
+    await file.writeAsBytes(bytes, flush: true);
+    await file.rename(target);
+  } finally {
+    await staging.delete(recursive: true);
+  }
+}
 
 Future<List<String>> takeCalendarFiles() async {
   return (await _channel.invokeListMethod<String>('takeCalendarFiles')) ?? [];

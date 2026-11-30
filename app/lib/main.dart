@@ -345,7 +345,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       case ReplyDelivery.file:
         final filename = await chooseCalendarFile(exportName: 'invite.ics');
         if (filename == null) return false;
-        await File(filename).writeAsBytes(encodeIcalendar(reply), flush: true);
+        await writeCalendarFile(filename, encodeIcalendar(reply));
         return true;
       case ReplyDelivery.thunderbird:
         final directory = await Directory.systemTemp.createTemp(
