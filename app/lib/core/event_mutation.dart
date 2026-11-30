@@ -964,10 +964,14 @@ class EventResource {
     final byDay = old.rule.hasByWeekDays;
     final months = old.rule.hasByMonths;
     final monthDays = old.rule.hasByMonthDays;
+    if (old.rule.hasByWeeks || old.rule.hasByYearDays) {
+      throw const UnsupportedEventEdit();
+    }
     if (!byDay && !months && !monthDays) return shifted;
-    if (old.rule.hasByWeeks ||
-        old.rule.hasByYearDays ||
-        byDay && old.rule.frequency != Frequency.weekly) {
+    if (byDay && old.rule.frequency != Frequency.weekly ||
+        old.rule.hasByHours && moved.wall.hour != date.wall.hour ||
+        old.rule.hasByMinutes && moved.wall.minute != date.wall.minute ||
+        old.rule.hasBySeconds && moved.wall.second != date.wall.second) {
       throw const UnsupportedEventEdit();
     }
     const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
