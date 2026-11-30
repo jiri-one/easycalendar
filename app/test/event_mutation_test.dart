@@ -44,6 +44,7 @@ IcalComponent _master(String raw) =>
 EventDraft _changes(
   EventDraft before, {
   String? title,
+  String? notes,
   Duration shift = Duration.zero,
   List<EventAlarm>? alarms,
 }) => EventDraft(
@@ -58,7 +59,7 @@ EventDraft _changes(
     utc: before.times.utc,
   ),
   location: before.location,
-  notes: before.notes,
+  notes: notes ?? before.notes,
   alarms: alarms ?? before.alarms,
 );
 
@@ -328,4 +329,60 @@ void main() {
       );
     },
   );
+
+  test('moving a whole series later keeps the occurrence at its UNTIL', () {
+    final series = vcalendar([
+      ...vevent('until', [
+        'SUMMARY:Series',
+        'DTSTART;TZID=$_localId:20260310T090000',
+        'DTEND;TZID=$_localId:20260310T100000',
+        'RRULE:FREQ=DAILY;UNTIL=20260314T080000Z',
+      ]),
+    ]);
+    final event = _event(series, 10);
+    final source = event.source!;
+    final before = EventDraft.forEvent(event, _local);
+    final result = EventResource(source.resource, source, _local)
+        .mutate(
+          EventPatch(before, _changes(before, shift: const Duration(hours: 1))),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    expect(
+      _master(result).property('RRULE')!.rawValue,
+      'FREQ=DAILY;UNTIL=20260314T090000Z',
+    );
+    for (var day = 10; day <= 14; day++) {
+      expect(_event(result, day).start.hour, 10);
+    }
+  });
+
+  test('editing notes drops the stale HTML copies of the old text', () {
+    final html = vcalendar([
+      ...vevent('html', [
+        'SUMMARY:Notes',
+        'DTSTART;TZID=$_localId:20260310T090000',
+        'DTEND;TZID=$_localId:20260310T100000',
+        'DESCRIPTION;LANGUAGE=cs;ALTREP="data:text/html,%3Cp%3EOld%3C%2Fp%3E":Old',
+        'X-ALT-DESC;FMTTYPE=text/html:<p>Old</p>',
+        'X-MOZ-GENERATION:3',
+      ]),
+    ]);
+    final event = _event(html, 10);
+    final source = event.source!;
+    final before = EventDraft.forEvent(event, _local);
+    final result = EventResource(source.resource, source, _local)
+        .mutate(
+          EventPatch(before, _changes(before, notes: 'New')),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    final master = _master(result);
+    expect(master.property('DESCRIPTION')!.header, 'DESCRIPTION;LANGUAGE=cs');
+    expect(master.property('DESCRIPTION')!.text, 'New');
+    expect(master.property('X-ALT-DESC'), isNull);
+    expect(master.property('X-MOZ-GENERATION')!.rawValue, '3');
+  });
 }

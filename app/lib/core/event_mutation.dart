@@ -43,19 +43,26 @@ class EventPatch {
       throw const UnsupportedEventEdit();
     }
     if (names.contains('SUMMARY')) {
-      node = node.setting('SUMMARY', escapeIcalText(after.title));
+      node = _settingText(node, 'SUMMARY', escapeIcalText(after.title));
     }
     if (names.contains('LOCATION')) {
-      node = node.setting(
+      node = _settingText(
+        node,
         'LOCATION',
         after.location.isEmpty ? '' : escapeIcalText(after.location),
       );
     }
     if (names.contains('DESCRIPTION')) {
-      node = node.setting(
+      node = _settingText(
+        node,
         'DESCRIPTION',
         after.notes.isEmpty ? '' : escapeIcalText(after.notes),
       );
+      // Thunderbird and Outlook prefer this HTML copy, so a stale one would hide the edit.
+      node = node.withChildren([
+        for (final child in node.children)
+          if (child is! IcalProperty || child.name != 'X-ALT-DESC') child,
+      ]);
     }
     if (startChanged || exactTimes) node = _start(node, times);
     if (endChanged ||
@@ -117,6 +124,19 @@ class EventPatch {
       return (currentCounts[raw] ?? 0) < beforeCounts[raw]!;
     });
   }
+}
+
+IcalComponent _settingText(IcalComponent node, String name, String value) {
+  final current = node.property(name);
+  final header = current?.parameter('ALTREP') == null
+      ? null
+      : [
+          name,
+          for (final parameter in current!.parameters)
+            if (parameter.name != 'ALTREP')
+              '${parameter.name}=${parameter.rawValue}',
+        ].join(';');
+  return node.setting(name, value, header: header);
 }
 
 Set<IcalComponent> _matchAlarms(
@@ -441,7 +461,7 @@ class EventResource {
       final shifted = [
         for (final child in root.children)
           if (identical(child, master))
-            _shiftDates(updated, delta)
+            _shiftDates(updated, delta, shiftUntil: !patch.ruleChanged)
           else if (child is IcalComponent && child.name == 'VEVENT')
             if (delta != Duration.zero)
               _stamp(_shiftDates(child, delta), now, timing: true)
