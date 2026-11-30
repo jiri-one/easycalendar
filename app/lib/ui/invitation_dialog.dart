@@ -427,6 +427,8 @@ String _partstat(AppLocalizations l, IcalProperty property) =>
       _ => l.pendingInvitation,
     };
 
+enum ReplyOutcome { sent, composed, saved, uncertain }
+
 class ReplyDialog extends StatefulWidget {
   const ReplyDialog({
     super.key,
@@ -456,7 +458,15 @@ class _ReplyDialogState extends State<ReplyDialog> {
     });
     try {
       final done = await widget.run(_delivery);
-      if (mounted && done) Navigator.pop(context, _delivery);
+      if (mounted && done) {
+        final outcome = switch (_delivery) {
+          ReplyDelivery.smtp => ReplyOutcome.sent,
+          ReplyDelivery.thunderbird => ReplyOutcome.composed,
+          ReplyDelivery.file => ReplyOutcome.saved,
+          ReplyDelivery.ask => null,
+        };
+        Navigator.pop(context, outcome);
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -472,7 +482,7 @@ class _ReplyDialogState extends State<ReplyDialog> {
   Widget build(BuildContext context) {
     final l = Dates(context).l10n;
     return PopScope(
-      canPop: !_busy,
+      canPop: !_busy && !_uncertain,
       child: editorPanel(
         SingleChildScrollView(
           child: Column(
@@ -515,7 +525,12 @@ class _ReplyDialogState extends State<ReplyDialog> {
                 alignment: WrapAlignment.end,
                 children: [
                   TextButton(
-                    onPressed: _busy ? null : () => Navigator.pop(context),
+                    onPressed: _busy
+                        ? null
+                        : () => Navigator.pop(
+                            context,
+                            _uncertain ? ReplyOutcome.uncertain : null,
+                          ),
                     child: Text(l.close),
                   ),
                   FilledButton(

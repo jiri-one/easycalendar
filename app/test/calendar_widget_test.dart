@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/event_writer.dart';
+import 'package:easycalendar/data/reply_mail.dart';
 import 'package:easycalendar/ui/invitation_dialog.dart';
 import 'package:easycalendar/ui/event_reminders.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
@@ -384,6 +385,45 @@ void main() {
     await tester.tap(maybe);
     await tester.pumpAndSettle();
     expect(selected, InvitationAction.tentative);
+  });
+
+  testWidgets('closing the reply dialog preserves an uncertain SMTP result', (
+    tester,
+  ) async {
+    await _size(tester);
+    ReplyOutcome? outcome;
+    await _paint(
+      tester,
+      Builder(
+        builder: (context) => Scaffold(
+          body: OutlinedButton(
+            onPressed: () async {
+              outcome = await editDialog<ReplyOutcome>(
+                context,
+                ReplyDialog(
+                  recipient: 'organizer@example.invalid',
+                  initial: ReplyDelivery.smtp,
+                  run: (_) async => throw const SmtpFailure(uncertain: true),
+                ),
+              );
+            },
+            child: const Text('Open reply'),
+          ),
+        ),
+      ),
+      locale: const Locale('en'),
+    );
+    await tester.tap(find.text('Open reply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Send by SMTP'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Could not confirm SMTP delivery'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(outcome, ReplyOutcome.uncertain);
   });
 
   for (final points in [12.0, 18.0]) {

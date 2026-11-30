@@ -268,7 +268,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         ReplyDelivery.ask;
     final title =
         message.event.property('SUMMARY')?.text ?? l.meetingInvitation;
-    final reply = await editDialog<ReplyDelivery>(
+    final reply = await editDialog<ReplyOutcome>(
       context,
       ReplyDialog(
         recipient: message.recipient!,
@@ -286,9 +286,10 @@ class CalendarScreenState extends State<CalendarScreen> {
     await _messageDialog(
       l.invitationReply,
       Text(switch (reply) {
-        ReplyDelivery.smtp => l.replySent,
-        ReplyDelivery.thunderbird => l.replyComposed,
-        ReplyDelivery.file => l.replySaved,
+        ReplyOutcome.sent => l.replySent,
+        ReplyOutcome.composed => l.replyComposed,
+        ReplyOutcome.saved => l.replySaved,
+        ReplyOutcome.uncertain => l.replyUncertain,
         _ => l.replyNotSent,
       }),
     );
