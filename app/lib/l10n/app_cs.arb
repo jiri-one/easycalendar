@@ -1,4 +1,5 @@
 {
+  "recurrenceLimit": "Některé opakované události překračují limit zobrazení. Zkuste kratší období.",
   "@@locale": "cs",
   "appTitle": "EasyCalendar",
   "today": "Dnes",

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
@@ -37,8 +36,9 @@ class EventWriter {
     await _writable(draft.calendar);
     await _create(
       draft.calendar,
-      (uid) =>
-          utf8.encode(newCalendarEvent(draft, uid, now(), zone).serialize()),
+      (uid) => encodeIcalendar(
+        newCalendarEvent(draft, uid, now(), zone).serialize(),
+      ),
     );
   }
 
@@ -50,7 +50,7 @@ class EventWriter {
       try {
         await _create(
           calendar,
-          (uid) => utf8.encode(
+          (uid) => encodeIcalendar(
             object.withChildren([
               for (final node in object.children)
                 if (node is IcalComponent && node.name == 'VEVENT')
@@ -258,7 +258,7 @@ class EventWriter {
       await client.deleteResource(fresh);
       return null;
     }
-    final bytes = utf8.encode(raw);
+    final bytes = encodeIcalendar(raw);
     final etag = await client.putResource(
       fresh.calendar,
       fresh.href,
@@ -276,7 +276,7 @@ class EventWriter {
     String next,
   ) async {
     // Prepare the destination first so a partial failure leaves a recoverable copy.
-    final bytes = utf8.encode(next);
+    final bytes = encodeIcalendar(next);
     final String? etag;
     try {
       etag = await _insert(calendar, href, bytes);

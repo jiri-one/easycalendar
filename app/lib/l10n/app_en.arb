@@ -1,4 +1,5 @@
 {
+  "recurrenceLimit": "Some recurring events exceed the display limit. Try a shorter date range.",
   "@@locale": "en",
   "appTitle": "EasyCalendar",
   "today": "Today",

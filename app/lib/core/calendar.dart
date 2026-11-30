@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'icalendar.dart';
 
 class Account {
@@ -68,7 +66,7 @@ class CalendarResource {
   final String? _raw;
   final List<int>? _bytes;
 
-  List<int> get bytes => _bytes ?? utf8.encode(_raw!);
+  List<int> get bytes => _bytes ?? encodeIcalendar(_raw!);
   String get raw => _raw ?? decodeIcalendar(_bytes!);
 
   IcalDocument parse() => IcalDocument.parse(raw);

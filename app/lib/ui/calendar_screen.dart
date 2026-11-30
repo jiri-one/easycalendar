@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:io';
 
@@ -10,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
+import '../core/icalendar.dart';
 import '../platform/desktop.dart';
 import '../core/calendar_time.dart';
 import '../core/event_index.dart';
@@ -100,6 +100,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   Timer? _clock;
   (EventIndex, DateTime, DateTime)? _eventRange;
   List<CalendarEvent> _visibleEvents = [];
+  bool _windowTruncated = false;
   final _createButton = GlobalKey();
   final _pendingDeletes = <_PendingDelete>[];
   final _commits = <Future<bool>>{};
@@ -270,7 +271,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         selected: widget.editing?.lastCalendar,
         run: (calendar) async {
           final data = await widget.exportCalendar!(calendar.href);
-          return _saveFile(calendar.name, utf8.encode(data));
+          return _saveFile(calendar.name, encodeIcalendar(data));
         },
       ),
     );
@@ -792,7 +793,24 @@ class CalendarScreenState extends State<CalendarScreen> {
     final range = (widget.index, first, last);
     if (_eventRange != range) {
       _eventRange = range;
-      _visibleEvents = widget.index.between(first, last);
+      final index = widget.index;
+      if (index.needsWorker) {
+        _visibleEvents = [];
+        _windowTruncated = false;
+        unawaited(
+          index.windowInWorker(first, last).then((result) {
+            if (!mounted || _eventRange != range) return;
+            setState(() {
+              _visibleEvents = result.events;
+              _windowTruncated = result.truncated;
+            });
+          }),
+        );
+      } else {
+        final result = index.window(first, last);
+        _visibleEvents = result.events;
+        _windowTruncated = result.truncated;
+      }
     }
     final period = switch (_view) {
       CalendarView.month => dates.capitalized(dates.monthYear(_selected)),
@@ -1095,6 +1113,8 @@ class CalendarScreenState extends State<CalendarScreen> {
                   );
                 },
               ),
+              if (_windowTruncated)
+                _Notice(Icons.info_outline, l.recurrenceLimit),
               if (widget.statusDetail case final detail?)
                 _Notice(Icons.sync_problem, detail),
               if (_operationError case final error?)
@@ -1469,6 +1489,26 @@ class _Search extends StatefulWidget {
 class _SearchState extends State<_Search> {
   List<CalendarEvent> _hits = [];
   String _term = '';
+  int _searchGeneration = 0;
+  bool _searching = false;
+
+  Future<void> _search(String input) async {
+    final generation = ++_searchGeneration;
+    final index = widget.index;
+    final worker = index.needsWorker && input.trim().isNotEmpty;
+    setState(() {
+      _term = input.trim();
+      _searching = worker;
+      _hits = worker ? [] : index.search(input, widget.today);
+    });
+    if (!worker) return;
+    final hits = await index.searchInWorker(input, widget.today);
+    if (!mounted || generation != _searchGeneration) return;
+    setState(() {
+      _hits = hits;
+      _searching = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1489,10 +1529,7 @@ class _SearchState extends State<_Search> {
                     hintText: l.searchHint,
                     prefixIcon: const Icon(Icons.search),
                   ),
-                  onChanged: (value) => setState(() {
-                    _term = value.trim();
-                    _hits = widget.index.search(value, widget.today);
-                  }),
+                  onChanged: _search,
                   onSubmitted: (_) {
                     if (_hits.isNotEmpty) Navigator.pop(context, _hits.first);
                   },
@@ -1507,7 +1544,7 @@ class _SearchState extends State<_Search> {
             ],
           ),
         ),
-        if (_term.isNotEmpty && _hits.isEmpty)
+        if (!_searching && _term.isNotEmpty && _hits.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
             child: Text(l.noResults),

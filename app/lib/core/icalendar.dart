@@ -6,7 +6,50 @@ String decodeIcalendar(List<int> bytes) {
       bytes[0] == 0xef &&
       bytes[1] == 0xbb &&
       bytes[2] == 0xbf;
-  return '${bom ? '\uFEFF' : ''}${utf8.decode(bytes)}';
+  try {
+    return '${bom ? '\uFEFF' : ''}${utf8.decode(bytes)}';
+  } on FormatException {
+    final data = bom ? bytes.sublist(3) : bytes;
+    utf8.decode(_unfoldBytes(data));
+    // Unpaired low surrogates retain the physical octets across tree edits.
+    return '${bom ? '\uFEFF' : ''}${String.fromCharCodes(data.map((byte) => byte < 128 ? byte : 0xdc00 + byte))}';
+  }
+}
+
+final _rawOctets = RegExp(r'[\uDC80-\uDCFF]');
+
+List<int> encodeIcalendar(String raw) {
+  final bytes = <int>[];
+  var start = 0;
+  for (final match in _rawOctets.allMatches(raw)) {
+    final index = match.start;
+    if (index > 0 &&
+        raw.codeUnitAt(index - 1) >= 0xd800 &&
+        raw.codeUnitAt(index - 1) <= 0xdbff) {
+      continue;
+    }
+    bytes.addAll(utf8.encode(raw.substring(start, index)));
+    bytes.add(raw.codeUnitAt(index) - 0xdc00);
+    start = index + 1;
+  }
+  bytes.addAll(utf8.encode(raw.substring(start)));
+  return bytes;
+}
+
+List<int> _unfoldBytes(List<int> bytes) {
+  final unfolded = <int>[];
+  for (var i = 0; i < bytes.length; i++) {
+    if (bytes[i] == 13 || bytes[i] == 10) {
+      var next = i + 1;
+      if (bytes[i] == 13 && next < bytes.length && bytes[next] == 10) next++;
+      if (next < bytes.length && (bytes[next] == 32 || bytes[next] == 9)) {
+        i = next;
+        continue;
+      }
+    }
+    unfolded.add(bytes[i]);
+  }
+  return unfolded;
 }
 
 sealed class IcalNode {
@@ -66,9 +109,12 @@ class IcalProperty extends IcalNode {
   }
 
   static IcalProperty? _parse(String raw) {
-    final unfolded = raw
+    final joined = raw
         .replaceAll(RegExp(r'(\r\n|\r|\n)[ \t]'), '')
         .replaceFirst(RegExp(r'(\r\n|\r|\n)$'), '');
+    final unfolded = _rawOctets.hasMatch(joined)
+        ? utf8.decode(encodeIcalendar(joined))
+        : joined;
     final colon = _outsideQuotes(unfolded, ':');
     if (colon < 1) return null;
     final header = unfolded.substring(0, colon);

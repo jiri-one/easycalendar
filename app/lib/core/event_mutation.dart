@@ -1,8 +1,8 @@
-import 'package:rrule/rrule.dart' show Frequency;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
 import 'calendar_time.dart';
+import 'calendar_zones.dart';
 import 'event_edit.dart';
 import 'icalendar.dart';
 import 'recurrence.dart';
@@ -301,6 +301,7 @@ class EventResource {
       throw const UnsupportedEventEdit();
     }
     root = document.calendars.single;
+    _zones = CalendarZones(root);
     final events = root.components('VEVENT').toList();
     if (events.isEmpty ||
         events.any((event) => event.property('UID')?.rawValue != source.uid)) {
@@ -315,7 +316,7 @@ class EventResource {
     overrides = [
       for (final node in events)
         if (node.property('RECURRENCE-ID') case final property?)
-          (readEventDate(property, local).instant()!, node),
+          (_zones.date(property, local).instant()!, node),
     ];
     if (overrides.any((item) => !ids.add(item.$1))) {
       throw const UnsupportedEventEdit();
@@ -332,13 +333,14 @@ class EventResource {
         master.properties('UID').length != 1) {
       throw const UnsupportedEventEdit();
     }
-    date = readEventDate(start, local);
+    date = _zones.date(start, local);
   }
 
   final IcalDocument document;
   final DateTime anchor;
   final tz.Location local;
   late final IcalComponent root;
+  late final CalendarZones _zones;
   late final IcalComponent master;
   late final IcalComponent? occurrence;
   late final List<(DateTime, IcalComponent)> overrides;
@@ -442,7 +444,8 @@ class EventResource {
     final followsFromStart =
         scope == EditScope.following &&
         patch != null &&
-        anchor == date.instant();
+        anchor == date.instant() &&
+        _earlierRdates.isEmpty;
     if (scope == EditScope.all || followsFromStart) {
       if (followsFromStart) {
         _checkRanges();
@@ -536,7 +539,7 @@ class EventResource {
   }
 
   void _validateRuleStart(IcalComponent node) {
-    final start = readEventDate(node.property('DTSTART')!, local);
+    final start = _zones.date(node.property('DTSTART')!, local);
     if (start.instant(omitGap: true) == null ||
         node
             .properties('RRULE')
@@ -569,11 +572,9 @@ class EventResource {
                   .split(',')
                   .any(
                     (value) =>
-                        readEventDate(
-                          property,
-                          local,
-                          value.split('/').first,
-                        ).instant() ==
+                        _zones
+                            .date(property, local, value.split('/').first)
+                            .instant() ==
                         anchor,
                   ),
             )) {
@@ -627,7 +628,7 @@ class EventResource {
     final duration = master.property('DURATION');
     final elapsed = end == null
         ? null
-        : readEventDate(end, local).instant()!.difference(date.instant()!);
+        : _zones.date(end, local).instant()!.difference(date.instant()!);
     var instant = duration != null
         ? IcalDuration.parse(duration.rawValue).end(start)
         : start.instant()!.add(elapsed ?? Duration(days: start.allDay ? 1 : 0));
@@ -636,14 +637,14 @@ class EventResource {
         for (final value in property.rawValue.split(',')) {
           final parts = value.split('/');
           if (parts.length != 2 ||
-              readEventDate(property, local, parts.first).instant() !=
+              _zones.date(property, local, parts.first).instant() !=
                   start.instant()) {
             continue;
           }
           final span = parts.last;
           instant = span.startsWith(RegExp(r'\+?P'))
               ? IcalDuration.parse(span).end(start)
-              : readEventDate(property, local, span).instant()!;
+              : _zones.date(property, local, span).instant()!;
         }
       }
     }
@@ -685,7 +686,7 @@ class EventResource {
                 .split(',')
                 .any(
                   (value) =>
-                      readEventDate(property, local, value).instant() == anchor,
+                      _zones.date(property, local, value).instant() == anchor,
                 ),
           );
       final children = master.children.toList();
@@ -794,13 +795,46 @@ class EventResource {
         ].join(';');
       }
     }
-    final keepsOld = date.instant()!.isBefore(anchor);
+    final earlier = _earlierRdates;
+    final keepsMaster = date.instant()!.isBefore(anchor);
+    final keepsOld = keepsMaster || earlier.isNotEmpty;
+    var pastMaster = _partitionDates(
+      master,
+      past: true,
+    ).setting('RRULE', oldRule);
+    if (!keepsMaster && earlier.isNotEmpty) {
+      final (start, property) = earlier.first;
+      var header = 'DTSTART';
+      if (property.parameter('TZID') case final id?) header += ';TZID="$id"';
+      if (start.allDay) header += ';VALUE=DATE';
+      final masterStart = master.property('DTSTART')!;
+      final utc = property.rawValue.split(RegExp(r'[,/]')).first.endsWith('Z');
+      pastMaster = pastMaster.setting(
+        'DTSTART',
+        icalDateValue(start.wall, allDay: start.allDay, utc: utc),
+        header: header == 'DTSTART' && masterStart.header == 'DTSTART'
+            ? masterStart.header
+            : header,
+      );
+      final oldEnd = master.property('DTEND');
+      if (oldEnd != null) {
+        final parsedEnd = _zones.date(oldEnd, local);
+        final instant = _endAt(start, useRdate: false);
+        final wall = start.allDay
+            ? instant
+            : wallClock(tz.TZDateTime.from(instant, parsedEnd.zone));
+        pastMaster = pastMaster.setting(
+          'DTEND',
+          icalDateValue(
+            wall,
+            allDay: start.allDay,
+            utc: oldEnd.rawValue.endsWith('Z'),
+          ),
+        );
+      }
+    }
     if (!keepsOld) _checkWholeObject();
-    final oldMaster = _stamp(
-      _partitionDates(master, past: true).setting('RRULE', oldRule),
-      now,
-      timing: true,
-    );
+    final oldMaster = _stamp(pastMaster, now, timing: true);
     final oldRoot = root.withChildren([
       for (final child in root.children)
         if (identical(child, master))
@@ -825,24 +859,26 @@ class EventResource {
             ...parts.where((part) => !_isRuleEnd(part)),
             'COUNT=${rule.count! - countBefore}',
           ].join(';');
-    final nextMaster = _stamp(
-      _shiftDates(
-        patch.apply(
-          _partitionDates(
-            master,
-            past: false,
-          ).setting('RRULE', futureRule).setting('UID', newUid!),
-          times,
-          local,
-          exactTimes: true,
-        ),
-        delta,
-        shiftUntil: !patch.ruleChanged,
+    var prepared = _shiftDates(
+      patch.apply(
+        _partitionDates(
+          master,
+          past: false,
+        ).setting('RRULE', futureRule).setting('UID', newUid!),
+        times,
+        local,
+        exactTimes: true,
       ),
-      now,
-      timing: true,
-      created: true,
+      delta,
+      shiftUntil: !patch.ruleChanged,
+      periodEndDelta: times.end.difference(
+        _timesAt(_pivot, useRdate: false).end,
+      ),
     );
+    if (!patch.ruleChanged && delta != Duration.zero) {
+      prepared = _shiftRule(prepared, times.start, delta, origin: _pivot);
+    }
+    final nextMaster = _stamp(prepared, now, timing: true, created: true);
     _validateRuleStart(nextMaster);
     final nextRoot = root.withChildren([
       for (final child in root.children)
@@ -853,13 +889,13 @@ class EventResource {
             (entry) => identical(entry.$2, child) && !entry.$1.isBefore(anchor),
           ))
             _stamp(
-              _shiftDates(
-                (identical(child, occurrence) && !patch.ruleChanged
-                        ? patch.apply(child, patch.after.times, local)
-                        : child)
-                    .setting('UID', newUid),
-                delta,
-              ),
+              (identical(child, occurrence) && !patch.ruleChanged
+                      ? _shiftDates(
+                          patch.apply(child, patch.after.times, local),
+                          delta,
+                        )
+                      : _shiftOverride(child, delta))
+                  .setting('UID', newUid),
               now,
               timing: delta != Duration.zero,
             )
@@ -870,6 +906,14 @@ class EventResource {
     ]);
     return (original: original, next: _serialize(nextRoot));
   }
+
+  List<(IcalDate, IcalProperty)> get _earlierRdates => [
+    for (final property in master.properties('RDATE'))
+      for (final value in property.rawValue.split(','))
+        if (_zones.date(property, local, value.split('/').first)
+            case final start)
+          if (start.instant()!.isBefore(anchor)) (start, property),
+  ]..sort((a, b) => a.$1.instant()!.compareTo(b.$1.instant()!));
 
   IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
       node.withChildren([
@@ -885,11 +929,9 @@ class EventResource {
     final dates = property.rawValue
         .split(',')
         .where((value) {
-          final when = readEventDate(
-            property,
-            local,
-            value.split('/').first,
-          ).instant()!;
+          final when = _zones
+              .date(property, local, value.split('/').first)
+              .instant()!;
           return when.isBefore(anchor) == past;
         })
         .join(',');
@@ -898,16 +940,16 @@ class EventResource {
 
   IcalComponent _shiftOverride(IcalComponent node, Duration delta) {
     final recurrence = node.property('RECURRENCE-ID')!;
-    final anchor = readEventDate(recurrence, local).instant()!;
+    final anchor = _zones.date(recurrence, local).instant()!;
     final start = date.at(
       date.allDay ? anchor : wallClock(tz.TZDateTime.from(anchor, date.zone)),
     );
     final expectedEnd = _endAt(start, useRdate: true);
-    final actual = readEventDate(node.property('DTSTART') ?? recurrence, local);
+    final actual = _zones.date(node.property('DTSTART') ?? recurrence, local);
     final end = node.property('DTEND');
     final duration = node.property('DURATION');
     final actualEnd = end != null
-        ? readEventDate(end, local).instant()
+        ? _zones.date(end, local).instant()
         : duration != null
         ? IcalDuration.parse(duration.rawValue).end(actual)
         : expectedEnd;
@@ -929,11 +971,13 @@ class EventResource {
   IcalComponent _shiftRule(
     IcalComponent node,
     DateTime newStart,
-    Duration delta,
-  ) {
-    final days = dayOf(newStart).difference(dayOf(date.wall)).inDays;
+    Duration delta, {
+    IcalDate? origin,
+  }) {
+    final originalDate = origin ?? date;
+    final days = dayOf(newStart).difference(dayOf(originalDate.wall)).inDays;
     if (days == 0 || node.property('RRULE') == null) return node;
-    final newDate = readEventDate(node.property('DTSTART')!, local);
+    final newDate = _zones.date(node.property('DTSTART')!, local);
     final previous = master.properties('RRULE').toList();
     var index = 0;
     return node.withChildren([
@@ -941,7 +985,8 @@ class EventResource {
         if (child is IcalProperty && child.name == 'RRULE')
           child.withRawValue(
             _shiftRuleValue(
-              previous[index++].rawValue,
+              origin == null ? previous[index++].rawValue : child.rawValue,
+              originalDate,
               child.rawValue,
               newDate,
               days,
@@ -955,32 +1000,33 @@ class EventResource {
 
   String _shiftRuleValue(
     String original,
+    IcalDate date,
     String shifted,
     IcalDate moved,
     int days,
     Duration delta,
   ) {
     final old = EventRule.parse(original, date);
-    final byDay = old.rule.hasByWeekDays;
-    final months = old.rule.hasByMonths;
-    final monthDays = old.rule.hasByMonthDays;
-    if (old.rule.hasByWeeks || old.rule.hasByYearDays) {
+    final byDay = old.hasByWeekDays;
+    final months = old.hasByMonths;
+    final monthDays = old.hasByMonthDays;
+    if (old.hasByWeeks || old.hasByYearDays) {
       throw const UnsupportedEventEdit();
     }
     if (!byDay && !months && !monthDays) return shifted;
-    if (byDay && old.rule.frequency != Frequency.weekly ||
-        old.rule.hasByHours && moved.wall.hour != date.wall.hour ||
-        old.rule.hasByMinutes && moved.wall.minute != date.wall.minute ||
-        old.rule.hasBySeconds && moved.wall.second != date.wall.second) {
+    if (byDay && old.frequency != Frequency.weekly ||
+        old.hasByHours && moved.wall.hour != date.wall.hour ||
+        old.hasByMinutes && moved.wall.minute != date.wall.minute ||
+        old.hasBySeconds && moved.wall.second != date.wall.second) {
       throw const UnsupportedEventEdit();
     }
     const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
     final weekdayShift = days % 7;
-    if (byDay && (old.rule.actualInterval > 1 || old.rule.hasBySetPositions)) {
+    if (byDay && (old.actualInterval > 1 || old.hasBySetPositions)) {
       final from = (date.wall.weekday - old.weekStart) % 7;
       final to = (moved.wall.weekday - old.weekStart) % 7;
       final difference = to - from;
-      if (old.rule.byWeekDays.any((day) {
+      if (old.byWeekDays.any((day) {
         final position = (day.day - old.weekStart) % 7;
         return position + difference < 0 || position + difference >= 7;
       })) {
@@ -1017,7 +1063,7 @@ class EventResource {
         },
     ].join(';');
     if (months || monthDays) {
-      _verifyRuleShift(old, EventRule.parse(parts, moved), moved, delta);
+      _verifyRuleShift(old, EventRule.parse(parts, moved), date, moved, delta);
     }
     return parts;
   }
@@ -1025,11 +1071,12 @@ class EventResource {
   void _verifyRuleShift(
     EventRule old,
     EventRule next,
+    IcalDate date,
     IcalDate moved,
     Duration delta,
   ) {
-    final interval = old.rule.actualInterval;
-    final cycle = switch (old.rule.frequency) {
+    final interval = old.actualInterval;
+    final cycle = switch (old.frequency) {
       Frequency.daily => 146097,
       Frequency.weekly => 20871,
       Frequency.monthly => 4800,
@@ -1079,8 +1126,10 @@ class EventResource {
     IcalComponent node,
     Duration delta, {
     bool shiftUntil = false,
+    Duration? periodEndDelta,
   }) {
-    if (delta == Duration.zero) return node;
+    final endDelta = periodEndDelta ?? delta;
+    if (delta == Duration.zero && endDelta == Duration.zero) return node;
     return node.withChildren([
       for (final child in node.children)
         if (child is IcalProperty &&
@@ -1088,16 +1137,29 @@ class EventResource {
           child.withRawValue(
             child.rawValue
                 .split(',')
-                .map(
-                  (value) => value
-                      .split('/')
-                      .map(
-                        (part) => part.startsWith(RegExp(r'\+?P'))
-                            ? part
-                            : _shiftValue(part, delta, child),
-                      )
-                      .join('/'),
-                )
+                .map((value) {
+                  final parts = value.split('/');
+                  final start = _shiftValue(parts.first, delta, child);
+                  if (parts.length == 1) return start;
+                  final end = parts.last;
+                  if (!end.startsWith(RegExp(r'\+?P'))) {
+                    return '$start/${_shiftValue(end, endDelta, child)}';
+                  }
+                  if (endDelta == delta) return '$start/$end';
+                  final duration = IcalDuration.parse(end);
+                  final origin = _zones.date(child, local, parts.first);
+                  final zone = origin.zone;
+                  final endWall = wallClock(
+                    tz.TZDateTime.from(duration.end(origin), zone),
+                  );
+                  final movedEnd = origin.at(endWall.add(endDelta)).instant()!;
+                  final movedStart = _zones
+                      .date(child, local, start)
+                      .instant()!;
+                  final span = movedEnd.difference(movedStart);
+                  if (span <= Duration.zero) throw const UnsupportedEventEdit();
+                  return '$start/PT${span.inSeconds}S';
+                })
                 .join(','),
           )
         else if (shiftUntil && child is IcalProperty && child.name == 'RRULE')
@@ -1117,9 +1179,10 @@ class EventResource {
   }
 
   String _shiftValue(String value, Duration delta, IcalProperty? property) {
+    if (delta == Duration.zero) return value;
     final parsed = property == null
         ? IcalDate.parse(value, date.zone)
-        : readEventDate(property, local, value);
+        : _zones.date(property, local, value);
     if (parsed.allDay) {
       return icalDateValue(parsed.wall.add(delta), allDay: true);
     }

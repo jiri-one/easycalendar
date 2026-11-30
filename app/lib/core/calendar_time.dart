@@ -20,8 +20,12 @@ DateTime weekOf(DateTime day, int firstWeekday) =>
 
 tz.Location? resolveCalendarZone(String id) {
   final cleaned = id.trim().replaceFirst(RegExp(r'^/'), '');
-  final mapped = _windowsZones[cleaned.toLowerCase()] ?? cleaned;
-  final parts = mapped.split('/');
+  return resolveIanaZone(cleaned) ??
+      tz.timeZoneDatabase.locations[_windowsZones[cleaned.toLowerCase()]];
+}
+
+tz.Location? resolveIanaZone(String id) {
+  final parts = id.trim().split('/');
   for (var index = 0; index < parts.length; index++) {
     final name = parts.skip(index).join('/');
     if (tz.timeZoneDatabase.locations[name] case final tz.Location zone) {
@@ -97,6 +101,7 @@ class IcalDate {
     tz.Location local, {
     String? tzid,
     bool? dateOnly,
+    tz.Location? namedZone,
   }) {
     final date = dateOnly ?? raw.length == 8;
     final match = (date ? _datePattern : _timePattern).firstMatch(raw);
@@ -107,7 +112,11 @@ class IcalDate {
     final day = part(3);
     final hour = date ? 0 : part(4);
     final minute = date ? 0 : part(5);
-    final second = date ? 0 : part(6);
+    final second = date
+        ? 0
+        : part(6) == 60
+        ? 59
+        : part(6);
     final wall = DateTime.utc(year, month, day, hour, minute, second);
     if (wall.year != year ||
         wall.month != month ||
@@ -121,7 +130,7 @@ class IcalDate {
         ? tz.UTC
         : tzid == null
         ? local
-        : resolveCalendarZone(tzid) ?? local;
+        : namedZone ?? resolveCalendarZone(tzid) ?? local;
     return IcalDate(wall, zone, allDay: date);
   }
 

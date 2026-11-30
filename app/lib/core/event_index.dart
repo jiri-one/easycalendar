@@ -1,7 +1,11 @@
+import 'dart:isolate';
+
+import 'package:timezone/data/latest_all.dart' as data;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
 import 'calendar_time.dart';
+import 'calendar_zones.dart';
 import 'icalendar.dart';
 import 'recurrence.dart';
 
@@ -24,13 +28,14 @@ class EventIndex {
       if (!document.wellFormed) continue;
       var index = 0;
       for (final root in document.calendars) {
+        final zones = CalendarZones(root);
         for (final component in root.components('VEVENT')) {
           final uid =
               component.property('UID')?.rawValue ??
               '${resource.href}#${index++}';
           series
               .putIfAbsent((calendar.href, uid), () => _Series(calendar, zone))
-              .add(component, resource);
+              .add(component, resource, zones);
         }
       }
     }
@@ -42,10 +47,40 @@ class EventIndex {
 
   DateTime displayTime(DateTime instant) => tz.TZDateTime.from(instant, zone);
 
-  List<CalendarEvent> between(DateTime first, DateTime last) {
+  bool get needsWorker =>
+      _series.length > 50 || _series.any((series) => series.hasRules);
+
+  Future<({List<CalendarEvent> events, bool truncated})> windowInWorker(
+    DateTime first,
+    DateTime last,
+  ) => Isolate.run(() {
+    data.initializeTimeZones();
+    return window(first, last);
+  });
+
+  Future<List<CalendarEvent>> searchInWorker(String input, DateTime today) =>
+      Isolate.run(() {
+        data.initializeTimeZones();
+        return search(input, today);
+      });
+
+  List<CalendarEvent> between(DateTime first, DateTime last) =>
+      window(first, last).events;
+
+  ({List<CalendarEvent> events, bool truncated}) window(
+    DateTime first,
+    DateTime last,
+  ) {
     final query = _Query(first, last, zone);
-    return [for (final series in _series) ...series.events(query)]
-      ..sort(_compare);
+    final events = <CalendarEvent>[];
+    for (final series in _series) {
+      events.addAll(series.events(query));
+      if (events.length >= 50000) {
+        query.truncated = true;
+        break;
+      }
+    }
+    return (events: events..sort(_compare), truncated: query.truncated);
   }
 
   List<CalendarEvent> search(String input, DateTime today) {
@@ -54,18 +89,26 @@ class EventIndex {
     bool matches(CalendarEvent event) => terms.every(
       _searchText('${event.title} ${event.location} ${event.notes}').contains,
     );
-    final query = _Query(shiftDays(today, -365), shiftDays(today, 366), zone);
+    final immediate = _Query(today, shiftDays(today, 1), zone);
+    final future = _Query(shiftDays(today, 1), shiftDays(today, 366), zone);
+    final past = _Query(shiftDays(today, -365), today, zone);
     final hits = <CalendarEvent>[];
     for (final series in _series) {
       if (!series.mightMatch(terms)) continue;
-      final occurrences = series.events(query).where(matches).toList()
-        ..sort(_compare);
-      final upcoming = occurrences
-          .where((event) => !dayOf(event.start).isBefore(today))
-          .firstOrNull;
+      CalendarEvent? earliest(_Query query) {
+        CalendarEvent? best;
+        for (final event in series.events(query)) {
+          if (dayOf(event.start).isBefore(query.first) || !matches(event))
+            continue;
+          if (best == null || _compare(event, best) < 0) best = event;
+        }
+        return best;
+      }
+
+      final upcoming = earliest(immediate) ?? earliest(future);
       final best =
           upcoming ??
-          occurrences.lastOrNull ??
+          series.events(past, recentFirst: true).where(matches).firstOrNull ??
           series.standaloneEvents().where(matches).firstOrNull;
       if (best != null) hits.add(best);
     }
@@ -94,6 +137,7 @@ class _Query {
     : firstInstant = tz.TZDateTime(zone, first.year, first.month, first.day),
       lastInstant = tz.TZDateTime(zone, last.year, last.month, last.day);
 
+  bool truncated = false;
   final DateTime first;
   final DateTime last;
   final DateTime firstInstant;
@@ -117,8 +161,27 @@ class _Series {
   IcalComponent? _master;
   final _resources = <IcalComponent, CalendarResource>{};
   final List<IcalComponent> _exceptions = [];
+  final _zones = <IcalComponent, CalendarZones>{};
 
-  void add(IcalComponent component, CalendarResource resource) {
+  bool get hasRules =>
+      (_master
+              ?.properties('RRULE')
+              .any(
+                (rule) => !_simpleRule.hasMatch(rule.rawValue.toUpperCase()),
+              ) ??
+          false) ||
+      _zones.values.any((zones) => zones.hasDefinitions);
+
+  static final _simpleRule = RegExp(
+    r'^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;COUNT=[1-9][0-9]?)?$',
+  );
+
+  void add(
+    IcalComponent component,
+    CalendarResource resource,
+    CalendarZones zones,
+  ) {
+    _zones[component] = zones;
     _resources[component] = resource;
     if (component.property('RECURRENCE-ID') == null) {
       _master ??= component;
@@ -147,19 +210,14 @@ class _Series {
 
   IcalDate? _date(IcalComponent node, String name) {
     final property = node.property(name);
-    return property == null ? null : _parseDate(property.rawValue, property);
+    return property == null
+        ? null
+        : _parseDate(property.rawValue, property, node);
   }
 
-  IcalDate? _parseDate(String raw, IcalProperty property) {
+  IcalDate? _parseDate(String raw, IcalProperty property, IcalComponent? node) {
     try {
-      return IcalDate.parse(
-        raw,
-        zone,
-        tzid: property.parameter('TZID'),
-        dateOnly: property.parameter('VALUE')?.toUpperCase() == 'DATE'
-            ? true
-            : null,
-      );
+      return _zones[node ?? _master]!.date(property, zone, raw);
     } on FormatException {
       return null;
     }
@@ -226,7 +284,24 @@ class _Series {
     }
   }
 
-  Iterable<CalendarEvent> events(_Query query) sync* {
+  Iterable<CalendarEvent> events(_Query query, {bool recentFirst = false}) {
+    if (!recentFirst) return _events(query);
+    // Search recent days before spending the budget on older dense history.
+    return _recentEvents(query);
+  }
+
+  Iterable<CalendarEvent> _recentEvents(_Query query) sync* {
+    var end = query.last;
+    for (final days in [1, 6, 24, 334]) {
+      final start = shiftDays(end, -days);
+      final window = _Query(start, end, zone);
+      final events = _events(window).toList()..sort(_compare);
+      yield* events.reversed;
+      end = start;
+    }
+  }
+
+  Iterable<CalendarEvent> _events(_Query query) sync* {
     final master = _master;
     if (master == null || _date(master, 'DTSTART') == null) {
       yield* standaloneEvents().where(query.includes);
@@ -267,7 +342,7 @@ class _Series {
     final exclusions = {
       for (final property in master.properties('EXDATE'))
         for (final value in property.rawValue.split(','))
-          ?_parseDate(value, property)?.instant(),
+          ?_parseDate(value, property, master)?.instant(),
     };
     final occurrences = <DateTime, (IcalDate, IcalDuration)>{
       start.instant()!: (start, duration),
@@ -275,14 +350,14 @@ class _Series {
     for (final property in master.properties('RDATE')) {
       for (final value in property.rawValue.split(',')) {
         final parts = value.split('/');
-        final date = _parseDate(parts.first, property);
+        final date = _parseDate(parts.first, property, master);
         if (date == null || date.allDay != start.allDay) continue;
         var span = duration;
         if (parts.length == 2) {
           try {
             if (parts[1].startsWith('P') || parts[1].startsWith('+P')) {
               span = IcalDuration.parse(parts[1]);
-            } else if (_parseDate(parts[1], property) case final end?) {
+            } else if (_parseDate(parts[1], property, master) case final end?) {
               final elapsed = end.instant()!.difference(date.instant()!);
               if (!elapsed.isNegative) span = IcalDuration(elapsed: elapsed);
             }
@@ -293,18 +368,17 @@ class _Series {
         occurrences[date.instant()!] = (date, span);
       }
     }
+    final budget = ExpansionBudget();
     for (final property in master.properties('RRULE')) {
-      final from = query
-          .start(start.allDay)
-          .subtract(
-            longest +
-                displacement +
-                (start.allDay ? Duration.zero : const Duration(hours: 2)),
-          );
+      final from = query.start(start.allDay).subtract(longest + displacement);
       final to = query.end(start.allDay).add(displacement);
       try {
         final rule = EventRule.parse(property.rawValue, start);
-        for (final candidate in rule.starts(start, from, to).take(20000)) {
+        for (final candidate in rule.starts(start, from, to, budget: budget)) {
+          if (occurrences.length >= 30000) {
+            query.truncated = true;
+            break;
+          }
           occurrences.putIfAbsent(
             candidate.instant()!,
             () => (candidate, duration),
@@ -320,6 +394,7 @@ class _Series {
         continue;
       }
     }
+    query.truncated |= budget.truncated;
     for (final MapEntry(key: key, value: (node, date)) in exact.entries) {
       if (_cancelled(node)) continue;
       final span = _duration(node, date) ?? occurrences[key]?.$2 ?? duration;

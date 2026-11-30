@@ -16,7 +16,6 @@ dependencies:
   intl: ^0.20.2
   material_ui: ^1.1.0
   path: ^1.9.1
-  rrule: ^0.2.18
   sqflite_common_ffi: ^2.4.0
   timezone: ^0.11.0
   xml: ^6.6.1

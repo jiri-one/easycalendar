@@ -33,7 +33,7 @@ void main() {
   List<DateTime> utc(List<CalendarEvent> events) =>
       events.map((event) => event.start.toUtc()).toList();
 
-  test('Prague recurrence skips the spring gap and counts valid instances', () {
+  test('Prague recurrence uses the prior offset and counts gap instances', () {
     final events = index(
       vevent('spring', [
         'DTSTART;TZID=/freeassociation.sourceforge.net/Europe/Prague:20260327T023000',
@@ -44,10 +44,10 @@ void main() {
     expect(utc(events), [
       DateTime.utc(2026, 3, 27, 1, 30),
       DateTime.utc(2026, 3, 28, 1, 30),
+      DateTime.utc(2026, 3, 29, 1, 30),
       DateTime.utc(2026, 3, 30, 0, 30),
-      DateTime.utc(2026, 3, 31, 0, 30),
     ]);
-    expect(events.map((event) => event.start.hour), everyElement(2));
+    expect(events.map((event) => event.start.hour), [2, 2, 3, 2]);
     expect(
       events.map((event) => event.end.difference(event.start).inMinutes),
       everyElement(45),
