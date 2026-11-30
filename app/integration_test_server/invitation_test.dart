@@ -29,6 +29,22 @@ void main() {
       username: 'easycalendar',
     );
     final client = CalDavClient(httpClient, account, 'easycalendar-local');
+    final scheduling = Platform.environment['ENABLE_SCHEDULING'] == 'true';
+    final organizer = CalDavClient(
+      httpClient,
+      Account(
+        secretKey: 'fixture',
+        url: endpoint,
+        username: 'easycalendar-organizer',
+      ),
+      'easycalendar-organizer-local',
+    );
+    if (scheduling) {
+      expect(
+        await organizer.calendarAddresses(),
+        contains('organizer@example.invalid'),
+      );
+    }
     final calendar = endpoint.resolve('/easycalendar/personal/');
     await CalendarSync(cache, client).run();
     expect(
@@ -62,18 +78,21 @@ void main() {
       'ACCEPTED',
     );
     expect(eventUid(root), original.uid);
-    if (Platform.environment['ENABLE_SCHEDULING'] == 'true') {
+    if (scheduling) {
       final status = invitationMaster(root)
           .property('ORGANIZER')!
           .parameter('SCHEDULE-STATUS');
-      expect(accepted.serverScheduled, status != null && status != '3.7');
-      if (status != null) {
-        expect(
-          accepted.serverScheduled,
-          isTrue,
-          reason: 'Fixture organizer is on this server, scheduling must not be duplicated',
-        );
-      }
+      expect(status, '1.2');
+      expect(accepted.serverScheduled, isTrue);
+      final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+      final replyHref = inbox.resolve('easycalendar${original.uid}.ics');
+      addTearDown(() async {
+        final reply = await organizer.getResource(inbox, replyHref);
+        if (reply != null) await organizer.deleteResource(reply);
+      });
+      final serverReply = (await organizer.getResource(inbox, replyHref))!;
+      expect(serverReply.raw, contains('METHOD:REPLY'));
+      expect(serverReply.raw, contains('PARTSTAT=ACCEPTED'));
     } else {
       expect(accepted.serverScheduled, isFalse);
     }
@@ -145,6 +164,28 @@ void main() {
       const [],
     );
     expect(await writer.findInvitation(original), isNull);
+
+    final detached = await writer.respond(
+      instance,
+      InvitationAction.accept,
+      identity,
+      calendar,
+      null,
+      const [],
+    );
+    expect(detached.reply, contains('RECURRENCE-ID:20261215T150000Z'));
+    final single = (await writer.findInvitation(instance))!;
+    final singleEvent = invitationMaster(single.parse().calendars.single);
+    expect(singleEvent.property('RECURRENCE-ID'), isNotNull);
+    await writer.respond(
+      instance,
+      InvitationAction.decline,
+      identity,
+      calendar,
+      single,
+      const [],
+    );
+    expect(await writer.findInvitation(instance), isNull);
 
     final declined = await writer.respond(
       original,

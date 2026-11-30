@@ -393,7 +393,7 @@ class _EventEditorState extends State<EventEditor> {
                                     setState(() => _calendar = calendar),
                         ),
                         const SizedBox(height: 8),
-                        SwitchListTile(
+                        CalendarToggleTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(l.allDay),
                           value: _allDay,

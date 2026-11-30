@@ -13,7 +13,8 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 - Preset and custom reminders, including reminders at a chosen time before an all-day event. Configure defaults for new events in Settings.
 - Settings (`Ctrl+,`) offer independent interface language, date and time formats, first weekday, week numbers and font. The system defaults use Linux desktop font settings and the LC_MESSAGES and LC_TIME locale categories. Monday-first weeks use ISO 8601 numbering. Other starts use the date locale's minimum number of days in the first week.
 - The agenda has a pinned week bar with day selection and week navigation. Its collapsed state is saved.
-- Import .ics files from the menu or drop them onto the window. Each imported event or series gets a new UID. Export an event or series from its details, or a calendar from the menu. Use F8 to create calendars and change visibility.
+- Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. Use F8 to create, rename, recolor and show or hide calendars.
+- Accept, tentatively accept or decline meeting invitations. Settings let you add attendee aliases and deliver replies by SMTP, compose a draft in the system mail app, or save an iTIP file. SMTP credentials use the desktop Secret Service. Certificate pins are available for loopback SMTP servers.
 
 ## Build and run
 
@@ -26,7 +27,7 @@ flutter build linux
 ./build/linux/x64/release/bundle/easycalendar
 ```
 
-Keep the executable, `data/` and `lib/` together. The bundle includes a desktop entry in `share/applications/`. To install it in the desktop menu, copy it to `~/.local/share/applications/` and set `Exec` to the absolute path of the bundled executable.
+Keep the executable, `data/` and `lib/` together. The bundle includes a desktop entry in `share/applications/`. To install it in the desktop menu, copy it to `~/.local/share/applications/` and set `Exec` to the absolute path of the bundled executable followed by `%F`. Set EasyCalendar as your calendar-file handler if you want it to open `.ics` files by default.
 
 ## Test
 
@@ -36,16 +37,16 @@ From `app/`:
 flutter analyze
 flutter test
 ./integration_test_server/server.sh start
-(cd integration_test_server && flutter test --no-pub --reporter expanded .)
+(cd integration_test_server && flutter test --no-pub --reporter expanded --concurrency=1 .)
 ./integration_test_server/server.sh stop
 ```
 
-The integration tests use rootless Podman and a synthetic account at `127.0.0.1:18142`. Run the script with `reset` to recreate its database. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase3` to `flutter test`. These captures use Liberation Sans from `/usr/share/fonts/liberation`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
+The integration tests use rootless Podman and synthetic accounts at `127.0.0.1:18142`. Set `ENABLE_SCHEDULING=true` for both the server startup and integration test commands to exercise implicit DAViCal delivery. Run the script with `reset` to recreate its database. The SMTP tests require Python 3 and OpenSSL and use a loopback sink. Widget tests run headlessly. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots/phase4` to `flutter test`. These captures use Liberation Sans from `/usr/share/fonts/liberation`. Set `EASYCALENDAR_FONT_DIR` with another `--dart-define` if the font is installed elsewhere.
 
 ## Limits
 
 Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
-Unknown custom time zones display in the system time zone. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. Complex rules are preserved as iCalendar and some series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache. Calendar creation requires a server or principal URL. Renaming, changing color and deleting server calendars require conditional collection writes, which DAViCal Go does not support.
+Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
 
 GPL-3.0. See [LICENSE](LICENSE).

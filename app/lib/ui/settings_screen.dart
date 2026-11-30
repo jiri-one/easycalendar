@@ -110,7 +110,7 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
                           _save({'firstWeekday': FirstWeekday.values[i].name})
                     : null,
               ),
-              SwitchListTile(
+              CalendarToggleTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(l.showWeekNumbers),
                 value: preferences.weekNumbers,
@@ -151,10 +151,6 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
                   enabled ? (i) => _save({'fontPoints': '${sizes[i]}'}) : null,
                 ),
               ],
-              if (widget.invitations case final actions?) ...[
-                const Divider(height: 32),
-                InvitationSettings(actions: actions),
-              ],
               if (widget.openReminders case final open?) ...[
                 const Divider(height: 32),
                 Align(
@@ -165,6 +161,10 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
                     label: Text(l.defaultReminders),
                   ),
                 ),
+              ],
+              if (widget.invitations case final actions?) ...[
+                const Divider(height: 32),
+                InvitationSettings(actions: actions),
               ],
             ],
           ),

@@ -67,6 +67,11 @@ start() {
       -e "BASE_URL=$url" "$image" >/dev/null
   fi
   wait_for curl --noproxy '*' -fsS -u easycalendar:easycalendar-local -X PROPFIND -H 'Depth: 0' "$url/easycalendar/"
+  if [[ "$scheduling" == true ]]; then
+    wait_for curl --noproxy '*' -fsS -u easycalendar-organizer:easycalendar-organizer-local \
+      -X PROPFIND -H 'Depth: 0' "$url/easycalendar-organizer/"
+    run_admin grant add -collection /easycalendar-organizer/.in/ easycalendar schedule-deliver-reply >/dev/null
+  fi
   printf '%s\n' "$url"
 }
 

@@ -116,14 +116,15 @@ class _CalendarManagementState extends State<CalendarManagement> {
                 Row(
                   children: [
                     Expanded(
-                      child: CheckboxListTile(
+                      child: CalendarToggleTile(
+                        checkbox: true,
                         title: Text(calendar.name),
-                        secondary: CalendarMarker(calendar),
-                        value: _visible[calendar.href],
+                        leading: CalendarMarker(calendar),
+                        value: _visible[calendar.href] ?? false,
                         onChanged: _busy
                             ? null
                             : (value) => _perform(() async {
-                                await widget.setVisible(calendar.href, value!);
+                                await widget.setVisible(calendar.href, value);
                                 _visible[calendar.href] = value;
                               }),
                       ),

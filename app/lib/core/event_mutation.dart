@@ -468,6 +468,9 @@ class EventResource {
         patch.apply(master, times, local),
         delta,
         shiftUntil: !patch.ruleChanged,
+        periodEndDelta: followsFromStart
+            ? patch.after.times.end.difference(patch.before.times.end)
+            : null,
       );
       if (!patch.ruleChanged && delta != Duration.zero) {
         updated = _shiftRule(updated, times.start, delta);
@@ -642,7 +645,7 @@ class EventResource {
             continue;
           }
           final span = parts.last;
-          instant = span.startsWith(RegExp(r'\+?P'))
+          instant = span.toUpperCase().startsWith(RegExp(r'\+?P'))
               ? IcalDuration.parse(span).end(start)
               : _zones.date(property, local, span).instant()!;
         }
@@ -803,12 +806,12 @@ class EventResource {
       past: true,
     ).setting('RRULE', oldRule);
     if (!keepsMaster && earlier.isNotEmpty) {
-      final (start, property) = earlier.first;
+      final (start, property, value) = earlier.first;
       var header = 'DTSTART';
       if (property.parameter('TZID') case final id?) header += ';TZID="$id"';
       if (start.allDay) header += ';VALUE=DATE';
       final masterStart = master.property('DTSTART')!;
-      final utc = property.rawValue.split(RegExp(r'[,/]')).first.endsWith('Z');
+      final utc = value.endsWith('Z');
       pastMaster = pastMaster.setting(
         'DTSTART',
         icalDateValue(start.wall, allDay: start.allDay, utc: utc),
@@ -876,7 +879,13 @@ class EventResource {
       ),
     );
     if (!patch.ruleChanged && delta != Duration.zero) {
-      prepared = _shiftRule(prepared, times.start, delta, origin: _pivot);
+      prepared = _shiftRule(
+        prepared,
+        times.start,
+        delta,
+        origin: _pivot,
+        priorRule: futureRule,
+      );
     }
     final nextMaster = _stamp(prepared, now, timing: true, created: true);
     _validateRuleStart(nextMaster);
@@ -907,12 +916,13 @@ class EventResource {
     return (original: original, next: _serialize(nextRoot));
   }
 
-  List<(IcalDate, IcalProperty)> get _earlierRdates => [
+  List<(IcalDate, IcalProperty, String)> get _earlierRdates => [
     for (final property in master.properties('RDATE'))
       for (final value in property.rawValue.split(','))
         if (_zones.date(property, local, value.split('/').first)
             case final start)
-          if (start.instant()!.isBefore(anchor)) (start, property),
+          if (start.instant()!.isBefore(anchor))
+            (start, property, value.split('/').first),
   ]..sort((a, b) => a.$1.instant()!.compareTo(b.$1.instant()!));
 
   IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
@@ -973,6 +983,7 @@ class EventResource {
     DateTime newStart,
     Duration delta, {
     IcalDate? origin,
+    String? priorRule,
   }) {
     final originalDate = origin ?? date;
     final days = dayOf(newStart).difference(dayOf(originalDate.wall)).inDays;
@@ -985,7 +996,7 @@ class EventResource {
         if (child is IcalProperty && child.name == 'RRULE')
           child.withRawValue(
             _shiftRuleValue(
-              origin == null ? previous[index++].rawValue : child.rawValue,
+              priorRule ?? previous[index++].rawValue,
               originalDate,
               child.rawValue,
               newDate,
@@ -1142,7 +1153,7 @@ class EventResource {
                   final start = _shiftValue(parts.first, delta, child);
                   if (parts.length == 1) return start;
                   final end = parts.last;
-                  if (!end.startsWith(RegExp(r'\+?P'))) {
+                  if (!end.toUpperCase().startsWith(RegExp(r'\+?P'))) {
                     return '$start/${_shiftValue(end, endDelta, child)}';
                   }
                   if (endDelta == delta) return '$start/$end';

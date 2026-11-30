@@ -109,7 +109,10 @@ class EasyCalendarApp extends StatelessWidget {
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       locale: language,
-      theme: calendarTheme(family ?? font ?? desktop.family),
+      theme: calendarTheme(
+        family ?? font ?? desktop.family,
+        controlScale: factor < 1 ? 1 : factor,
+      ),
       themeAnimationDuration: Duration.zero,
       builder: (context, child) => CalendarDisplay(
         desktop: desktop,
@@ -237,6 +240,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Timer? _timer;
   Account? _account;
   Set<String> _principalAddresses = {};
+  Future<void>? _addressLookup;
   bool _receivingFiles = false;
   EventIndex? _index;
   List<CalendarInfo> _calendars = [];
@@ -386,7 +390,10 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Future<void> _reload() async {
     final snapshot = await widget.cache.snapshot();
-    final index = EventIndex(snapshot, widget.zone);
+    final zone = widget.zone;
+    final index = snapshot.resources.length > 50
+        ? await EventIndex.buildInWorker(snapshot, zone)
+        : EventIndex(snapshot, zone);
     if (mounted) {
       setState(() {
         _calendars = snapshot.calendars;
@@ -420,7 +427,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (!mounted || account == null || _runningSync != null || _accountOpen) {
       return;
     }
-    unawaited(_loadAddresses(account));
+    _addressLookup = _loadAddresses(account);
     final running = _performSync(account);
     _runningSync = running;
     unawaited(running.whenComplete(() => _runningSync = null));
@@ -581,11 +588,14 @@ class _CalendarRootState extends State<_CalendarRoot> {
           ))
             if (mailbox(address) case final valid?) valid.toLowerCase(),
         },
-        find: (invitation) => _service.write(
-          account,
-          widget.zone,
-          (writer) => writer.findInvitation(invitation),
-        ),
+        find: (invitation) async {
+          await _addressLookup;
+          return _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.findInvitation(invitation),
+          );
+        },
         respond: (invitation, action, identity, calendar, existing) => _write(
           _service.write(
             account,

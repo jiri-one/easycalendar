@@ -42,6 +42,11 @@ class EventIndex {
     _series = series.values.toList();
   }
 
+  static Future<EventIndex> buildInWorker(
+    CalendarSnapshot snapshot,
+    tz.Location zone,
+  ) => Isolate.run(() => EventIndex(snapshot, zone));
+
   final tz.Location zone;
   late final List<_Series> _series;
 
@@ -73,11 +78,14 @@ class EventIndex {
   ) {
     final query = _Query(first, last, zone);
     final events = <CalendarEvent>[];
+    collect:
     for (final series in _series) {
-      events.addAll(series.events(query));
-      if (events.length >= 50000) {
-        query.truncated = true;
-        break;
+      for (final event in series.events(query)) {
+        if (events.length == 50000) {
+          query.truncated = true;
+          break collect;
+        }
+        events.add(event);
       }
     }
     return (events: events..sort(_compare), truncated: query.truncated);
@@ -165,12 +173,15 @@ class _Series {
   final _zones = <IcalComponent, CalendarZones>{};
 
   bool get hasRules =>
-      (_master
-              ?.properties('RRULE')
-              .any(
-                (rule) => !_simpleRule.hasMatch(rule.rawValue.toUpperCase()),
-              ) ??
+      (_master?.children.whereType<IcalProperty>().any(
+            (property) =>
+                property.name == 'RRULE' &&
+                    !_simpleRule.hasMatch(property.rawValue.toUpperCase()) ||
+                (property.name == 'RDATE' || property.name == 'EXDATE') &&
+                    property.rawValue.length > 512,
+          ) ??
           false) ||
+      _exceptions.length > 25 ||
       _zones.values.any((zones) => zones.hasDefinitions);
 
   static final _simpleRule = RegExp(
@@ -321,7 +332,9 @@ class _Series {
     final ranges = <(DateTime, IcalComponent, Duration, IcalDuration)>[];
     var displacement = Duration.zero;
     var longest = duration.approximate;
+    final budget = ExpansionBudget();
     for (final node in _exceptions) {
+      if (!budget.take()) break;
       final id = _date(node, 'RECURRENCE-ID');
       if (id == null || id.allDay != start.allDay) continue;
       final key = id.instant()!;
@@ -345,23 +358,29 @@ class _Series {
       }
     }
     ranges.sort((a, b) => a.$1.compareTo(b.$1));
-    final exclusions = {
-      for (final property in master.properties('EXDATE'))
-        for (final value in property.rawValue.split(','))
-          ?_parseDate(value, property, master)?.instant(),
-    };
+    final exclusions = <DateTime>{};
+    for (final property in master.properties('EXDATE')) {
+      for (final value in property.rawValue.split(',')) {
+        if (!budget.take()) break;
+        final instant = _parseDate(value, property, master)?.instant();
+        if (instant != null) exclusions.add(instant);
+      }
+    }
+    final earliest = query.start(start.allDay).subtract(displacement);
+    final latest = query.end(start.allDay).add(displacement);
     final occurrences = <DateTime, (IcalDate, IcalDuration)>{
       start.instant()!: (start, duration),
     };
     for (final property in master.properties('RDATE')) {
       for (final value in property.rawValue.split(',')) {
+        if (!budget.take()) break;
         final parts = value.split('/');
         final date = _parseDate(parts.first, property, master);
         if (date == null || date.allDay != start.allDay) continue;
         var span = duration;
         if (parts.length == 2) {
           try {
-            if (parts[1].startsWith('P') || parts[1].startsWith('+P')) {
+            if (parts[1].toUpperCase().startsWith(RegExp(r'\+?P'))) {
               span = IcalDuration.parse(parts[1]);
             } else if (_parseDate(parts[1], property, master) case final end?) {
               final elapsed = end.instant()!.difference(date.instant()!);
@@ -371,10 +390,18 @@ class _Series {
             continue;
           }
         }
-        occurrences[date.instant()!] = (date, span);
+        final instant = date.instant()!;
+        if (!exact.containsKey(instant) &&
+            (!instant.isBefore(latest) || span.end(date).isBefore(earliest))) {
+          continue;
+        }
+        if (occurrences.length >= 30000 && !occurrences.containsKey(instant)) {
+          query.truncated = true;
+          continue;
+        }
+        occurrences[instant] = (date, span);
       }
     }
-    final budget = ExpansionBudget();
     for (final property in master.properties('RRULE')) {
       final from = query.start(start.allDay).subtract(longest + displacement);
       final to = query.end(start.allDay).add(displacement);
@@ -409,7 +436,17 @@ class _Series {
     }
     for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
       if (exclusions.contains(key) || exact.containsKey(key)) continue;
-      final range = ranges.where((range) => !range.$1.isAfter(key)).lastOrNull;
+      var low = 0;
+      var high = ranges.length;
+      while (low < high) {
+        final mid = (low + high) ~/ 2;
+        if (ranges[mid].$1.isAfter(key)) {
+          high = mid;
+        } else {
+          low = mid + 1;
+        }
+      }
+      final range = low == 0 ? null : ranges[low - 1];
       if (range != null && _cancelled(range.$2)) continue;
       final event = range == null
           ? _event(master, date, span)

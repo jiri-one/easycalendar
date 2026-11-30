@@ -168,8 +168,9 @@ class IcalDuration {
   const IcalDuration({this.days = 0, this.elapsed = Duration.zero});
 
   factory IcalDuration.parse(String raw) {
-    final match = _pattern.firstMatch(raw);
-    if (match == null || !RegExp(r'\d').hasMatch(raw) || raw.endsWith('T')) {
+    final value = raw.toUpperCase();
+    final match = _pattern.firstMatch(value);
+    if (match == null || !RegExp(r'\d').hasMatch(raw) || value.endsWith('T')) {
       throw const FormatException('Invalid iCalendar duration');
     }
     int part(int index) => int.parse(match[index] ?? '0');

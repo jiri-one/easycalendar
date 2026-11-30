@@ -243,7 +243,12 @@ class EventWriter {
       }
       final latest = document.calendars.single;
       if (existing.etag != fresh.etag &&
-          invitationPatchConflict(root!, proposed, latest)) {
+          invitationPatchConflict(
+            root!,
+            proposed,
+            latest,
+            protectsSchedule: true,
+          )) {
         throw const ResourceConflict();
       }
       final changed = changeInvitation(

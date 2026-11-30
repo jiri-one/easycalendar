@@ -290,6 +290,102 @@ void main() {
     );
   }
 
+  testWidgets(
+    'scales icons, toggles and clickable bounds with the desktop font',
+    (tester) async {
+      await _size(tester);
+      Future<(double, double, double, double)> measure(double points) async {
+        await _paint(
+          tester,
+          Scaffold(
+            body: Column(
+              children: [
+                IconButton(onPressed: () {}, icon: const Icon(Icons.settings)),
+                CalendarToggleTile(
+                  title: const Text('Show calendar'),
+                  value: true,
+                  checkbox: true,
+                  onChanged: (_) {},
+                ),
+                CalendarToggleTile(
+                  title: const Text('Week numbers'),
+                  value: true,
+                  onChanged: (_) {},
+                ),
+              ],
+            ),
+          ),
+          desktop: DesktopAppearance(points: points),
+        );
+        return (
+          tester.getRect(find.byIcon(Icons.settings)).width,
+          tester.getRect(find.byType(IconButton)).height,
+          tester.getRect(find.byType(Checkbox)).width,
+          tester.getRect(find.byType(Switch)).width,
+        );
+      }
+
+      final baseline = await measure(12);
+      final large = await measure(18);
+      expect(large.$1, greaterThan(baseline.$1 * 1.4));
+      expect(large.$2, greaterThan(baseline.$2 * 1.4));
+      expect(large.$3, greaterThan(baseline.$3 * 1.4));
+      expect(large.$4, greaterThan(baseline.$4 * 1.4));
+      final contrast =
+          (Colors.white.computeLuminance() + 0.05) /
+          (secondaryInk.computeLuminance() + 0.05);
+      expect(contrast, greaterThanOrEqualTo(7));
+    },
+  );
+
+  testWidgets('responds from the cached event popover', (tester) async {
+    await _size(tester, const Size(1120, 1020));
+    final message = sample('google');
+    final calendar = _sample().calendars.firstWhere((item) => !item.readOnly);
+    final cached = CalendarResource(
+      calendar: calendar.href,
+      href: calendar.href.resolve('pending.ics'),
+      etag: '"pending"',
+      raw: message.root.setting('METHOD', null).serialize(),
+    );
+    InvitationAction? selected;
+    await _paint(
+      tester,
+      CalendarScreen(
+        index: EventIndex(CalendarSnapshot([calendar], [cached]), prague),
+        calendars: [calendar],
+        toggleCalendar: (_, _) {},
+        sync: () {},
+        openAccount: () {},
+        now: () => DateTime.utc(2026, 12, 8),
+        invitations: InvitationActions(
+          addresses: identities,
+          find: (_) async =>
+              throw StateError('Cached events need no lookup to open'),
+          respond: (_, action, _, _, existing) async {
+            expect(existing, cached);
+            selected = action;
+            return const InvitationWrite(null);
+          },
+          deliver: (_, _, _, _, _) async => false,
+          mailPreferences: (_, _) async {},
+        ),
+      ),
+      locale: const Locale('en'),
+      desktop: const DesktopAppearance(points: 18, timeLocale: 'cs_CZ'),
+    );
+    await tester.tap(find.text('Project review'));
+    await tester.pumpAndSettle();
+    expect(find.text('Attendees'), findsOneWidget);
+    final maybe = find.widgetWithText(OutlinedButton, 'Maybe');
+    await tester.ensureVisible(maybe);
+    await tester.pumpAndSettle();
+    await _shot(tester, 'invitation-popover-18pt');
+    await tester.tap(maybe);
+    await tester.pumpAndSettle();
+    expect(selected, InvitationAction.tentative);
+  });
+
   for (final points in [12.0, 18.0]) {
     testWidgets('invitation dialog at ${points.round()} pt', (tester) async {
       await _size(tester, const Size(980, 780));

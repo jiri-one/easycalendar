@@ -102,7 +102,7 @@ class MeetingInvitation {
       )
       .toList();
 
-  CalendarZones get zones => CalendarZones(root);
+  late final zones = CalendarZones(root);
 
   static MeetingInvitation? fromEvent(
     CalendarEvent occurrence,
@@ -356,7 +356,7 @@ IcalComponent _answer(
               'RSVP': null,
           },
         );
-  return event.withChildren([
+  final children = [
     for (final node in event.children)
       if (identical(node, organizer))
         host
@@ -364,9 +364,12 @@ IcalComponent _answer(
         guest
       else
         node,
+  ];
+  _insertProperties(children, [
     if (!event.children.contains(organizer)) host,
     if (!event.children.contains(attendee)) guest,
   ]);
+  return event.withChildren(children);
 }
 
 String? _organizerAddress(IcalComponent event) =>
@@ -397,12 +400,22 @@ IcalComponent mergeEventFields(
       children.add(replacement.current);
     }
   }
+  final remaining = <IcalProperty>[];
   for (final pending in changes.values) {
     while (pending.moveNext()) {
-      children.add(pending.current);
+      remaining.add(pending.current);
     }
   }
+  _insertProperties(children, remaining);
   return current.withChildren(children);
+}
+
+void _insertProperties(
+  List<IcalNode> children,
+  Iterable<IcalProperty> additions,
+) {
+  final component = children.indexWhere((node) => node is IcalComponent);
+  children.insertAll(component < 0 ? children.length : component, additions);
 }
 
 IcalComponent mergeInvitationZones(
@@ -439,11 +452,7 @@ IcalComponent? changeInvitation(
   }
   if (current == null) {
     if (action == InvitationAction.decline) return null;
-    if (message.cancellation ||
-        action.partstat == null ||
-        message.root
-            .components('VEVENT')
-            .every((node) => node.property('RECURRENCE-ID') != null)) {
+    if (message.cancellation || action.partstat == null) {
       throw const ResourceConflict();
     }
     return message.root.withChildren([
@@ -455,7 +464,7 @@ IcalComponent? changeInvitation(
             node.withChildren([
               for (final child in node.children)
                 if (child is! IcalComponent || child.name != 'VALARM') child,
-              if (node.property('RECURRENCE-ID') == null)
+              if (identical(node, message.event))
                 for (final alarm in defaults)
                   alarm.component(node.property('SUMMARY')?.text ?? ''),
             ]),
@@ -506,7 +515,7 @@ IcalComponent? changeInvitation(
   }
   if ((action == InvitationAction.remove ||
           action == InvitationAction.decline) &&
-      id == null) {
+      (id == null || stored.length == 1 && stored.containsKey(id))) {
     if (current.children.whereType<IcalComponent>().any(
       (node) => node.name != 'VEVENT' && node.name != 'VTIMEZONE',
     )) {
@@ -570,7 +579,13 @@ IcalComponent? changeInvitation(
     if (action == InvitationAction.decline) {
       next = next
           .setting('STATUS', 'CANCELLED')
-          .setting('X-EASYCALENDAR-KEEP-CANCELLED', null);
+          .setting('X-EASYCALENDAR-KEEP-CANCELLED', null)
+          .setting('X-EASYCALENDAR-DECLINED', 'TRUE');
+    } else if (!message.cancellation &&
+        next.property('X-EASYCALENDAR-DECLINED') != null) {
+      next = next
+          .setting('STATUS', incoming.property('STATUS')?.rawValue)
+          .setting('X-EASYCALENDAR-DECLINED', null);
     }
     final partstat =
         action.partstat ??
@@ -616,8 +631,9 @@ bool incomingZonesChanged(IcalComponent current, IcalComponent incoming) {
 bool invitationPatchConflict(
   IcalComponent before,
   IcalComponent? patch,
-  IcalComponent latest,
-) {
+  IcalComponent latest, {
+  bool protectsSchedule = false,
+}) {
   if (patch == null) return before.serialize() != latest.serialize();
   Map<String, IcalComponent> events(IcalComponent root) => {
     for (final event in root.components('VEVENT'))
@@ -640,11 +656,15 @@ bool invitationPatchConflict(
         ].whereType<IcalProperty>())
           p.name,
       };
+      const schedule = {..._timing, 'SEQUENCE', 'DTSTAMP', 'STATUS'};
       if (fields.any(
-        (name) =>
-            !_sameProperties(old, changed, name) &&
-            !_sameProperties(old, remote, name),
-      )) {
+            (name) =>
+                (protectsSchedule && schedule.contains(name) ||
+                    !_sameProperties(old, changed, name)) &&
+                !_sameProperties(old, remote, name),
+          ) ||
+          protectsSchedule &&
+              schedule.any((name) => !_sameProperties(old, remote, name))) {
         return true;
       }
     }

@@ -56,6 +56,8 @@ class InvitationDialog extends StatefulWidget {
     this.existing,
     this.selected,
     this.popover = false,
+    this.onEdit,
+    this.onExport,
   });
 
   final MeetingInvitation message;
@@ -66,6 +68,8 @@ class InvitationDialog extends StatefulWidget {
   final InvitationActions actions;
   final tz.Location zone;
   final bool popover;
+  final VoidCallback? onEdit;
+  final VoidCallback? onExport;
 
   @override
   State<InvitationDialog> createState() => _InvitationDialogState();
@@ -269,6 +273,34 @@ class _InvitationDialogState extends State<InvitationDialog> {
               padding: const EdgeInsets.only(top: 10),
               child: Text(eventWriteError(l, error)),
             ),
+          if (widget.onEdit != null || widget.onExport != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                if (widget.onEdit case final edit?)
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            edit();
+                          },
+                    child: Text(l.editEvent),
+                  ),
+                if (widget.onExport case final export?)
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            export();
+                          },
+                    child: Text(l.exportEventFile),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 14),
           Wrap(
             spacing: 8,

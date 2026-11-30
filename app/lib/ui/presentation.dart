@@ -10,11 +10,19 @@ import 'calendar_display.dart';
 const ink = Color(0xff141414);
 const rule = Color(0xffd1d1d1);
 const wash = Color(0xfff3f3f3);
-const secondaryInk = Color(0xff555555);
+const secondaryInk = Color(0xff484848);
 
-ThemeData calendarTheme(String? font) {
+ThemeData calendarTheme(String? font, {double controlScale = 1}) {
+  final controlHeight = 36.0 * controlScale;
   final theme = ThemeData(
     fontFamily: font,
+    iconTheme: const IconThemeData(applyTextScaling: true),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        minimumSize: Size.square(controlHeight),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    ),
     colorScheme: const ColorScheme.light(
       primary: ink,
       onPrimary: Colors.white,
@@ -46,12 +54,14 @@ ThemeData calendarTheme(String? font) {
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         animationDuration: Duration.zero,
+        minimumSize: Size(48, controlHeight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         animationDuration: Duration.zero,
+        minimumSize: Size(48, controlHeight),
         side: const BorderSide(color: ink),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       ),
@@ -59,6 +69,7 @@ ThemeData calendarTheme(String? font) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         animationDuration: Duration.zero,
+        minimumSize: Size(48, controlHeight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       ),
     ),
@@ -230,6 +241,67 @@ class WeekNumber extends StatelessWidget {
 String eventTitle(CalendarEvent event, AppLocalizations l10n) {
   final title = event.title.trim().isEmpty ? l10n.untitled : event.title;
   return event.cancelled ? '${l10n.invitationCancelledLabel} · $title' : title;
+}
+
+class CalendarToggleTile extends StatelessWidget {
+  const CalendarToggleTile({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.leading,
+    this.checkbox = false,
+    this.contentPadding,
+  });
+
+  final Widget title;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final Widget? leading;
+  final bool checkbox;
+  final EdgeInsetsGeometry? contentPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = checkbox ? 48.0 : 60.0;
+    final control = checkbox
+        ? Checkbox(
+            value: value,
+            onChanged: onChanged == null
+                ? null
+                : (checked) => onChanged!(checked ?? false),
+          )
+        : Switch(value: value, onChanged: onChanged);
+    return MergeSemantics(
+      child: InkWell(
+        onTap: onChanged == null ? null : () => onChanged!(!value),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: scaledExtent(context, 48)),
+          child: Padding(
+            padding:
+                contentPadding ?? const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                if (leading case final marker?) ...[
+                  marker,
+                  const SizedBox(width: 14),
+                ],
+                Expanded(child: title),
+                const SizedBox(width: 10),
+                SizedBox(
+                  width: scaledExtent(context, width),
+                  height: scaledExtent(context, 48),
+                  child: FittedBox(
+                    child: SizedBox(width: width, height: 48, child: control),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class CalendarMarker extends StatelessWidget {

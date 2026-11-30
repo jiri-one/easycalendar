@@ -223,10 +223,11 @@ class CalendarScreenState extends State<CalendarScreen> {
     BuildContext? anchor,
     CalendarEvent? event,
   }) async {
-    final actions = widget.invitations;
-    if (actions == null) return;
-    final existing = message.source?.resource ?? await actions.find(message);
+    final lookup = widget.invitations?.find;
+    if (lookup == null) return;
+    final existing = message.source?.resource ?? await lookup(message);
     if (!mounted || anchor != null && !anchor.mounted) return;
+    final actions = widget.invitations!;
     final view = InvitationDialog(
       message: message,
       existing: existing,
@@ -241,6 +242,12 @@ class CalendarScreenState extends State<CalendarScreen> {
       zone: widget.index.zone,
       actions: actions,
       popover: anchor != null,
+      onEdit: event == null || event.calendar.readOnly || widget.editing == null
+          ? null
+          : () => _edit(event),
+      onExport: event == null || widget.exportCalendar == null
+          ? null
+          : () => _exportEvent(event),
       selected: widget.editing?.lastCalendar,
     );
     final result = anchor == null
@@ -313,9 +320,6 @@ class CalendarScreenState extends State<CalendarScreen> {
       final filename = dropped ?? await chooseCalendarFile();
       if (filename == null || !mounted) return;
       final file = File(filename);
-      if (await file.length() > 16 * 1024 * 1024) {
-        throw const FormatException('Calendar file is too large');
-      }
       final bytes = await file.readAsBytes();
       final invitations = fileInvitations(
         IcalDocument.parse(decodeIcalendar(bytes)),
@@ -1115,6 +1119,16 @@ class CalendarScreenState extends State<CalendarScreen> {
                   final compact =
                       size.maxWidth <
                       math.max(900, 620 + 390 * layoutScale(context));
+                  final titleBelow = size.maxWidth < scaledExtent(context, 420);
+                  final heading = Text(
+                    period,
+                    maxLines: compact ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontSize: compact ? 20 : 24,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  );
                   final navigation = Row(
                     children: [
                       _icon(
@@ -1142,19 +1156,10 @@ class CalendarScreenState extends State<CalendarScreen> {
                         () => _stepPeriod(-1),
                       ),
                       _icon(l.next, Icons.chevron_right, () => _stepPeriod(1)),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Text(
-                          period,
-                          maxLines: compact ? 2 : 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(
-                                fontSize: compact ? 20 : 24,
-                                fontWeight: FontWeight.w800,
-                              ),
-                        ),
-                      ),
+                      if (!titleBelow) ...[
+                        const SizedBox(width: 9),
+                        Expanded(child: heading),
+                      ],
                     ],
                   );
                   final trailing = Row(
@@ -1249,6 +1254,11 @@ class CalendarScreenState extends State<CalendarScreen> {
                         ? Column(
                             children: [
                               navigation,
+                              if (titleBelow)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: heading,
+                                ),
                               const SizedBox(height: 5),
                               Row(
                                 children: [
@@ -1352,7 +1362,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       foregroundColor: ink,
       backgroundColor: selected ? wash : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      minimumSize: const Size(36, 36),
+      minimumSize: Size.square(scaledExtent(context, 36)),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
     icon: Icon(icon, size: 21),
@@ -1410,7 +1420,7 @@ class _SyncIndicator extends StatelessWidget {
           onPressed: status == SyncStatus.busy ? null : onPressed,
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            minimumSize: const Size(36, 36),
+            minimumSize: Size.square(scaledExtent(context, 36)),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           child: Row(
@@ -1460,7 +1470,7 @@ class _ViewSwitcher extends StatelessWidget {
                   shape: const RoundedRectangleBorder(),
                   backgroundColor: view == current ? ink : Colors.white,
                   foregroundColor: view == current ? Colors.white : ink,
-                  minimumSize: const Size(60, 34),
+                  minimumSize: Size(60, scaledExtent(context, 34)),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   textStyle: controlText(context, 14, FontWeight.w700),
@@ -1601,7 +1611,7 @@ class _Sidebar extends StatelessWidget {
           side: day == today && day != selected
               ? const BorderSide(color: ink)
               : BorderSide.none,
-          minimumSize: const Size(0, 29),
+          minimumSize: Size(0, scaledExtent(context, 29)),
           padding: EdgeInsets.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           textStyle: controlText(context, 13),

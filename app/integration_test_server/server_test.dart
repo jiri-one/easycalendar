@@ -200,6 +200,19 @@ void main() {
     );
     expect(response.statusCode, 207);
     expect((await client.readCalendar(created.href)).name, 'Guard was ignored');
+    final escaped = await fixture.request(
+      'PROPPATCH',
+      created.href,
+      body:
+          '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+          '<D:displayname>Planning &amp; review</D:displayname>'
+          '</D:prop></D:set></D:propertyupdate>',
+    );
+    expect(escaped.statusCode, 207);
+    expect(
+      (await client.readCalendar(created.href)).name,
+      'Planning &amp; review',
+    );
   });
 
   test('creates an empty calendar with MKCALENDAR and discovers it', () async {

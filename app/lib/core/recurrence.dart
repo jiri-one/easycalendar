@@ -57,7 +57,7 @@ class EventRule {
       throw invalid;
     }
     final until = cutoff == null ? null : IcalDate.parse(cutoff, start.zone);
-    final byDays = <({int day, int ordinal})>[];
+    final byDays = <({int day, int ordinal})>{};
     if (parts.remove('BYDAY') case final days?) {
       for (final day in days.split(',')) {
         final match = RegExp(r'^([+-]?\d+)?([A-Z]{2})$').firstMatch(day);
@@ -120,7 +120,7 @@ class EventRule {
       until,
       cutoff?.endsWith('Z') ?? false,
       values,
-      byDays,
+      byDays.toList(),
     );
   }
 
