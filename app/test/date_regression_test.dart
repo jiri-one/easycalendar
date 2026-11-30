@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_zones.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_mutation.dart';
@@ -30,6 +31,114 @@ EventIndex index(List<CalendarResource> resources, [String zone = 'UTC']) =>
 void main() {
   setUpAll(zones.initializeTimeZones);
 
+  test('identical embedded zone definitions share a lazy resolver across resources', () async {
+    final raw = File('test/fixtures/invitations/outlook.ics')
+        .readAsStringSync();
+    final root = IcalDocument.parse(raw).calendars.single;
+    final other = IcalDocument.parse(raw).calendars.single;
+    final id = root.components('VTIMEZONE').single.property('TZID')!.text;
+    final first = CalendarZones(root).resolve(id)!;
+    final second = CalendarZones(other).resolve(id)!;
+    expect(identical(first, second), isTrue);
+    expect(first.transitionAt, isEmpty);
+    expect(
+      tz.TZDateTime(first, 2026, 7, 15, 9).toUtc(),
+      DateTime.utc(2026, 7, 15, 13),
+    );
+    expect(
+      tz.TZDateTime(first, 2096, 1, 15, 9).toUtc(),
+      DateTime.utc(2096, 1, 15, 14),
+    );
+
+    final rawObject = root.setting('METHOD', null).serialize();
+    final item = CalendarResource(
+      calendar: calendar.href,
+      href: calendar.href.resolve('embedded.ics'),
+      etag: '"1"',
+      raw: rawObject,
+    );
+    final one = await index([item])
+        .windowInWorker(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9));
+    final two = await index([item])
+        .windowInWorker(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9));
+    expect(one.events.single.start.toUtc(), DateTime.utc(2026, 12, 8, 14));
+    expect(two.events.single.start.toUtc(), one.events.single.start.toUtc());
+  });
+
+  test(
+    'editor opens and updates an Outlook wall time with the resource zone',
+    () {
+      final raw = File('test/fixtures/invitations/outlook.ics')
+          .readAsStringSync();
+      final root = IcalDocument.parse(raw).calendars.single
+          .setting('METHOD', null);
+      final resource = CalendarResource(
+        calendar: calendar.href,
+        href: calendar.href.resolve('outlook.ics'),
+        etag: '"1"',
+        raw: root.serialize(),
+      );
+      final local = tz.getLocation('Europe/Prague');
+      final event = index(
+        [resource],
+        local.name,
+      ).between(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9)).single;
+      final before = EventDraft.forEvent(event, local);
+      expect(before.times.start.hour, 9);
+      final times = before.times;
+      final after = EventDraft(
+        calendar: before.calendar,
+        title: before.title,
+        location: before.location,
+        notes: before.notes,
+        alarms: before.alarms,
+        rule: before.rule,
+        times: EventTimes(
+          times.start.add(const Duration(hours: 1)),
+          times.end.add(const Duration(hours: 1)),
+          allDay: false,
+          tzid: times.tzid,
+          zones: times.zones,
+        ),
+      );
+      final changed = EventResource(resource, event.source!, local)
+          .mutate(EventPatch(before, after), EditScope.all, DateTime.utc(2026))
+          .original!;
+      final edited = IcalDocument.parse(changed).calendars.single;
+      final start = edited.components('VEVENT').single.property('DTSTART')!;
+      expect(start.rawValue, '20261208T100000');
+      expect(
+        CalendarZones(edited).date(start, local).instant(),
+        DateTime.utc(2026, 12, 8, 15),
+      );
+      expect(
+        edited.components('VTIMEZONE').single.serialize(),
+        root.components('VTIMEZONE').single.serialize(),
+      );
+    },
+  );
+
+  test('TZID headers quote only reserved parameter separators', () {
+    final now = DateTime.utc(2026);
+    expect(
+      EventTimes(
+        now,
+        now,
+        allDay: false,
+        tzid: 'Europe/Prague',
+      ).header('DTSTART'),
+      'DTSTART;TZID=Europe/Prague',
+    );
+    expect(
+      EventTimes(
+        now,
+        now,
+        allDay: false,
+        tzid: 'Custom: Zone',
+      ).header('DTSTART'),
+      'DTSTART;TZID="Custom: Zone"',
+    );
+  });
   final cases = [
     (
       'secondly-hangs',

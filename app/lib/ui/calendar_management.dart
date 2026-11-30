@@ -13,12 +13,14 @@ class CalendarManagement extends StatefulWidget {
     required this.create,
     required this.setVisible,
     this.update,
+    this.setMarker,
   });
 
   final List<CalendarInfo> calendars;
   final Future<CalendarInfo> Function(String name) create;
   final Future<void> Function(Uri calendar, bool visible) setVisible;
   final Future<CalendarInfo> Function(CalendarInfo, String, String?)? update;
+  final Future<CalendarInfo> Function(Uri, String)? setMarker;
 
   @override
   State<CalendarManagement> createState() => _CalendarManagementState();
@@ -74,7 +76,20 @@ class _CalendarManagementState extends State<CalendarManagement> {
       context,
       _CalendarProperties(
         calendar: calendar,
-        save: (name, color) => widget.update!(calendar, name, color),
+        canRename: calendar.writable && widget.update != null,
+        markers: widget.setMarker != null,
+        save: (name, color, marker) async {
+          var result = calendar;
+          if (calendar.writable &&
+              widget.update != null &&
+              (name != calendar.name || color != calendar.color)) {
+            result = await widget.update!(calendar, name, color);
+          }
+          if (widget.setMarker != null && marker != calendar.markerText) {
+            result = await widget.setMarker!(calendar.href, marker);
+          }
+          return result;
+        },
       ),
     );
     if (!mounted || result == null) return;
@@ -118,10 +133,14 @@ class _CalendarManagementState extends State<CalendarManagement> {
                     Expanded(
                       child: CalendarToggleTile(
                         checkbox: true,
-                        title: Text(calendar.name),
+                        title: Text(
+                          calendar.available
+                              ? calendar.name
+                              : '${calendar.name} · ${l.calendarUnavailable}',
+                        ),
                         leading: CalendarMarker(calendar),
                         value: _visible[calendar.href] ?? false,
-                        onChanged: _busy
+                        onChanged: _busy || !calendar.available
                             ? null
                             : (value) => _perform(() async {
                                 await widget.setVisible(calendar.href, value);
@@ -129,7 +148,8 @@ class _CalendarManagementState extends State<CalendarManagement> {
                               }),
                       ),
                     ),
-                    if (!calendar.readOnly && widget.update != null)
+                    if (widget.setMarker != null ||
+                        calendar.writable && widget.update != null)
                       IconButton(
                         tooltip: l.editCalendar,
                         onPressed: _busy ? null : () => _edit(calendar),
@@ -172,10 +192,17 @@ class _CalendarManagementState extends State<CalendarManagement> {
 }
 
 class _CalendarProperties extends StatefulWidget {
-  const _CalendarProperties({required this.calendar, required this.save});
+  const _CalendarProperties({
+    required this.calendar,
+    required this.save,
+    required this.canRename,
+    required this.markers,
+  });
 
   final CalendarInfo calendar;
-  final Future<CalendarInfo> Function(String, String?) save;
+  final Future<CalendarInfo> Function(String, String?, String) save;
+  final bool canRename;
+  final bool markers;
 
   @override
   State<_CalendarProperties> createState() => _CalendarPropertiesState();
@@ -184,6 +211,7 @@ class _CalendarProperties extends StatefulWidget {
 class _CalendarPropertiesState extends State<_CalendarProperties> {
   late final _name = TextEditingController(text: widget.calendar.name);
   late final _color = TextEditingController(text: widget.calendar.color);
+  late final _marker = TextEditingController(text: widget.calendar.markerText);
   bool _busy = false;
   Object? _error;
 
@@ -191,6 +219,7 @@ class _CalendarPropertiesState extends State<_CalendarProperties> {
   void dispose() {
     _name.dispose();
     _color.dispose();
+    _marker.dispose();
     super.dispose();
   }
 
@@ -198,7 +227,9 @@ class _CalendarPropertiesState extends State<_CalendarProperties> {
     if (_busy) return;
     final name = _name.text.trim();
     final color = _color.text.trim();
-    if (name.isEmpty ||
+    final marker = _marker.text.trim().toUpperCase();
+    if (widget.markers && !validCalendarMarker(marker) ||
+        name.isEmpty ||
         color.isNotEmpty &&
             color != widget.calendar.color &&
             !RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color)) {
@@ -210,7 +241,11 @@ class _CalendarPropertiesState extends State<_CalendarProperties> {
       _error = null;
     });
     try {
-      final saved = await widget.save(name, color.isEmpty ? null : color);
+      final saved = await widget.save(
+        name,
+        color.isEmpty ? null : color,
+        marker,
+      );
       if (mounted) Navigator.pop(context, saved);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -235,20 +270,28 @@ class _CalendarPropertiesState extends State<_CalendarProperties> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 14),
-              TextField(
-                controller: _name,
-                enabled: !_busy,
-                decoration: InputDecoration(labelText: l.calendarName),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: _color,
-                enabled: !_busy,
-                decoration: InputDecoration(
-                  labelText: l.calendarColor,
-                  helperText: l.calendarColorFormat,
+              if (widget.canRename) ...[
+                TextField(
+                  controller: _name,
+                  enabled: !_busy,
+                  decoration: InputDecoration(labelText: l.calendarName),
                 ),
-              ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _color,
+                  enabled: !_busy,
+                  decoration: InputDecoration(
+                    labelText: l.calendarColor,
+                    helperText: l.calendarColorFormat,
+                  ),
+                ),
+              ],
+              if (widget.markers)
+                TextField(
+                  controller: _marker,
+                  enabled: !_busy,
+                  decoration: InputDecoration(labelText: l.calendarMarker),
+                ),
               if (_error case final error?)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),

@@ -240,13 +240,10 @@ Future<void> sendReply(
     final content = mail
         .mime(stamp)
         .replaceAllMapped(RegExp(r'^\.', multiLine: true), (_) => '..');
-    await session.command('$content.', 250);
-  } on TimeoutException {
+    await session.command('$content.', 250, anySuccess: true);
+  } catch (error) {
+    if (error is _SmtpRejected) throw const SmtpFailure();
     throw SmtpFailure(uncertain: transmitted);
-  } on SocketException {
-    throw SmtpFailure(uncertain: transmitted);
-  } on HandshakeException {
-    throw const SmtpFailure();
   } finally {
     connection?.destroy();
     await session?.closeReader();
@@ -255,12 +252,16 @@ Future<void> sendReply(
 
 const _timeout = Duration(seconds: 15);
 
+class _SmtpRejected implements Exception {
+  const _SmtpRejected();
+}
+
 class _SmtpSession {
   _SmtpSession(this.socket)
     : lines = StreamIterator(
         socket
             .cast<List<int>>()
-            .transform(ascii.decoder)
+            .transform(const AsciiDecoder(allowInvalid: true))
             .transform(const LineSplitter()),
       );
 
@@ -269,22 +270,42 @@ class _SmtpSession {
 
   Future<void> closeReader() => lines.cancel();
 
-  Future<List<String>> command(String value, int code, {int? alternate}) async {
+  Future<List<String>> command(
+    String value,
+    int code, {
+    int? alternate,
+    bool anySuccess = false,
+  }) async {
     socket.write('$value\r\n');
     await socket.flush().timeout(_timeout);
-    return expect(code, alternate: alternate);
+    return expect(code, alternate: alternate, anySuccess: anySuccess);
   }
 
-  Future<List<String>> expect(int code, {int? alternate}) async {
+  Future<List<String>> expect(
+    int code, {
+    int? alternate,
+    bool anySuccess = false,
+  }) async {
     final values = <String>[];
     for (var count = 0; count < 100; count++) {
       if (!await lines.moveNext().timeout(_timeout)) {
         throw const SocketException('SMTP closed');
       }
       final line = lines.current;
-      if (line.length < 4 || line.length > 512) throw const SmtpFailure();
+      if (line.length < 3 || line.length > 512) throw const SmtpFailure();
       final status = int.tryParse(line.substring(0, 3));
-      if (status != code && status != alternate) throw const SmtpFailure();
+      if (status == null) throw const SmtpFailure();
+      if (status >= 400 &&
+          status < 600 &&
+          (line.length == 3 || line[3] == ' ')) {
+        throw const _SmtpRejected();
+      }
+      if (status != code &&
+          status != alternate &&
+          !(anySuccess && status >= 200 && status < 300)) {
+        throw const SmtpFailure();
+      }
+      if (line.length == 3) return values;
       values.add(line.substring(4));
       if (line[3] == ' ') return values;
       if (line[3] != '-') throw const SmtpFailure();

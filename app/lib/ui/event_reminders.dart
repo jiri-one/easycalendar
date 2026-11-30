@@ -344,36 +344,57 @@ Widget selectField(
   List<String> labels,
   ValueChanged<int>? onChange,
 ) => LayoutBuilder(
-  builder: (context, size) => PopupMenuButton<int>(
-    enabled: onChange != null,
-    onSelected: onChange,
-    tooltip: label,
-    initialValue: value,
-    elevation: 0,
-    color: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    popUpAnimationStyle: AnimationStyle.noAnimation,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(4),
-      side: const BorderSide(color: ink),
-    ),
-    constraints: BoxConstraints.tightFor(width: size.maxWidth),
-    menuPadding: EdgeInsets.zero,
-    itemBuilder: (_) => [
-      for (var i = 0; i < labels.length; i++)
-        PopupMenuItem(
-          value: i,
-          child: Text(labels[i], overflow: TextOverflow.ellipsis),
+  builder: (context, size) => FocusOutlineWhenFocused(
+    child: PopupMenuButton<int>(
+      enabled: onChange != null,
+      onSelected: onChange,
+      tooltip: label,
+      initialValue: value,
+      elevation: 0,
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(4),
+        side: const BorderSide(color: ink),
+      ),
+      constraints: BoxConstraints.tightFor(width: size.maxWidth),
+      menuPadding: EdgeInsets.zero,
+      itemBuilder: (_) => [
+        for (var i = 0; i < labels.length; i++)
+          _FocusMenuItem(
+            value: i,
+            child: Text(labels[i], overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          enabled: onChange != null,
         ),
-    ],
-    child: InputDecorator(
-      decoration: InputDecoration(labelText: label, enabled: onChange != null),
-      child: Row(
-        children: [
-          Expanded(child: Text(labels[value], overflow: TextOverflow.ellipsis)),
-          const Icon(Icons.arrow_drop_down, size: 20),
-        ],
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(labels[value], overflow: TextOverflow.ellipsis),
+            ),
+            const Icon(Icons.arrow_drop_down, size: 20),
+          ],
+        ),
       ),
     ),
   ),
 );
+
+class _FocusMenuItem extends PopupMenuItem<int> {
+  const _FocusMenuItem({required super.value, required super.child});
+
+  @override
+  PopupMenuItemState<int, _FocusMenuItem> createState() =>
+      _FocusMenuItemState();
+}
+
+class _FocusMenuItemState extends PopupMenuItemState<int, _FocusMenuItem> {
+  @override
+  Widget build(BuildContext context) =>
+      FocusOutlineWhenFocused(child: super.build(context));
+}

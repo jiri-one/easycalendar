@@ -4,6 +4,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar.dart';
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
+import '../core/icalendar.dart';
 import '../data/account_service.dart';
 import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
@@ -15,8 +16,14 @@ typedef DraftSave = Future<bool> Function(EventDraft draft);
 
 String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarError.network => l.writeOffline,
+  CalendarInputLimit() => l.calendarInputLimit,
   CalendarError() => calendarErrorText(l, error),
   EventMissing() => l.eventMissing,
+  PartialCalendarWrite(:final source?, :final destination?) => [
+    l.writeNeedsSync,
+    source.path,
+    destination.path,
+  ].join('\n'),
   CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
@@ -75,7 +82,9 @@ class _QuickAddState extends State<QuickAdd> {
     } catch (error) {
       if (mounted) {
         setState(() {
-          _needsSync = error == CalendarError.writeNeedsSync;
+          _needsSync =
+              error == CalendarError.writeNeedsSync ||
+              error is PartialCalendarWrite;
           _error = eventWriteError(AppLocalizations.of(context), error);
         });
       }
@@ -259,11 +268,14 @@ class _EventEditorState extends State<EventEditor> {
       if (!initial.allDay && from == initial.start && to == initial.end) {
         return initial;
       }
-      final location = utc
-          ? tz.UTC
-          : zone == null
-          ? widget.zone
-          : resolveCalendarZone(zone);
+      final location = EventTimes(
+        from,
+        to,
+        allDay: false,
+        tzid: zone,
+        utc: utc,
+        zones: initial.zones,
+      ).location(widget.zone);
       if (location != null) {
         final startDate = IcalDate(from, location, allDay: false);
         final endDate = IcalDate(to, location, allDay: false);
@@ -275,7 +287,14 @@ class _EventEditorState extends State<EventEditor> {
         }
       }
     }
-    final times = EventTimes(from, to, allDay: _allDay, tzid: zone, utc: utc);
+    final times = EventTimes(
+      from,
+      to,
+      allDay: _allDay,
+      tzid: zone,
+      utc: utc,
+      zones: initial.zones,
+    );
     return times.valid ? times : null;
   }
 
@@ -310,7 +329,9 @@ class _EventEditorState extends State<EventEditor> {
     } catch (error) {
       if (mounted) {
         setState(() {
-          _needsSync = error == CalendarError.writeNeedsSync;
+          _needsSync =
+              error == CalendarError.writeNeedsSync ||
+              error is PartialCalendarWrite;
           _error = eventWriteError(AppLocalizations.of(context), error);
         });
       }
@@ -574,11 +595,7 @@ class _RepeatFields {
       } else {
         try {
           _end = 2;
-          final zone = times.utc
-              ? tz.UTC
-              : times.tzid == null
-              ? local
-              : resolveCalendarZone(times.tzid!) ?? local;
+          final zone = times.location(local) ?? local;
           final until = IcalDate.parse(value, zone);
           final wall = until.allDay
               ? until.wall
@@ -632,11 +649,7 @@ class _RepeatFields {
     final day = parseDateInput(_until.text, _dates);
     if (day == null || day.isBefore(dayOf(times.start))) return null;
     final last = day.add(const Duration(hours: 23, minutes: 59, seconds: 59));
-    final zone = times.utc
-        ? tz.UTC
-        : times.tzid == null
-        ? local
-        : resolveCalendarZone(times.tzid!) ?? local;
+    final zone = times.location(local) ?? local;
     final absolute = times.utc || times.tzid != null;
     final cutoff = !times.allDay && absolute
         ? IcalDate(last, zone, allDay: false).instant()!

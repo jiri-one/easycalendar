@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/data/account_service.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
@@ -65,6 +66,190 @@ class _Passwords implements PasswordStore {
 }
 
 void main() {
+  test('a discovered calendar missing from the home remains exportable but unavailable', () async {
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    final removed = _cal.resolve('../old/');
+    final current = _cal.resolve('../new/');
+    await cache.saveCalendars([
+      CalendarInfo(href: removed, name: 'Personal', readOnly: false),
+      CalendarInfo(href: current, name: 'Projects', readOnly: false),
+    ]);
+    final oldEvent = CalendarResource(
+      calendar: removed,
+      href: removed.resolve('meeting.ics'),
+      etag: '"old"',
+      raw: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:archived\r\nDTSTART:20261201T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+    );
+    await cache.apply(removed, 'old-token', {oldEvent.href: oldEvent});
+    final httpClient = MockClient((request) async {
+      if (request.method == 'REPORT') {
+        expect(request.url, current);
+        return _response(_multi(_token('next')));
+      }
+      if (request.url == _root) {
+        return _response(
+          _multi(
+            _entry(
+              '/',
+              '<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set>',
+            ),
+          ),
+        );
+      }
+      return _response(_multi(_calendar(current.path, write: true)));
+    });
+    addTearDown(httpClient.close);
+    final sync = CalendarSync(
+      cache,
+      CalDavClient(httpClient, _account, _password),
+    );
+    await sync.run();
+    await sync.run();
+    final snapshot = await cache.snapshot();
+    final archived = snapshot.calendars.singleWhere(
+      (cal) => cal.href == removed,
+    );
+    expect(archived.available, isFalse);
+    expect(archived.writable, isFalse);
+    expect(snapshot.resources.single.raw, oldEvent.raw);
+    expect(
+      EventIndex(
+        snapshot,
+        tz.UTC,
+      ).between(DateTime.utc(2026, 12, 1), DateTime.utc(2026, 12, 2)),
+      isEmpty,
+    );
+  });
+
+  test(
+    'monochrome markers stay distinct after rename and can be edited locally',
+    () async {
+      final cache = await CalendarCache.open(':memory:');
+      addTearDown(cache.close);
+      final other = _cal.resolve('../other/');
+      await cache.saveCalendars([
+        CalendarInfo(href: _cal, name: 'Personal', color: '#555555'),
+        CalendarInfo(href: other, name: 'Projects', color: '#555555'),
+      ]);
+      final defaults = await cache.calendars();
+      expect(defaults.map((cal) => cal.markerText).toSet(), {'P', 'P2'});
+      final manual = await cache.setMarker(other, 'z');
+      expect(manual.markerText, 'Z');
+      await expectLater(cache.setMarker(_cal, 'Z'), throwsFormatException);
+      await cache.saveCalendars([
+        CalendarInfo(href: other, name: 'Second name'),
+      ]);
+      expect(
+        (await cache.calendars())
+            .singleWhere((cal) => cal.href == other)
+            .markerText,
+        'Z',
+      );
+    },
+  );
+
+  test('a non-HTTP redirect is reported as a sync error', () async {
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    final passwords = _Passwords();
+    await passwords.write(_account.secretKey, _password);
+    final httpClient = MockClient((request) async {
+      expect(request.url, _root);
+      return _response(
+        '',
+        status: 302,
+        headers: {'location': 'ftp://127.0.0.1/resource'},
+      );
+    });
+    addTearDown(httpClient.close);
+    final service = CalendarService(cache, passwords, httpClient);
+    await expectLater(service.sync(_account), throwsA(CalendarError.origin));
+  });
+
+  test('CalDAV limits preserve a previously synced resource and token', () async {
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    await cache.saveCalendars([CalendarInfo(href: _cal, name: 'Cached')]);
+    final uri = _cal.resolve('preserved.ics');
+    final old = CalendarResource(
+      calendar: _cal,
+      href: uri,
+      etag: '"old"',
+      raw: 'cached',
+    );
+    await cache.apply(_cal, 'old-token', {uri: old});
+
+    final httpClient = MockClient((request) async {
+      if (request.method == 'GET') {
+        return http.Response.bytes(List.filled(maxCalendarBytes + 1, 65), 200);
+      }
+      if (request.method == 'PROPFIND') {
+        return _response(_multi(_calendar(_cal.path, write: true)));
+      }
+      if (request.body.contains('calendar-multiget')) {
+        final calendar =
+            'BEGIN:VCALENDAR\r\nSUMMARY:${'a' * maxCalendarLine}\r\nEND:VCALENDAR';
+        return _response(
+          _multi(
+            _entry(
+              uri.path,
+              '<d:getetag>"new"</d:getetag><c:calendar-data>$calendar</c:calendar-data>',
+            ),
+          ),
+        );
+      }
+      return _response(
+        _multi(
+          _token('next-token') +
+              _entry(uri.path, '<d:getetag>"new"</d:getetag>'),
+        ),
+      );
+    });
+    addTearDown(httpClient.close);
+    final client = CalDavClient(httpClient, _account, _password);
+    await expectLater(
+      client.getResource(_cal, uri),
+      throwsA(isA<CalendarInputLimit>()),
+    );
+    await expectLater(
+      CalendarSync(cache, client).run(),
+      throwsA(isA<CalendarInputLimit>()),
+    );
+    final snapshot = await cache.snapshot();
+    expect(snapshot.calendars.single.syncToken, 'old-token');
+    expect(snapshot.resources.single.raw, old.raw);
+  });
+
+  test(
+    'a missing strong DAV validator stops a write with a specific failure',
+    () async {
+      final href = _cal.resolve('no-etag.ics');
+      final httpClient = MockClient((request) async {
+        if (request.method == 'GET') {
+          return _response(
+            'calendar',
+            status: 200,
+            headers: {'etag': 'W/"web"'},
+          );
+        }
+        expect(request.method, 'PROPFIND');
+        return _response(
+          _multi(_entry(href.path, '<d:getetag>W/"dav"</d:getetag>')),
+        );
+      });
+      addTearDown(httpClient.close);
+      await expectLater(
+        CalDavClient(
+          httpClient,
+          _account,
+          _password,
+        ).getResourceForWrite(_cal, href),
+        throwsA(isA<UnusableResourceEtag>()),
+      );
+    },
+  );
+
   test('caches malformed UTF-8 and incomplete resources beside a readable event', () async {
     final good =
         'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:good\r\n'

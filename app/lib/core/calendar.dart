@@ -25,6 +25,8 @@ class CalendarInfo {
     this.color,
     this.readOnly = true,
     this.visible = true,
+    this.available = true,
+    this.marker,
     this.syncToken,
   });
 
@@ -33,8 +35,23 @@ class CalendarInfo {
   final String? color;
   final bool readOnly;
   final bool visible;
+  final bool available;
+  final String? marker;
+  bool get writable => available && !readOnly;
+  String get markerText => marker ?? defaultCalendarMarker(name);
   final String? syncToken;
 }
+
+String defaultCalendarMarker(String name) {
+  return RegExp(
+        r'[\p{L}\p{N}]',
+        unicode: true,
+      ).firstMatch(name.toUpperCase())?.group(0) ??
+      'C';
+}
+
+bool validCalendarMarker(String marker) =>
+    RegExp(r'^[\p{L}\p{N}]{1,4}$', unicode: true).hasMatch(marker);
 
 class CalendarResource {
   const CalendarResource({
@@ -77,11 +94,14 @@ class ResourcePrecondition {
 
   factory ResourcePrecondition.existing(CalendarResource resource) {
     final etag = resource.etag;
-    if (!RegExp(r'^"[\x21\x23-\x7e\u0080-\u00ff]*"$').hasMatch(etag)) {
-      throw StateError('A strong resource ETag is required');
-    }
+    if (!usableEtag(etag)) throw const UnusableResourceEtag();
     return ResourcePrecondition._(Map.unmodifiable({'If-Match': etag}));
   }
+
+  static final _strongEtag = RegExp(r'^"[\x21\x23-\x7e\u0080-\u00ff]*"$');
+
+  static bool usableEtag(String? etag) =>
+      etag != null && _strongEtag.hasMatch(etag);
 
   const ResourcePrecondition.newResource()
     : this._(const {'If-None-Match': '*'});
@@ -91,6 +111,10 @@ class ResourcePrecondition {
   void checkStatus(int status) {
     if (status == 412) throw const ResourceConflict();
   }
+}
+
+class UnusableResourceEtag implements Exception {
+  const UnusableResourceEtag();
 }
 
 class ResourceConflict implements Exception {

@@ -12,6 +12,69 @@ const rule = Color(0xffd1d1d1);
 const wash = Color(0xfff3f3f3);
 const secondaryInk = Color(0xff484848);
 
+Widget _focusLayer(
+  BuildContext context,
+  Set<WidgetState> states,
+  Widget? child,
+) => states.contains(WidgetState.focused)
+    ? FocusOutline(child: child ?? const SizedBox.shrink())
+    : child ?? const SizedBox.shrink();
+
+class FocusOutline extends StatelessWidget {
+  const FocusOutline({super.key, required this.child, this.enabled = true});
+  final Widget child;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(foregroundPainter: const _FocusPainter(), child: child);
+}
+
+class FocusOutlineWhenFocused extends StatefulWidget {
+  const FocusOutlineWhenFocused({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<FocusOutlineWhenFocused> createState() =>
+      _FocusOutlineWhenFocusedState();
+}
+
+class _FocusOutlineWhenFocusedState extends State<FocusOutlineWhenFocused> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (focused) => setState(() => _focused = focused),
+    child: FocusOutline(enabled: _focused, child: widget.child),
+  );
+}
+
+class _FocusPainter extends CustomPainter {
+  const _FocusPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 6 || size.height <= 6) return;
+    final box = Offset.zero & size;
+    final brush = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box.deflate(3), const Radius.circular(3)),
+      brush..color = Colors.white,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box.deflate(1), const Radius.circular(4)),
+      brush..color = Colors.black,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_FocusPainter oldDelegate) => false;
+}
+
 ThemeData calendarTheme(String? font, {double controlScale = 1}) {
   final controlHeight = 36.0 * controlScale;
   final theme = ThemeData(
@@ -21,7 +84,7 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
       style: IconButton.styleFrom(
         minimumSize: Size.square(controlHeight),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
+      ).copyWith(foregroundBuilder: _focusLayer),
     ),
     colorScheme: const ColorScheme.light(
       primary: ink,
@@ -51,12 +114,15 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
         borderSide: BorderSide(color: ink, width: 2),
       ),
     ),
+    menuButtonTheme: const MenuButtonThemeData(
+      style: ButtonStyle(foregroundBuilder: _focusLayer),
+    ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         animationDuration: Duration.zero,
         minimumSize: Size(48, controlHeight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      ),
+      ).copyWith(foregroundBuilder: _focusLayer),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -64,14 +130,14 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
         minimumSize: Size(48, controlHeight),
         side: const BorderSide(color: ink),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      ),
+      ).copyWith(foregroundBuilder: _focusLayer),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         animationDuration: Duration.zero,
         minimumSize: Size(48, controlHeight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      ),
+      ).copyWith(foregroundBuilder: _focusLayer),
     ),
   );
   final text = theme.textTheme;
@@ -232,7 +298,7 @@ class WeekNumber extends StatelessWidget {
       message: Dates(context).l10n.weekNumberLabel(number),
       child: Text(
         '$number',
-        style: const TextStyle(color: secondaryInk, fontSize: 11),
+        style: const TextStyle(color: secondaryInk, fontSize: 12),
       ),
     ),
   );
@@ -243,7 +309,7 @@ String eventTitle(CalendarEvent event, AppLocalizations l10n) {
   return event.cancelled ? '${l10n.invitationCancelledLabel} · $title' : title;
 }
 
-class CalendarToggleTile extends StatelessWidget {
+class CalendarToggleTile extends StatefulWidget {
   const CalendarToggleTile({
     super.key,
     required this.title,
@@ -262,42 +328,64 @@ class CalendarToggleTile extends StatelessWidget {
   final EdgeInsetsGeometry? contentPadding;
 
   @override
+  State<CalendarToggleTile> createState() => _CalendarToggleTileState();
+}
+
+class _CalendarToggleTileState extends State<CalendarToggleTile> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
-    final width = checkbox ? 48.0 : 60.0;
-    final control = checkbox
+    final width = widget.checkbox ? 48.0 : 60.0;
+    final control = widget.checkbox
         ? Checkbox(
-            value: value,
-            onChanged: onChanged == null
+            value: widget.value,
+            onChanged: widget.onChanged == null
                 ? null
-                : (checked) => onChanged!(checked ?? false),
+                : (checked) => widget.onChanged!(checked ?? false),
           )
-        : Switch(value: value, onChanged: onChanged);
+        : Switch(value: widget.value, onChanged: widget.onChanged);
     return MergeSemantics(
       child: InkWell(
-        onTap: onChanged == null ? null : () => onChanged!(!value),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: scaledExtent(context, 48)),
-          child: Padding(
-            padding:
-                contentPadding ?? const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                if (leading case final marker?) ...[
-                  marker,
-                  const SizedBox(width: 14),
-                ],
-                Expanded(child: title),
-                const SizedBox(width: 10),
-                SizedBox(
-                  width: scaledExtent(context, width),
-                  height: scaledExtent(context, 48),
-                  child: FittedBox(
-                    child: SizedBox(width: width, height: 48, child: control),
-                  ),
+        onTap: widget.onChanged == null
+            ? null
+            : () => widget.onChanged!(!widget.value),
+        onFocusChange: (focused) => setState(() => _focused = focused),
+        child: Builder(
+          builder: (context) {
+            final row = ConstrainedBox(
+              constraints: BoxConstraints(minHeight: scaledExtent(context, 48)),
+              child: Padding(
+                padding:
+                    widget.contentPadding ??
+                    const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    if (widget.leading case final marker?) ...[
+                      marker,
+                      const SizedBox(width: 14),
+                    ],
+                    Expanded(child: widget.title),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: scaledExtent(context, width),
+                      height: scaledExtent(context, 48),
+                      child: FittedBox(
+                        child: ExcludeFocus(
+                          child: SizedBox(
+                            width: width,
+                            height: 48,
+                            child: control,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+            return _focused ? FocusOutline(child: row) : row;
+          },
         ),
       ),
     );
@@ -317,13 +405,33 @@ class CalendarMarker extends StatelessWidget {
         raw != null && RegExp(r'^#[\da-fA-F]{6}([\da-fA-F]{2})?$').hasMatch(raw)
         ? int.parse(raw.substring(1, 7), radix: 16)
         : null;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: hex == null ? Colors.white : Color(0xff000000 | hex),
-        shape: BoxShape.circle,
-        border: Border.all(color: ink),
+    return Semantics(
+      label: calendar.name,
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border(
+            top: const BorderSide(color: ink),
+            left: const BorderSide(color: ink),
+            right: const BorderSide(color: ink),
+            bottom: BorderSide(
+              color: hex == null ? ink : Color(0xff000000 | hex),
+              width: 2,
+            ),
+          ),
+        ),
+        child: Text(
+          calendar.markerText,
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: size < 12 ? 12 : size,
+            height: 1.05,
+            color: ink,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
       ),
     );
   }

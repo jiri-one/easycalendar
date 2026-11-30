@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
+import 'package:xml/xml_events.dart';
 
 import '../core/calendar.dart';
+import '../core/calendar_file.dart';
+import '../core/icalendar.dart';
 import '../core/invitation.dart';
 import '../core/event_edit.dart' show randomCalendarUid;
 
@@ -162,7 +166,8 @@ class CalDavClient {
 
   Uri _resolve(Uri base, String href) {
     final uri = base.resolve(href);
-    if (!uri.hasAuthority ||
+    if ((uri.scheme != 'http' && uri.scheme != 'https') ||
+        !uri.hasAuthority ||
         uri.origin != account.url.origin ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment) {
@@ -195,10 +200,11 @@ class CalDavClient {
         request.headers['Content-Type'] = 'text/calendar; charset=utf-8';
         request.bodyBytes = calendarBody;
       }
-      final response = await _http
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(const Duration(seconds: 20));
+      final response = await _sendBounded(
+        _http,
+        request,
+        method == 'GET' ? maxCalendarBytes : 32 * 1024 * 1024,
+      ).timeout(const Duration(seconds: 20));
       final target = response.headers['location'];
       if (redirectsAllowed &&
           const [301, 302, 303, 307, 308].contains(response.statusCode) &&
@@ -238,16 +244,8 @@ class CalDavClient {
     }
     try {
       final bytes = response.bodyBytes;
-      try {
-        return (actual, DavMultiStatus.parse(utf8.decode(bytes)));
-      } on FormatException {
-        if (operation != 'calendar-multiget') rethrow;
-        // Isolate invalid iCalendar bytes without replacing them in the cache.
-        final escaped = String.fromCharCodes(
-          bytes.map((byte) => byte < 128 ? byte : 0xe000 + byte),
-        );
-        return (actual, DavMultiStatus.parse(escaped, byteEscaped: true));
-      }
+      final multiget = operation == 'calendar-multiget';
+      return (actual, await Isolate.run(() => _parseDav(bytes, multiget)));
     } on XmlException {
       throw DavFailure(operation);
     } on FormatException {
@@ -334,7 +332,9 @@ class CalDavClient {
     }
     final result = await _homes(base, root);
     if (result != null) return result;
-    if (base.path == '/.well-known/caldav') return [];
+    if (base.path == '/.well-known/caldav') {
+      throw const DavFailure('calendar discovery');
+    }
     return _discoverWellKnown();
   }
 
@@ -344,7 +344,8 @@ class CalDavClient {
       _discoveryProperties,
       0,
     );
-    return await _homes(base, root) ?? [];
+    return await _homes(base, root) ??
+        (throw const DavFailure('calendar discovery'));
   }
 
   Future<List<CalendarInfo>?> _homes(Uri base, DavMultiStatus root) async {
@@ -359,6 +360,9 @@ class CalDavClient {
     for (final home in homes) {
       final (actual, listing) = await _props(home, _discoveryProperties, 1);
       for (final item in listing.entries) {
+        if (item.status != null && item.status != 200) {
+          throw DavFailure('calendar discovery', status: item.status);
+        }
         final calendar = _calendar(actual, item);
         if (calendar != null) calendars[calendar.href] = calendar;
       }
@@ -758,14 +762,49 @@ class CalDavClient {
     });
   }
 
-  Future<CalendarResource?> getResource(Uri calendar, Uri href) async {
+  Future<CalendarResource?> getResource(Uri calendar, Uri href) =>
+      _getResource(calendar, href);
+
+  Future<CalendarResource?> getResourceForWrite(Uri calendar, Uri href) =>
+      _getResource(calendar, href, verifyEtag: true);
+
+  Future<CalendarResource?> _getResource(
+    Uri calendar,
+    Uri href, {
+    bool verifyEtag = false,
+  }) async {
     _resourceHref(calendar, calendar, href.toString());
-    final (_, response) = await _request('GET', href, redirectsAllowed: false);
+    final (_, response) = await _request(
+      'GET',
+      href,
+      headers: {'Accept-Encoding': 'identity'},
+      redirectsAllowed: false,
+    );
     if (response.statusCode == 404 || response.statusCode == 410) return null;
-    final etag = response.headers['etag'];
-    if (response.statusCode != 200 || etag == null || etag.isEmpty) {
+    if (response.statusCode != 200) {
       throw DavFailure('calendar object', status: response.statusCode);
     }
+    final etag = response.headers['etag'];
+    if (verifyEtag) {
+      final (base, properties) = await _props(href, '<D:getetag/>', 0);
+      final entries = properties.entries.where(
+        (entry) => _resolve(base, entry.href) == href,
+      );
+      final authoritative = entries.singleOrNull
+          ?.property(dav, 'getetag')
+          ?.innerText
+          .trim();
+      if (!ResourcePrecondition.usableEtag(authoritative)) {
+        throw const UnusableResourceEtag();
+      }
+      if (authoritative != etag) {
+        // A changed validator can also mean the resource changed after GET.
+        final current = (await multiget(calendar, [href]))[href];
+        if (current != null) ResourcePrecondition.existing(current);
+        return current;
+      }
+    }
+    if (etag == null || etag.isEmpty) throw const UnusableResourceEtag();
     return CalendarResource.bytes(
       calendar: calendar,
       href: href,
@@ -813,6 +852,61 @@ class CalDavClient {
       throw DavFailure('DELETE', status: response.statusCode);
     }
   }
+}
+
+Future<http.Response> _sendBounded(
+  http.Client client,
+  http.Request request,
+  int limit,
+) async {
+  final response = await client.send(request);
+  final bytes = await readCalendarBytes(response.stream, limit);
+  return http.Response.bytes(
+    bytes,
+    response.statusCode,
+    headers: response.headers,
+  );
+}
+
+DavMultiStatus _parseDav(List<int> bytes, bool multiget) {
+  String raw;
+  var escaped = false;
+  try {
+    raw = utf8.decode(bytes);
+  } on FormatException {
+    if (!multiget) rethrow;
+    // Preserve invalid iCalendar bytes inside an otherwise usable multistatus.
+    raw = String.fromCharCodes(
+      bytes.map((byte) => byte < 128 ? byte : 0xe000 + byte),
+    );
+    escaped = true;
+  }
+  var depth = 0;
+  var nodes = 0;
+  for (final event in parseEvents(raw)) {
+    if (event is XmlStartElementEvent) {
+      if (++nodes > 250000) throw const CalendarInputLimit();
+      if (!event.isSelfClosing && ++depth > 32) {
+        throw const CalendarInputLimit();
+      }
+    } else if (event is XmlEndElementEvent) {
+      depth--;
+    }
+  }
+  final result = DavMultiStatus.parse(raw, byteEscaped: escaped);
+  if (multiget) {
+    for (final entry in result.entries) {
+      final calendar = entry.property(caldav, 'calendar-data')?.innerText;
+      if (calendar == null) continue;
+      final bytes = _calendarBytes(calendar, escaped);
+      try {
+        IcalDocument.parse(decodeIcalendar(bytes));
+      } on FormatException {
+        // Keep malformed resources available for recovery.
+      }
+    }
+  }
+  return result;
 }
 
 List<int> _calendarBytes(String text, bool escaped) {

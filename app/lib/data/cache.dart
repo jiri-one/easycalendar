@@ -12,9 +12,16 @@ class CalendarCache {
     final db = await databaseFactoryFfi.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onUpgrade: (db, old, _) async {
           if (old < 2) await _createPreferences(db);
+          if (old < 3) {
+            await db.execute(
+              'ALTER TABLE calendar ADD available INTEGER NOT NULL DEFAULT 1',
+            );
+            await db.execute('ALTER TABLE calendar ADD marker TEXT');
+            await _fillMarkers(db);
+          }
         },
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onCreate: (db, _) async {
@@ -32,6 +39,8 @@ CREATE TABLE calendar (
   color TEXT,
   read_only INTEGER NOT NULL,
   visible INTEGER NOT NULL DEFAULT 1,
+  available INTEGER NOT NULL DEFAULT 1,
+  marker TEXT,
   sync_token TEXT
 )''');
           await db.execute('''
@@ -105,8 +114,15 @@ CREATE TABLE resource (
     await _saveCalendars(tx, calendars);
   });
 
-  Future<void> saveCalendars(List<CalendarInfo> calendars) =>
-      _db.transaction((tx) => _saveCalendars(tx, calendars));
+  Future<void> saveCalendars(
+    List<CalendarInfo> calendars, {
+    bool authoritative = false,
+  }) => _db.transaction((tx) async {
+    if (authoritative) {
+      await tx.update('calendar', {'available': 0});
+    }
+    await _saveCalendars(tx, calendars);
+  });
 
   Future<void> _saveCalendars(
     Transaction tx,
@@ -118,7 +134,7 @@ CREATE TABLE resource (
         '''
 INSERT INTO calendar (href, name, color, read_only) VALUES (?, ?, ?, ?)
 ON CONFLICT(href) DO UPDATE SET name=excluded.name, color=excluded.color,
-read_only=excluded.read_only
+read_only=excluded.read_only, available=1
 ''',
         [
           calendar.href.toString(),
@@ -128,9 +144,61 @@ read_only=excluded.read_only
         ],
       );
     }
-    // Keep offline copies when a discovery result temporarily omits a calendar.
     await batch.commit(noResult: true);
+    await _fillMarkers(tx);
   }
+
+  static Future<void> _fillMarkers(DatabaseExecutor db) async {
+    final rows = await db.query(
+      'calendar',
+      columns: ['href', 'name', 'marker'],
+      orderBy: 'href',
+    );
+    final used = rows.map((row) => row['marker'] as String?).nonNulls.toSet();
+    for (final row in rows) {
+      if (row['marker'] != null) continue;
+      final prefix = defaultCalendarMarker(row['name'] as String);
+      var marker = prefix;
+      var suffix = 2;
+      while (!used.add(marker)) {
+        marker = '$prefix${suffix++}';
+      }
+      await db.update(
+        'calendar',
+        {'marker': marker},
+        where: 'href = ?',
+        whereArgs: [row['href']],
+      );
+    }
+  }
+
+  Future<CalendarInfo> setMarker(Uri href, String label) => _db.transaction((
+    tx,
+  ) async {
+    final marker = label.trim().toUpperCase();
+    if (!validCalendarMarker(marker)) {
+      throw const FormatException('Invalid calendar marker');
+    }
+    final used = await tx.query(
+      'calendar',
+      columns: ['href'],
+      where: 'marker = ? AND href != ?',
+      whereArgs: [marker, href.toString()],
+    );
+    if (used.isNotEmpty) {
+      throw const FormatException('Calendar marker already used');
+    }
+    final args = [href.toString()];
+    await tx.update(
+      'calendar',
+      {'marker': marker},
+      where: 'href = ?',
+      whereArgs: args,
+    );
+    return _calendar(
+      (await tx.query('calendar', where: 'href = ?', whereArgs: args)).single,
+    );
+  });
 
   Future<void> setVisible(Uri href, bool visible) async {
     await _db.update(
@@ -147,6 +215,8 @@ read_only=excluded.read_only
     color: row['color'] as String?,
     readOnly: row['read_only'] == 1,
     visible: row['visible'] == 1,
+    available: row['available'] == 1,
+    marker: row['marker'] as String?,
     syncToken: row['sync_token'] as String?,
   );
 

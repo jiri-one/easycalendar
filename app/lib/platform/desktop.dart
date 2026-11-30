@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,8 +8,11 @@ import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
+import '../core/calendar_file.dart';
 import '../core/calendar_time.dart';
 import '../core/calendar_preferences.dart';
+import '../core/icalendar.dart';
+import '../core/invitation.dart';
 import 'linux_time_zone.dart';
 
 const _channel = MethodChannel('easycalendar/desktop');
@@ -74,15 +78,127 @@ Future<String?> chooseCalendarFile({String? exportName}) =>
       exportName,
     );
 
+Future<({List<MeetingInvitation> invitations, List<IcalComponent> calendars})>
+readCalendarFile(String filename) => Isolate.run(() async {
+  final regular = await Process.run('test', ['-f', filename]);
+  if (regular.exitCode != 0) {
+    throw const FormatException('Expected a regular file');
+  }
+  final file = File(filename);
+  if (await file.length() > maxCalendarBytes) throw const CalendarInputLimit();
+  final bytes = await readCalendarBytes(file.openRead(), maxCalendarBytes);
+  final document = IcalDocument.parse(decodeIcalendar(bytes));
+  final invitations = fileInvitations(document);
+  final calendars = invitations.isEmpty
+      ? importCalendarDocument(document)
+      : <IcalComponent>[];
+  return (invitations: invitations, calendars: calendars);
+});
+
 Future<void> writeCalendarFile(String target, List<int> bytes) async {
   final staging = await Directory(path.dirname(target))
       .createTemp('.easycalendar-');
   try {
     final file = File(path.join(staging.path, 'export.ics'));
     await file.writeAsBytes(bytes, flush: true);
+    final previous = await FileStat.stat(target);
+    final mode = previous.type == FileSystemEntityType.file
+        ? previous.mode & 0x180
+        : 0x180;
+    final chmod = await Process.run('chmod', [
+      mode.toRadixString(8),
+      file.path,
+    ]);
+    if (chmod.exitCode != 0) {
+      throw const FileSystemException('Cannot secure calendar file');
+    }
     await file.rename(target);
   } finally {
     await staging.delete(recursive: true);
+  }
+}
+
+final _replyDirectoryName = RegExp(r'^easycalendar-reply-[a-zA-Z0-9]+$');
+const _draftLifetime = Duration(hours: 24);
+
+Future<void> cleanReplyDrafts(Directory runtime, {DateTime? now}) async {
+  final cutoff = (now ?? DateTime.now()).subtract(_draftLifetime);
+  await for (final entry in runtime.list(followLinks: false)) {
+    if (entry is! Directory ||
+        !_replyDirectoryName.hasMatch(path.basename(entry.path))) {
+      continue;
+    }
+    try {
+      if ((await entry.stat()).modified.isBefore(cutoff)) {
+        await entry.delete(recursive: true);
+      }
+    } on FileSystemException {
+      continue;
+    }
+  }
+}
+
+Future<void> cleanDesktopReplyDrafts() async {
+  final runtime = Platform.environment['XDG_RUNTIME_DIR'];
+  if (runtime == null || !path.isAbsolute(runtime)) return;
+  try {
+    await cleanReplyDrafts(Directory(runtime));
+  } on FileSystemException {
+    return;
+  }
+}
+
+String _mailtoEncode(String value) =>
+    Uri.encodeComponent(value).replaceAllMapped(
+      RegExp(r"[!'()*]"),
+      (match) => '%${match[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
+    );
+
+Future<void> composeCalendarReply(
+  String recipient,
+  String subject,
+  String body,
+  String reply, {
+  Directory? runtime,
+  String executable = 'xdg-email',
+}) async {
+  if (mailbox(recipient) != recipient || recipient.contains("'")) {
+    throw const FormatException('Mail composer cannot represent this address');
+  }
+  final location = runtime?.path ?? Platform.environment['XDG_RUNTIME_DIR'];
+  if (location == null || !path.isAbsolute(location)) {
+    throw const FileSystemException('Desktop runtime directory unavailable');
+  }
+  final canonical = await Directory(location).resolveSymbolicLinks();
+  if (canonical.contains(RegExp(r"[',\r\n]"))) {
+    throw const FileSystemException(
+      'Mail composer cannot represent the runtime path',
+    );
+  }
+  runtime = Directory(canonical);
+  await cleanReplyDrafts(runtime);
+  final directory = await runtime.createTemp('easycalendar-reply-');
+  final file = path.join(directory.path, 'invite.ics');
+  final at = recipient.lastIndexOf('@');
+  final local = _mailtoEncode(recipient.substring(0, at));
+  final domain = _mailtoEncode(recipient.substring(at + 1));
+  final encodedSubject = _mailtoEncode(
+    subject.replaceAll(RegExp(r'[\r\n]'), ' '),
+  );
+  final encodedBody = _mailtoEncode(
+    body.replaceAll(RegExp(r'\r\n|\r|\n'), '\r\n'),
+  );
+  final mailto =
+      'mailto:$local@$domain?subject=$encodedSubject&body=$encodedBody';
+  try {
+    await writeCalendarFile(file, encodeIcalendar(reply));
+    final result = await Process.run(executable, ['--attach', file, mailto]);
+    if (result.exitCode != 0) {
+      throw const FileSystemException('Mail composer failed');
+    }
+  } catch (_) {
+    await directory.delete(recursive: true);
+    rethrow;
   }
 }
 

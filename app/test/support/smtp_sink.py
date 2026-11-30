@@ -24,7 +24,7 @@ def receive(listener, context, mode):
             line = line.rstrip(b"\r\n")
             if data or line.startswith(b"From:"):
                 if line == b".":
-                    send(b"250 captured in memory")
+                    send(b"250 captured in memory" if mode == "tls" else b"252 p\xc5\x99ijato")
                     break
                 data.append(line)
             elif line.startswith(b"EHLO"):

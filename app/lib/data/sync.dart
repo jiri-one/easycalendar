@@ -12,12 +12,10 @@ class CalendarSync {
 
   Future<void> run() async {
     final discovered = await client.discover();
-    if (discovered.isEmpty) throw const DavFailure('calendar discovery');
-    await cache.saveCalendars(discovered);
-    final active = discovered.map((calendar) => calendar.href).toSet();
+    await cache.saveCalendars(discovered, authoritative: true);
     DavFailure? firstFailure;
     for (final calendar in await cache.calendars()) {
-      if (!active.contains(calendar.href)) continue;
+      if (!calendar.available) continue;
       try {
         await syncCalendar(calendar);
       } on DavFailure catch (error) {

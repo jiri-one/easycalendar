@@ -1,6 +1,17 @@
 import 'dart:convert';
 
+const maxCalendarBytes = 8 * 1024 * 1024;
+const maxCalendarLine = 256 * 1024;
+const _maxCalendarLines = 150000;
+const _maxCalendarComponents = 16000;
+const _maxCalendarDepth = 16;
+
+class CalendarInputLimit implements Exception {
+  const CalendarInputLimit();
+}
+
 String decodeIcalendar(List<int> bytes) {
+  if (bytes.length > maxCalendarBytes) throw const CalendarInputLimit();
   final bom =
       bytes.length >= 3 &&
       bytes[0] == 0xef &&
@@ -279,13 +290,19 @@ class IcalDocument extends IcalNode {
       root.add(const IcalLiteral('\uFEFF'));
       raw = raw.substring(1);
     }
+    if (raw.length > maxCalendarBytes) throw const CalendarInputLimit();
     final stack = <(IcalProperty, List<IcalNode>)>[];
+    var components = 0;
     List<IcalNode> current() => stack.isEmpty ? root : stack.last.$2;
     for (final line in _logicalLines(raw)) {
       final property = IcalProperty._parse(line);
       if (property == null) {
         current().add(IcalLiteral(line));
       } else if (property.name == 'BEGIN') {
+        if (++components > _maxCalendarComponents ||
+            stack.length >= _maxCalendarDepth) {
+          throw const CalendarInputLimit();
+        }
         stack.add((property, []));
       } else if (property.name == 'END' &&
           stack.isNotEmpty &&
@@ -335,12 +352,17 @@ class IcalDocument extends IcalNode {
 Iterable<String> _logicalLines(String raw) sync* {
   final breaks = RegExp(r'\r\n|\r|\n');
   var start = 0;
+  var count = 0;
   for (final match in breaks.allMatches(raw)) {
     final next = match.end;
+    if (++count > _maxCalendarLines || next - start > maxCalendarLine) {
+      throw const CalendarInputLimit();
+    }
     if (next < raw.length && (raw[next] == ' ' || raw[next] == '\t')) continue;
     yield raw.substring(start, next);
     start = next;
   }
+  if (raw.length - start > maxCalendarLine) throw const CalendarInputLimit();
   if (start < raw.length) yield raw.substring(start);
 }
 

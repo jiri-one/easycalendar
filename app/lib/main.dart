@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +19,7 @@ import 'core/invitation.dart';
 import 'data/account_service.dart';
 import 'data/cache.dart';
 import 'data/reply_mail.dart';
+import 'data/smtp_credentials.dart';
 import 'l10n/app_localizations.dart';
 import 'platform/desktop.dart';
 import 'ui/account_screen.dart';
@@ -31,6 +31,7 @@ import 'ui/invitation_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   setDesktopHandlers();
+  unawaited(cleanDesktopReplyDrafts());
   final (desktop, zone, _) = await (
     DesktopAppearance.read(),
     systemZone(),
@@ -237,6 +238,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
     const DesktopPasswords(),
     _http,
   );
+  late final _smtp = SmtpCredentials(widget.cache, const DesktopPasswords());
   Timer? _timer;
   Account? _account;
   Set<String> _principalAddresses = {};
@@ -315,6 +317,14 @@ class _CalendarRootState extends State<_CalendarRoot> {
     } catch (_) {}
   }
 
+  Set<String> get _addresses => {
+    ..._principalAddresses,
+    for (final address in (_preferences['calendarAliases'] ?? '').split(
+      RegExp(r'[,\s]+'),
+    ))
+      if (mailbox(address) case final valid?) valid.toLowerCase(),
+  };
+
   Future<bool> _deliverReply(
     ReplyDelivery delivery,
     String recipient,
@@ -326,10 +336,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       case ReplyDelivery.ask:
         return false;
       case ReplyDelivery.smtp:
-        final settings = SmtpSettings(_preferences);
-        final password = settings.username.isEmpty
-            ? null
-            : await const DesktopPasswords().read('reply-smtp');
+        final (:settings, :password) = await _smtp.read();
         await sendReply(
           settings,
           password,
@@ -348,29 +355,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
         await writeCalendarFile(filename, encodeIcalendar(reply));
         return true;
       case ReplyDelivery.thunderbird:
-        final directory = await Directory.systemTemp.createTemp(
-          'easycalendar-reply-',
-        );
-        final file = File(path.join(directory.path, 'invite.ics'));
-        try {
-          await file.writeAsBytes(encodeIcalendar(reply), flush: true);
-          final result = await Process.run('xdg-email', [
-            '--subject',
-            subject.replaceAll(RegExp(r'[\r\n]'), ' '),
-            '--body',
-            body,
-            '--attach',
-            file.path,
-            Uri(scheme: 'mailto', path: recipient).toString(),
-          ]);
-          if (result.exitCode != 0) {
-            throw const FileSystemException('Mail composer failed');
-          }
-          return true;
-        } on Exception {
-          await directory.delete(recursive: true);
-          rethrow;
-        }
+        await composeCalendarReply(recipient, subject, body, reply);
+        return true;
     }
   }
 
@@ -581,13 +567,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
     return CalendarScreen(
       key: _screen,
       invitations: InvitationActions(
-        addresses: {
-          ..._principalAddresses,
-          for (final address in (_preferences['calendarAliases'] ?? '').split(
-            RegExp(r'[,\s]+'),
-          ))
-            if (mailbox(address) case final valid?) valid.toLowerCase(),
-        },
+        addresses: _addresses,
         find: (invitation) async {
           await _addressLookup;
           return _service.write(
@@ -617,23 +597,27 @@ class _CalendarRootState extends State<_CalendarRoot> {
         ),
         deliver: _deliverReply,
         mailPreferences: (values, password) async {
-          if (password != null) {
-            await const DesktopPasswords().write('reply-smtp', password);
-          }
-          await widget.preferences.save(values);
+          await _smtp.save(values, password);
+          await widget.preferences.load();
           if (mounted) setState(() {});
         },
       ),
       createCalendar: (name) => _write(_service.createCalendar(account, name)),
       setCalendarVisibility: _setCalendarVisibility,
+      setCalendarMarker: (calendar, marker) =>
+          _write(widget.cache.setMarker(calendar, marker)),
       updateCalendar: (shown, name, color) =>
           _write(_service.updateCalendar(account, shown, name, color)),
-      importFile: (calendar, bytes, choose) => _write(
+      importFile: (calendar, objects, choose, drop) => _write(
         _service.write(
           account,
           widget.zone,
-          (writer) =>
-              writer.importFile(calendar, bytes, chooseCollision: choose),
+          (writer) => writer.importObjects(
+            calendar,
+            objects,
+            chooseCollision: choose,
+            dropParticipants: drop,
+          ),
         ),
         remember: calendar,
       ),
@@ -659,6 +643,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
             account,
             widget.zone,
             (writer) => writer.edit(source, patch, scope, overwrite: overwrite),
+            addresses: _addresses,
           ),
         ),
       ),

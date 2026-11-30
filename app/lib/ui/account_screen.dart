@@ -24,6 +24,8 @@ String calendarErrorText(AppLocalizations l, CalendarError error) =>
       CalendarError.noPassword => l.missingPassword,
       CalendarError.storage => l.storageError,
       CalendarError.unsupportedEdit => l.unsupportedEdit,
+      CalendarError.unusableEtag => l.unusableEtag,
+      CalendarError.inputLimit => l.calendarInputLimit,
       CalendarError.writeNeedsSync => l.writeNeedsSync,
     };
 

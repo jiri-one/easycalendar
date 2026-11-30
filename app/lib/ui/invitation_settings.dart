@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/invitation.dart';
 import '../data/reply_mail.dart';
+import '../data/smtp_credentials.dart';
 import 'calendar_display.dart';
 import 'event_reminders.dart';
 import 'invitation_dialog.dart';
@@ -22,6 +23,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
   Map<String, String>? _values;
   bool _saving = false;
   bool? _saved;
+  bool _passwordRequired = false;
 
   @override
   void didChangeDependencies() {
@@ -46,6 +48,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
     setState(() {
       _saving = true;
       _saved = null;
+      _passwordRequired = false;
     });
     try {
       if (addresses.any((value) => mailbox(value) == null)) {
@@ -69,6 +72,13 @@ class _InvitationSettingsState extends State<InvitationSettings> {
       }, _password.text.isEmpty ? null : _password.text);
       _password.clear();
       if (mounted) setState(() => _saved = true);
+    } on SmtpPasswordRequired {
+      if (mounted) {
+        setState(() {
+          _saved = false;
+          _passwordRequired = true;
+        });
+      }
     } on Exception {
       if (mounted) setState(() => _saved = false);
     } finally {
@@ -159,6 +169,8 @@ class _InvitationSettingsState extends State<InvitationSettings> {
               decoration: InputDecoration(
                 labelText: l.password,
                 helperText: l.smtpPasswordHelp,
+                helperMaxLines: 3,
+                errorText: _passwordRequired ? l.smtpPasswordRequired : null,
               ),
             ),
             field(

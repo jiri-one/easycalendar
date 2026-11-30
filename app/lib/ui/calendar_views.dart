@@ -241,9 +241,14 @@ class _StripItem {
   final int lane;
 }
 
-List<_StripItem> _lanes(DateTime first, List<CalendarEvent> events) {
+({List<_StripItem> items, List<int> counts}) _lanes(
+  DateTime first,
+  List<CalendarEvent> events,
+  int limit,
+) {
   final days = List.generate(7, (i) => shiftDays(first, i));
   final items = <_StripItem>[];
+  final counts = List.filled(7, 0);
   final lanes = <int>[];
   final ordered = [...events]
     ..sort((a, b) {
@@ -254,16 +259,20 @@ List<_StripItem> _lanes(DateTime first, List<CalendarEvent> events) {
     final from = days.indexWhere((day) => onDay(event, day));
     if (from < 0) continue;
     final to = days.lastIndexWhere((day) => onDay(event, day));
+    for (var i = from; i <= to; i++) {
+      counts[i]++;
+    }
     final mask = ((1 << (to - from + 1)) - 1) << from;
     var lane = lanes.indexWhere((occupied) => occupied & mask == 0);
     if (lane < 0) {
+      if (lanes.length == limit) continue;
       lane = lanes.length;
       lanes.add(0);
     }
     lanes[lane] |= mask;
     items.add(_StripItem(event, from, to, lane));
   }
-  return items;
+  return (items: items, counts: counts);
 }
 
 class _DayStrip extends StatelessWidget {
@@ -294,7 +303,6 @@ class _DayStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final month = onSelect != null;
-    final items = _lanes(first, events);
     final dates = Dates(context);
     final itemHeight = scaledExtent(context, 24);
     final header = month ? scaledExtent(context, 32) : 6.0;
@@ -305,8 +313,16 @@ class _DayStrip extends StatelessWidget {
           1,
           8,
         );
-        final overflow = items.any((item) => item.lane >= lastLane);
+        final (:items, :counts) = _lanes(first, events, lastLane);
+        final overflow =
+            counts.reduce((a, b) => a + b) >
+            items.fold(0, (sum, item) => sum + item.to - item.from + 1);
         final visible = overflow && lastLane > 1 ? lastLane - 1 : lastLane;
+        for (final item in items.where((item) => item.lane < visible)) {
+          for (var i = item.from; i <= item.to; i++) {
+            counts[i]--;
+          }
+        }
         return Stack(
           children: [
             Positioned.fill(
@@ -342,15 +358,7 @@ class _DayStrip extends StatelessWidget {
               ),
             if (overflow)
               for (var i = 0; i < 7; i++)
-                if (items
-                        .where(
-                          (item) =>
-                              item.lane >= visible &&
-                              i >= item.from &&
-                              i <= item.to,
-                        )
-                        .length
-                    case final int more when more > 0)
+                if (counts[i] case final more when more > 0)
                   Positioned(
                     left: i * width + 5,
                     bottom: 2,
@@ -429,8 +437,6 @@ class _DayBackground extends StatelessWidget {
             ? Colors.white
             : active
             ? rule
-            : outside
-            ? wash
             : Colors.white,
         border: const Border(
           top: BorderSide(color: rule),
@@ -461,7 +467,11 @@ class _DayBackground extends StatelessWidget {
                     ),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
-                    textStyle: controlText(context, 14, FontWeight.w700),
+                    textStyle: controlText(
+                      context,
+                      14,
+                      outside && !current ? FontWeight.w400 : FontWeight.w700,
+                    ),
                   ),
                   child: Text('${day.day}', semanticsLabel: dates.fullDay(day)),
                 ),
@@ -504,6 +514,20 @@ class _DayEvents extends StatefulWidget {
 
 class _DayEventsState extends State<_DayEvents> {
   CalendarEvent? _selected;
+  int _page = 0;
+  static const _pageSize = 30;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _step(int delta) {
+    setState(() => _page += delta);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -511,7 +535,10 @@ class _DayEventsState extends State<_DayEvents> {
     if (_selected case final event?) {
       return EventDetails(event, widget.today, onEdit: widget.onEdit);
     }
+    final first = _page * _pageSize;
+    final last = math.min(first + _pageSize, widget.events.length);
     return SingleChildScrollView(
+      controller: _scroll,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -535,7 +562,26 @@ class _DayEventsState extends State<_DayEvents> {
             ),
           ),
           const Divider(height: 1),
-          for (final event in widget.events)
+          if (widget.events.length > _pageSize)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: dates.l10n.previousPage,
+                  onPressed: _page == 0 ? null : () => _step(-1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Text('${first + 1}–$last / ${widget.events.length}'),
+                IconButton(
+                  tooltip: dates.l10n.nextPage,
+                  onPressed: last == widget.events.length
+                      ? null
+                      : () => _step(1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+          for (final event in widget.events.getRange(first, last))
             EventRow(event, onPressed: () => setState(() => _selected = event)),
         ],
       ),
@@ -623,7 +669,7 @@ class _WeekViewState extends State<WeekView> {
     final barHeight =
         (12 +
                 scaledExtent(context, 24) *
-                    (_lanes(widget.first, bars).fold(
+                    (_lanes(widget.first, bars, 3).items.fold(
                       0,
                       (count, item) => math.max(count, item.lane + 1),
                     )).clamp(0, 3))
@@ -664,7 +710,7 @@ class _WeekViewState extends State<WeekView> {
                     child: Text(
                       dates.l10n.allDay,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 11, color: secondaryInk),
+                      style: const TextStyle(fontSize: 12, color: secondaryInk),
                     ),
                   ),
                 ),
@@ -803,6 +849,7 @@ class _WeekViewState extends State<WeekView> {
                                       onDay(event, days[i]),
                                 ),
                                 onEvent: widget.onEvent,
+                                onEdit: widget.onEdit,
                               ),
                             ),
                         ],
@@ -845,34 +892,48 @@ class _TimedItem {
   static int _minute(DateTime date) => date.hour * 60 + date.minute;
 }
 
-List<_TimedItem> _timedLanes(Iterable<CalendarEvent> events, DateTime day) {
-  final items = events.map((event) => _TimedItem(event, day)).toList()
+({List<_TimedItem> items, Map<int, int> overflow}) _timedLanes(
+  Iterable<CalendarEvent> events,
+  DateTime day,
+  int maxLanes,
+) {
+  final ordered = events.map((event) => _TimedItem(event, day)).toList()
     ..sort((a, b) => a.start.compareTo(b.start));
+  final items = <_TimedItem>[];
+  final overflow = <int, int>{};
   final ends = <int>[];
   var blockStart = 0;
   var blockEnd = 0;
-  for (var i = 0; i < items.length; i++) {
-    final item = items[i];
+  for (final item in ordered) {
     if (item.start >= blockEnd && ends.isNotEmpty) {
-      for (var j = blockStart; j < i; j++) {
+      for (var j = blockStart; j < items.length; j++) {
         items[j].lanes = ends.length;
       }
       ends.clear();
-      blockStart = i;
+      blockStart = items.length;
     }
     final lane = ends.indexWhere((end) => end <= item.start);
     item.lane = lane < 0 ? ends.length : lane;
+    if (item.lane == maxLanes) {
+      overflow.update(
+        item.start ~/ 60,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+      continue;
+    }
     if (lane < 0) {
       ends.add(item.layoutEnd);
     } else {
       ends[lane] = item.layoutEnd;
     }
-    blockEnd = ends.reduce(math.max);
+    items.add(item);
+    blockEnd = math.max(blockEnd, item.layoutEnd);
   }
   for (var j = blockStart; j < items.length; j++) {
     items[j].lanes = ends.length;
   }
-  return items;
+  return (items: items, overflow: overflow);
 }
 
 class _HourColumn extends StatelessWidget {
@@ -883,6 +944,7 @@ class _HourColumn extends StatelessWidget {
     required this.events,
     required this.onEvent,
     this.selection,
+    this.onEdit,
     this.canDrag = false,
   });
 
@@ -891,15 +953,17 @@ class _HourColumn extends StatelessWidget {
   final DateTime now;
   final Iterable<CalendarEvent> events;
   final EventTap onEvent;
+  final ValueChanged<CalendarEvent>? onEdit;
   final (int, int)? selection;
   final bool canDrag;
 
   @override
   Widget build(BuildContext context) {
-    final items = _timedLanes(events, day);
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth;
+        final (:items, :overflow) = _timedLanes(events, day, 3);
+        final eventWidth = overflow.isEmpty ? width : width * .68;
         double y(int minutes) => minutes * hourHeight / 60;
         return Stack(
           children: [
@@ -930,9 +994,9 @@ class _HourColumn extends StatelessWidget {
               ),
             for (final item in items)
               Positioned(
-                left: width * item.lane / item.lanes + 2,
+                left: eventWidth * item.lane / item.lanes + 2,
                 top: y(item.start) + 1,
-                width: math.max(1, width / item.lanes - 4),
+                width: math.max(1, eventWidth / item.lanes - 4),
                 height: math.max(
                   scaledExtent(context, 18),
                   y(item.layoutEnd - item.start) - 2,
@@ -944,6 +1008,32 @@ class _HourColumn extends StatelessWidget {
                   showTime: true,
                   vertical: true,
                   canDrag: canDrag,
+                ),
+              ),
+            for (final MapEntry(key: hour, value: count) in overflow.entries)
+              Positioned(
+                left: eventWidth,
+                right: 1,
+                top: y(hour * 60) + 1,
+                child: Builder(
+                  builder: (anchor) => TextButton(
+                    style: TextButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 1),
+                      minimumSize: Size(0, scaledExtent(context, 20)),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => calendarPopover(
+                      anchor,
+                      _DayEvents(
+                        day: day,
+                        today: dayOf(now),
+                        onEdit: onEdit,
+                        events: events.toList(),
+                      ),
+                    ),
+                    child: FittedBox(child: Text('+$count')),
+                  ),
                 ),
               ),
             if (day == dayOf(now))
@@ -1175,7 +1265,9 @@ class AgendaViewState extends State<AgendaView> {
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               child: Text(l.noEvents),
                             ),
-                          for (final event in items)
+                          for (final event in items.take(
+                            _DayEventsState._pageSize,
+                          ))
                             Builder(
                               builder: (anchor) => Column(
                                 children: [
@@ -1187,6 +1279,22 @@ class AgendaViewState extends State<AgendaView> {
                                   ),
                                   const Divider(height: 1),
                                 ],
+                              ),
+                            ),
+                          if (items.length > _DayEventsState._pageSize)
+                            Builder(
+                              builder: (anchor) => TextButton(
+                                onPressed: () => calendarPopover(
+                                  anchor,
+                                  _DayEvents(
+                                    day: day,
+                                    today: widget.today,
+                                    events: items,
+                                  ),
+                                ),
+                                child: Text(
+                                  '+${items.length - _DayEventsState._pageSize}',
+                                ),
                               ),
                             ),
                         ],

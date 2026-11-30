@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
+import '../core/calendar_zones.dart';
 import '../core/event_edit.dart';
 import '../core/event_mutation.dart';
 import '../core/icalendar.dart';
@@ -17,7 +19,10 @@ class EventMissing implements Exception {
 }
 
 class PartialCalendarWrite implements Exception {
-  const PartialCalendarWrite();
+  const PartialCalendarWrite({this.source, this.destination});
+
+  final Uri? source;
+  final Uri? destination;
 }
 
 class CalendarImportStopped implements Exception {
@@ -26,18 +31,30 @@ class CalendarImportStopped implements Exception {
 }
 
 class InvitationWrite {
-  const InvitationWrite(this.reply, {this.serverScheduled = false});
+  const InvitationWrite(
+    this.reply, {
+    this.serverScheduled = false,
+    this.serverFailure,
+  });
 
   final String? reply;
   final bool serverScheduled;
+  final String? serverFailure;
 }
 
 class EventWriter {
-  EventWriter(this.cache, this.client, this.zone, {this.now = DateTime.now});
+  EventWriter(
+    this.cache,
+    this.client,
+    this.zone, {
+    this.now = DateTime.now,
+    this.addresses = const {},
+  });
 
   final CalendarCache cache;
   final CalDavClient client;
   final tz.Location zone;
+  final Set<String> addresses;
   final DateTime Function() now;
 
   Future<void> create(EventDraft draft) async {
@@ -55,16 +72,35 @@ class EventWriter {
     List<int> bytes, {
     ChooseImportCollision? chooseCollision,
   }) async {
+    final objects = await Isolate.run(() => importCalendarObjects(bytes));
+    return importObjects(calendar, objects, chooseCollision: chooseCollision);
+  }
+
+  Future<int> importObjects(
+    Uri calendar,
+    List<IcalComponent> objects, {
+    ChooseImportCollision? chooseCollision,
+    bool dropParticipants = false,
+  }) async {
     await _writable(calendar);
-    final objects = importCalendarObjects(bytes);
     var completed = 0;
-    for (final object in objects) {
+    for (final input in objects) {
+      final object = dropParticipants
+          ? prepareImportedCalendar(input, dropParticipants: true)
+          : input;
+      final forCreate = prepareImportedCalendar(
+        object,
+        dropParticipants: false,
+      );
       try {
         final master = invitationMaster(object);
         final uid = eventUid(object)!;
         final existing = await client.findEvent(calendar, uid);
         if (existing == null) {
-          await _create(calendar, (_) => encodeIcalendar(object.serialize()));
+          await _create(
+            calendar,
+            (_) => encodeIcalendar(forCreate.serialize()),
+          );
         } else {
           final baseline = _invitationRoot(existing);
           final canUpdate = canUpdateFromImport(baseline, object);
@@ -82,13 +118,13 @@ class EventWriter {
               continue;
             case ImportChoice.update:
               if (!canUpdate) throw const ResourceConflict();
-              await _updateImported(existing, baseline, object);
+              await _updateImported(existing, baseline, forCreate);
             case ImportChoice.keepBoth:
               await _create(
                 calendar,
                 (newUid) => encodeIcalendar(
-                  object.withChildren([
-                    for (final node in object.children)
+                  forCreate.withChildren([
+                    for (final node in forCreate.children)
                       if (node is IcalComponent && node.name == 'VEVENT')
                         node.setting('UID', newUid)
                       else
@@ -112,23 +148,25 @@ class EventWriter {
     IcalComponent baseline,
     IcalComponent incoming,
   ) async {
-    final proposed = mergeImportedCalendar(baseline, incoming, zone);
+    final patch = InvitationPatch(
+      baseline,
+      mergeImportedCalendar(baseline, incoming, zone),
+    );
     for (var attempt = 0; attempt < 2; attempt++) {
-      final fresh = await client.getResource(existing.calendar, existing.href);
+      final fresh = await client.getResourceForWrite(
+        existing.calendar,
+        existing.href,
+      );
       if (fresh == null) throw const EventMissing();
       final document = fresh.parse();
       if (!document.wellFormed) {
         throw const FormatException('Invalid calendar object');
       }
       final root = document.calendars.single;
-      if (eventUid(root) != eventUid(incoming) ||
-          fresh.etag != existing.etag &&
-              invitationPatchConflict(baseline, proposed, root)) {
+      if (eventUid(root) != eventUid(incoming)) {
         throw const ResourceConflict();
       }
-      final changed = document
-          .replacing(root, mergeImportedCalendar(root, incoming, zone))
-          .serialize();
+      final changed = document.replacing(root, patch.apply(root)!).serialize();
       try {
         final written = await _replace(fresh, changed);
         await _refresh(fresh.calendar, fresh.href, written: written);
@@ -184,7 +222,9 @@ class EventWriter {
       }
     }
 
-    final matches = await Future.wait(calendars.map(locate));
+    final matches = await Future.wait(
+      calendars.where((calendar) => calendar.available).map(locate),
+    );
     final existing = matches.nonNulls.toList();
     if (existing.length > 1) throw const ResourceConflict();
     return existing.firstOrNull;
@@ -231,34 +271,19 @@ class EventWriter {
         target,
         (_) => encodeIcalendar(proposed!.serialize()),
       );
-      return _readInvitationDelivery(target, href, reply);
+      return _readInvitationDelivery(target, href, reply, message);
     }
 
+    final patch = InvitationPatch(root!, proposed, protectsSchedule: true);
     for (var attempt = 0; attempt < 2; attempt++) {
-      final fresh = await client.getResource(target, existing.href);
+      final fresh = await client.getResourceForWrite(target, existing.href);
       if (fresh == null) throw const EventMissing();
       final document = fresh.parse();
       if (!document.wellFormed) {
         throw const FormatException('Invalid calendar object');
       }
       final latest = document.calendars.single;
-      if (existing.etag != fresh.etag &&
-          invitationPatchConflict(
-            root!,
-            proposed,
-            latest,
-            protectsSchedule: true,
-          )) {
-        throw const ResourceConflict();
-      }
-      final changed = changeInvitation(
-        message,
-        latest,
-        action,
-        identity,
-        zone,
-        defaults,
-      );
+      final changed = patch.apply(latest);
       final raw = changed == null
           ? null
           : document.replacing(latest, changed).serialize();
@@ -268,7 +293,12 @@ class EventWriter {
           await _refresh(target, existing.href, written: null);
           return InvitationWrite(reply);
         }
-        return await _readInvitationDelivery(target, existing.href, reply);
+        return await _readInvitationDelivery(
+          target,
+          existing.href,
+          reply,
+          message,
+        );
       } on ResourceConflict {
         if (attempt == 1) rethrow;
       } on Exception catch (error) {
@@ -291,24 +321,45 @@ class EventWriter {
     Uri calendar,
     Uri href,
     String? reply,
+    MeetingInvitation message,
   ) async {
     try {
       final stored = await client.getResource(calendar, href);
       if (stored == null) throw const PartialCalendarWrite();
       await cache.applyWrite(calendar, {href: stored});
       final root = _invitationRoot(stored);
-      final serverStatus = root
-          .components('VEVENT')
-          .firstOrNull
+      if (reply == null) return const InvitationWrite(null);
+      final recurrence = message.recurrenceId;
+      final anchor = recurrence == null
+          ? null
+          : message.zones.date(recurrence, zone).instant();
+      final storedZones = CalendarZones(root);
+      final answered = root.components('VEVENT').where((node) {
+        final id = node.property('RECURRENCE-ID');
+        return (id == null ? null : storedZones.date(id, zone).instant()) ==
+            anchor;
+      }).singleOrNull;
+      final status = answered
           ?.property('ORGANIZER')
           ?.parameter('SCHEDULE-STATUS');
-      // DAViCal Go still tries implicit delivery and records its outcome here.
+      final codes = status
+          ?.split(',')
+          .map((code) => code.split(';').first.trim())
+          .toList();
+      final delivered = codes?.any(
+        (code) => code.startsWith('1.') || code.startsWith('2.'),
+      );
+      // Use client delivery only when no server result exists or every result is a rejection.
+      final failure =
+          codes != null &&
+          codes.isNotEmpty &&
+          codes.every(
+            (code) => RegExp(r'^[35]\.\d+(?:\.\d+)?$').hasMatch(code),
+          );
       return InvitationWrite(
         reply,
-        serverScheduled:
-            reply != null &&
-            serverStatus != null &&
-            serverStatus.split(';').first != '3.7',
+        serverScheduled: delivered == true || status != null && !failure,
+        serverFailure: failure ? codes.join(', ') : null,
       );
     } on Exception {
       throw const PartialCalendarWrite();
@@ -336,13 +387,19 @@ class EventWriter {
     var fresh = await _fresh(source);
     for (var attempt = 0; attempt < 2; attempt++) {
       ResourcePrecondition.existing(fresh);
-      final latest = EventResource(fresh, source, zone);
-      if ((!overwrite || attempt > 0) &&
+      final latest = EventResource(fresh, source, zone, addresses: addresses);
+      if (!overwrite &&
           fresh.etag != source.resource.etag &&
           baseline.conflicts(latest, patch, scope)) {
         throw const ResourceConflict();
       }
-      final result = latest.mutate(patch, scope, stamp, newUid: uid);
+      final result = latest.mutate(
+        patch,
+        scope,
+        stamp,
+        newUid: uid,
+        timingBaseline: overwrite ? baseline : null,
+      );
       var original = result.original;
       var next = result.next;
       if (patch != null && next == null && destination != calendar) {
@@ -375,25 +432,32 @@ class EventWriter {
         final previous = fresh;
         fresh = await _fresh(source);
         if (overwrite &&
-            EventResource(
-              previous,
-              source,
-              zone,
-            ).conflicts(EventResource(fresh, source, zone), patch, scope)) {
+            EventResource(previous, source, zone).conflicts(
+              EventResource(fresh, source, zone, addresses: addresses),
+              patch,
+              scope,
+            )) {
           rethrow;
         }
         continue;
       }
-      if (original == null) {
-        await cache.applyWrite(calendar, {href: null});
-      } else {
-        await _refresh(calendar, href, written: sourceWrite);
-      }
-      if (next != null) {
-        await _refresh(
-          destination,
-          _href(destination, uid),
-          written: destinationWrite,
+      try {
+        if (original == null) {
+          await cache.applyWrite(calendar, {href: null});
+        } else {
+          await _refresh(calendar, href, written: sourceWrite);
+        }
+        if (next != null) {
+          await _refresh(
+            destination,
+            _href(destination, uid),
+            written: destinationWrite,
+          );
+        }
+      } on Exception {
+        throw PartialCalendarWrite(
+          source: next == null ? null : href,
+          destination: next == null ? null : _href(destination, uid),
         );
       }
       return;
@@ -404,7 +468,7 @@ class EventWriter {
     final calendar = (await cache.calendars())
         .where((item) => item.href == href)
         .firstOrNull;
-    if (calendar == null || calendar.readOnly) {
+    if (calendar == null || !calendar.writable) {
       throw const UnsupportedEventEdit();
     }
   }
@@ -412,7 +476,7 @@ class EventWriter {
   Future<CalendarResource> _fresh(EventSource source) async {
     final calendar = source.resource.calendar;
     final href = source.resource.href;
-    final fresh = await client.getResource(calendar, href);
+    final fresh = await client.getResourceForWrite(calendar, href);
     if (fresh == null) {
       await cache.applyWrite(calendar, {href: null});
       throw const EventMissing();
@@ -491,42 +555,33 @@ class EventWriter {
     Uri href,
     String next,
   ) async {
-    // Prepare the destination first so a partial failure leaves a recoverable copy.
     final bytes = encodeIcalendar(next);
+    final partial = PartialCalendarWrite(source: fresh.href, destination: href);
     final String? etag;
     try {
       etag = await _insert(calendar, href, bytes);
     } on Exception catch (error) {
-      if (_uncertain(error)) throw const PartialCalendarWrite();
+      if (_uncertain(error)) throw partial;
       rethrow;
     }
     try {
       final changed = await _replace(fresh, original);
       return (changed, (etag, bytes));
-    } on Exception catch (error) {
-      if (_uncertain(error)) {
-        final CalendarResource? actual;
-        try {
-          actual = await client.getResource(fresh.calendar, fresh.href);
-        } on Exception {
-          throw const PartialCalendarWrite();
-        }
-        if (original == null && actual == null ||
-            actual != null && actual.raw == original) {
-          return (null, (etag, bytes));
-        }
-        if (actual?.etag != fresh.etag) throw const PartialCalendarWrite();
+    } catch (error) {
+      final status = error is DavFailure ? error.status : null;
+      // A reconciliation read can race an in-flight source write.
+      if (error is! ResourceConflict &&
+          (status == null || status < 400 || status >= 500 || status == 408)) {
+        throw partial;
       }
       try {
-        final created = await client.getResource(calendar, href);
+        final created = await client.getResourceForWrite(calendar, href);
         if (created != null) {
-          if (etag == null || created.etag != etag) {
-            throw const ResourceConflict();
-          }
+          if (etag == null || created.etag != etag) throw partial;
           await client.deleteResource(created);
         }
       } on Exception {
-        throw const PartialCalendarWrite();
+        throw partial;
       }
       rethrow;
     }

@@ -188,7 +188,7 @@ void main() {
     for (final tag in ['', '*', 'W/"abc"', '"abc", "xyz"']) {
       expect(
         () => ResourcePrecondition.existing(resource(tag)),
-        throwsStateError,
+        throwsA(isA<UnusableResourceEtag>()),
       );
     }
   });

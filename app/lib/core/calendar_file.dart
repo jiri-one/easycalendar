@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
@@ -5,8 +7,19 @@ import 'calendar_zones.dart';
 import 'icalendar.dart';
 import 'invitation.dart';
 
-List<IcalComponent> importCalendarObjects(List<int> bytes) {
-  final document = IcalDocument.parse(decodeIcalendar(bytes));
+Future<Uint8List> readCalendarBytes(Stream<List<int>> input, int limit) async {
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in input) {
+    if (chunk.length > limit - bytes.length) throw const CalendarInputLimit();
+    bytes.add(chunk);
+  }
+  return bytes.takeBytes();
+}
+
+List<IcalComponent> importCalendarObjects(List<int> bytes) =>
+    importCalendarDocument(IcalDocument.parse(decodeIcalendar(bytes)));
+
+List<IcalComponent> importCalendarDocument(IcalDocument document) {
   if (document.calendars.isEmpty ||
       document.children.any(
         (node) => switch (node) {
@@ -33,6 +46,13 @@ List<IcalComponent> importCalendarObjects(List<int> bytes) {
       }
       series.putIfAbsent(uid, () => []).add(event);
     }
+    final common = root.children
+        .where(
+          (child) => child is IcalComponent
+              ? child.name == 'VTIMEZONE'
+              : child is! IcalProperty || child.name != 'METHOD',
+        )
+        .toList();
     for (final events in series.values) {
       if (events
               .where((event) => event.property('RECURRENCE-ID') == null)
@@ -40,18 +60,7 @@ List<IcalComponent> importCalendarObjects(List<int> bytes) {
           1) {
         throw const FormatException('Calendar series has no unique master');
       }
-      objects.add(
-        root.withChildren([
-          for (final child in root.children)
-            if (child is IcalComponent)
-              if (child.name == 'VTIMEZONE' || events.contains(child))
-                child
-              else
-                ...const <IcalNode>[]
-            else if (child is! IcalProperty || child.name != 'METHOD')
-              child,
-        ]),
-      );
+      objects.add(root.withChildren([...common, ...events]));
     }
   }
   if (objects.isEmpty) {
@@ -59,6 +68,37 @@ List<IcalComponent> importCalendarObjects(List<int> bytes) {
   }
   return objects;
 }
+
+bool importHasParticipants(Iterable<IcalComponent> objects) => objects.any(
+  (root) => root
+      .components('VEVENT')
+      .any(
+        (node) =>
+            node.property('ORGANIZER') != null ||
+            node.property('ATTENDEE') != null,
+      ),
+);
+
+IcalComponent prepareImportedCalendar(
+  IcalComponent root, {
+  required bool dropParticipants,
+}) => root.withChildren([
+  for (final node in root.children)
+    if (node is IcalComponent && node.name == 'VEVENT')
+      node.withChildren([
+        for (final field in node.children)
+          if (field is IcalProperty &&
+              (field.name == 'ORGANIZER' || field.name == 'ATTENDEE'))
+            if (!dropParticipants)
+              clientScheduledParticipant(field, node.lineEnding)
+            else
+              ...const <IcalNode>[]
+          else
+            field,
+      ])
+    else
+      node,
+]);
 
 enum ImportChoice { update, keepBoth, skip }
 

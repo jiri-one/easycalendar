@@ -14,6 +14,7 @@ class CalendarFileDialog<T> extends StatefulWidget {
     required this.run,
     this.selected,
     this.filename,
+    this.withParticipants,
   });
 
   final String title;
@@ -22,6 +23,8 @@ class CalendarFileDialog<T> extends StatefulWidget {
   final Uri? selected;
   final String? filename;
   final Future<T?> Function(CalendarInfo) run;
+  final Future<T?> Function(CalendarInfo, bool dropParticipants)?
+  withParticipants;
 
   @override
   State<CalendarFileDialog<T>> createState() => _CalendarFileDialogState<T>();
@@ -32,6 +35,7 @@ class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>> {
       .indexWhere((item) => item.href == widget.selected)
       .clamp(0, widget.calendars.length - 1);
   bool _busy = false;
+  bool _dropParticipants = true;
   Object? _error;
 
   Future<void> _run() async {
@@ -40,7 +44,11 @@ class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>> {
       _error = null;
     });
     try {
-      final result = await widget.run(widget.calendars[_calendar]);
+      final calendar = widget.calendars[_calendar];
+      final import = widget.withParticipants;
+      final result = await (import == null
+          ? widget.run(calendar)
+          : import(calendar, _dropParticipants));
       if (!mounted) return;
       if (result != null) Navigator.pop(context, result);
     } catch (error) {
@@ -68,12 +76,24 @@ class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>> {
                   child: Text(filename, overflow: TextOverflow.ellipsis),
                 ),
               const SizedBox(height: 18),
-              selectField(
-                l.calendar,
-                _calendar,
-                widget.calendars.map((calendar) => calendar.name).toList(),
-                _busy ? null : (index) => setState(() => _calendar = index),
-              ),
+              selectField(l.calendar, _calendar, [
+                for (final calendar in widget.calendars)
+                  calendar.available
+                      ? calendar.name
+                      : '${calendar.name} · ${l.calendarUnavailable}',
+              ], _busy ? null : (index) => setState(() => _calendar = index)),
+              if (widget.withParticipants != null) ...[
+                const SizedBox(height: 14),
+                Text(l.importParticipantsNotice),
+                CalendarToggleTile(
+                  checkbox: true,
+                  title: Text(l.importDropParticipants),
+                  value: _dropParticipants,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _dropParticipants = value),
+                ),
+              ],
               if (_error case final error?)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),

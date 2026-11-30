@@ -5,6 +5,7 @@ import 'calendar_time.dart';
 import 'calendar_zones.dart';
 import 'event_edit.dart';
 import 'icalendar.dart';
+import 'invitation.dart' show calendarAddress;
 import 'recurrence.dart';
 
 class EventPatch {
@@ -39,6 +40,7 @@ class EventPatch {
     EventTimes times,
     tz.Location local, {
     bool exactTimes = false,
+    CalendarZones? zones,
   }) {
     if (names.any((name) => node.properties(name).length > 1)) {
       throw const UnsupportedEventEdit();
@@ -69,7 +71,7 @@ class EventPatch {
     if (endChanged ||
         exactTimes ||
         (startChanged && node.property('DURATION') != null)) {
-      node = _end(node, times, local);
+      node = _end(node, times, local, zones: zones);
     }
     if (ruleChanged) {
       if (node.properties('RRULE').length > 1) {
@@ -222,11 +224,16 @@ IcalComponent _start(IcalComponent node, EventTimes times) => node.setting(
   header: times.header('DTSTART', node.property('DTSTART')),
 );
 
-IcalComponent _end(IcalComponent node, EventTimes times, tz.Location local) {
+IcalComponent _end(
+  IcalComponent node,
+  EventTimes times,
+  tz.Location local, {
+  CalendarZones? zones,
+}) {
   if (!times.valid) throw const UnsupportedEventEdit();
   final startZone = times.tzid == null
       ? local
-      : resolveCalendarZone(times.tzid!);
+      : zones?.resolve(times.tzid!) ?? times.location(local);
   final zone = times.utc ? tz.UTC : startZone ?? local;
   final start = IcalDate(times.start, zone, allDay: times.allDay);
   final end = IcalDate(times.end, zone, allDay: times.allDay);
@@ -254,7 +261,11 @@ IcalComponent _end(IcalComponent node, EventTimes times, tz.Location local) {
     final utc = explicit.rawValue.endsWith('Z');
     final target = utc
         ? tz.UTC
-        : (zoneId == null ? local : resolveCalendarZone(zoneId));
+        : (zoneId == null
+              ? local
+              : zones?.resolve(zoneId) ??
+                    times.zones?.resolve(zoneId) ??
+                    resolveCalendarZone(zoneId));
     if (target == null) throw const UnsupportedEventEdit();
     endWall = wallClock(tz.TZDateTime.from(end.instant()!, target));
     format = EventTimes(
@@ -292,9 +303,13 @@ IcalComponent _stamp(
 }
 
 class EventResource {
-  EventResource(CalendarResource resource, EventSource source, this.local)
-    : document = resource.parse(),
-      anchor = source.anchor {
+  EventResource(
+    CalendarResource resource,
+    EventSource source,
+    this.local, {
+    this.addresses = const {},
+  }) : document = resource.parse(),
+       anchor = source.anchor {
     if (!document.wellFormed ||
         source.uid == null ||
         resource.href != source.resource.href) {
@@ -339,12 +354,27 @@ class EventResource {
   final IcalDocument document;
   final DateTime anchor;
   final tz.Location local;
+  final Set<String> addresses;
   late final IcalComponent root;
   late final CalendarZones _zones;
   late final IcalComponent master;
   late final IcalComponent? occurrence;
   late final List<(DateTime, IcalComponent)> overrides;
   late final IcalDate date;
+
+  IcalComponent _stampEvent(
+    IcalComponent node,
+    DateTime now, {
+    bool timing = false,
+    bool created = false,
+  }) {
+    final organizer =
+        node.property('ORGANIZER') ?? master.property('ORGANIZER');
+    final owner =
+        organizer == null ||
+        addresses.contains(calendarAddress(organizer.rawValue)?.toLowerCase());
+    return _stamp(node, now, timing: timing && owner, created: created);
+  }
 
   bool get _recurring =>
       overrides.isNotEmpty ||
@@ -363,7 +393,8 @@ class EventResource {
       .join('\u0000');
 
   bool conflicts(EventResource latest, EventPatch? patch, EditScope scope) {
-    if (patch == null && scope == EditScope.all) {
+    if (_removesResource(patch, scope) ||
+        latest._removesResource(patch, scope)) {
       return document.serialize() != latest.document.serialize();
     }
     if (_recurring != latest._recurring) return true;
@@ -417,6 +448,15 @@ class EventResource {
         patch.alarmsChanged && patch.overlappingAlarms(current);
   }
 
+  bool _removesResource(EventPatch? patch, EditScope scope) {
+    final fromStart =
+        scope == EditScope.following &&
+        anchor == date.instant() &&
+        _earlierRdates.isEmpty;
+    return (scope == EditScope.all || fromStart) &&
+        (patch == null || patch.before.calendar != patch.after.calendar);
+  }
+
   String get _overrideContents => overrides
       .where((item) => !item.$1.isBefore(anchor))
       .map((item) => item.$2.serialize())
@@ -427,11 +467,12 @@ class EventResource {
     EditScope scope,
     DateTime now, {
     String? newUid,
+    EventResource? timingBaseline,
   }) {
     final target = scope == EditScope.only ? occurrence ?? master : master;
     final zoneId = target.property('DTSTART')?.parameter('TZID');
     if (zoneId != null &&
-        resolveCalendarZone(zoneId) == null &&
+        _zones.resolve(zoneId) == null &&
         (scope != EditScope.all ||
             patch?.startChanged == true ||
             patch?.endChanged == true)) {
@@ -462,10 +503,12 @@ class EventResource {
       }
       if (patch.before.calendar != patch.after.calendar) _checkWholeObject();
       if (patch.startChanged && _recurring) _checkRanges();
-      final times = _seriesTimes(date, patch);
+      final times = timingBaseline == null
+          ? _seriesTimes(date, patch)
+          : timingBaseline._seriesTimes(timingBaseline.date, patch);
       final delta = times.start.difference(date.wall);
       var updated = _shiftDates(
-        patch.apply(master, times, local),
+        patch.apply(master, times, local, zones: _zones),
         delta,
         shiftUntil: !patch.ruleChanged,
         periodEndDelta: followsFromStart
@@ -479,7 +522,7 @@ class EventResource {
       final shifted = [
         for (final child in root.children)
           if (identical(child, master))
-            _stamp(
+            _stampEvent(
               updated,
               now,
               timing:
@@ -489,16 +532,16 @@ class EventResource {
             if (followsFromStart &&
                 identical(child, occurrence) &&
                 !patch.ruleChanged)
-              _stamp(
+              _stampEvent(
                 _shiftDates(
-                  patch.apply(child, patch.after.times, local),
+                  patch.apply(child, patch.after.times, local, zones: _zones),
                   delta,
                 ),
                 now,
                 timing: patch.startChanged || patch.endChanged,
               )
             else if (delta != Duration.zero)
-              _stamp(_shiftOverride(child, delta), now, timing: true)
+              _stampEvent(_shiftOverride(child, delta), now, timing: true)
             else
               child
           else
@@ -515,9 +558,9 @@ class EventResource {
     _checkRanges();
     _checkAnchor();
     if (scope == EditScope.only) {
-      return (original: _only(patch, now), next: null);
+      return (original: _only(patch, now, timingBaseline), next: null);
     }
-    return _following(patch, now, newUid);
+    return _following(patch, now, newUid, timingBaseline);
   }
 
   String _serialize(IcalComponent changed) =>
@@ -676,7 +719,7 @@ class EventResource {
     );
   }
 
-  String _only(EventPatch? patch, DateTime now) {
+  String _only(EventPatch? patch, DateTime now, EventResource? timingBaseline) {
     if (patch == null) {
       final template = _anchorProperty(
         master.setting('EXDATE', null),
@@ -697,7 +740,11 @@ class EventResource {
         final index = children.indexWhere((child) => child is IcalComponent);
         children.insert(index < 0 ? children.length : index, template);
       }
-      final updated = _stamp(master.withChildren(children), now, timing: true);
+      final updated = _stampEvent(
+        master.withChildren(children),
+        now,
+        timing: true,
+      );
       return _serialize(
         root.withChildren([
           for (final child in root.children)
@@ -720,13 +767,23 @@ class EventResource {
               child,
         ]);
     final times = occurrence == null
-        ? _seriesTimes(_pivot, patch, useRdate: true)
+        ? (timingBaseline ?? this)._seriesTimes(
+            (timingBaseline ?? this)._pivot,
+            patch,
+            useRdate: true,
+          )
         : patch.after.times;
     if (occurrence == null) {
       node = _anchorProperty(node, 'RECURRENCE-ID');
     }
-    node = _stamp(
-      patch.apply(node, times, local, exactTimes: occurrence == null),
+    node = _stampEvent(
+      patch.apply(
+        node,
+        times,
+        local,
+        zones: _zones,
+        exactTimes: occurrence == null,
+      ),
       now,
       timing: patch.startChanged || patch.endChanged,
     );
@@ -743,6 +800,7 @@ class EventResource {
     EventPatch? patch,
     DateTime now,
     String? newUid,
+    EventResource? timingBaseline,
   ) {
     if (patch?.typeChanged == true ||
         master.properties('RRULE').length > 1 ||
@@ -808,7 +866,14 @@ class EventResource {
     if (!keepsMaster && earlier.isNotEmpty) {
       final (start, property, value) = earlier.first;
       var header = 'DTSTART';
-      if (property.parameter('TZID') case final id?) header += ';TZID="$id"';
+      if (property.parameter('TZID') case final id?) {
+        header = EventTimes(
+          start.wall,
+          start.wall,
+          allDay: false,
+          tzid: id,
+        ).header('DTSTART');
+      }
       if (start.allDay) header += ';VALUE=DATE';
       final masterStart = master.property('DTSTART')!;
       final utc = value.endsWith('Z');
@@ -837,7 +902,7 @@ class EventResource {
       }
     }
     if (!keepsOld) _checkWholeObject();
-    final oldMaster = _stamp(pastMaster, now, timing: true);
+    final oldMaster = _stampEvent(pastMaster, now, timing: true);
     final oldRoot = root.withChildren([
       for (final child in root.children)
         if (identical(child, master))
@@ -850,7 +915,9 @@ class EventResource {
     final original = keepsOld ? _serialize(oldRoot) : null;
     if (patch == null) return (original: original, next: null);
 
-    final times = _seriesTimes(_pivot, patch);
+    final times = timingBaseline == null
+        ? _seriesTimes(_pivot, patch)
+        : timingBaseline._seriesTimes(timingBaseline._pivot, patch);
     final delta = times.start.difference(_pivot.wall);
     final futureRule = rule?.until?.isBefore(anchor) == true
         ? null
@@ -871,6 +938,7 @@ class EventResource {
         times,
         local,
         exactTimes: true,
+        zones: _zones,
       ),
       delta,
       shiftUntil: !patch.ruleChanged,
@@ -887,7 +955,7 @@ class EventResource {
         priorRule: futureRule,
       );
     }
-    final nextMaster = _stamp(prepared, now, timing: true, created: true);
+    final nextMaster = _stampEvent(prepared, now, timing: true, created: true);
     _validateRuleStart(nextMaster);
     final nextRoot = root.withChildren([
       for (final child in root.children)
@@ -897,10 +965,15 @@ class EventResource {
           if (overrides.any(
             (entry) => identical(entry.$2, child) && !entry.$1.isBefore(anchor),
           ))
-            _stamp(
+            _stampEvent(
               (identical(child, occurrence) && !patch.ruleChanged
                       ? _shiftDates(
-                          patch.apply(child, patch.after.times, local),
+                          patch.apply(
+                            child,
+                            patch.after.times,
+                            local,
+                            zones: _zones,
+                          ),
                           delta,
                         )
                       : _shiftOverride(child, delta))
@@ -1198,7 +1271,7 @@ class EventResource {
       return icalDateValue(parsed.wall.add(delta), allDay: true);
     }
     final tzid = property?.parameter('TZID');
-    if (tzid != null && resolveCalendarZone(tzid) == null) {
+    if (tzid != null && _zones.resolve(tzid) == null) {
       throw const UnsupportedEventEdit();
     }
     final wall = wallClock(tz.TZDateTime.from(parsed.instant()!, date.zone));

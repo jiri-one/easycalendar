@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -69,6 +68,7 @@ class CalendarScreen extends StatefulWidget {
     this.createCalendar,
     this.setCalendarVisibility,
     this.updateCalendar,
+    this.setCalendarMarker,
   });
 
   final EventIndex index;
@@ -84,8 +84,9 @@ class CalendarScreen extends StatefulWidget {
   final InvitationActions? invitations;
   final Future<int> Function(
     Uri calendar,
-    List<int> bytes,
+    List<IcalComponent> objects,
     ChooseImportCollision choose,
+    bool dropParticipants,
   )?
   importFile;
   final Future<CalendarInfo> Function(
@@ -94,6 +95,8 @@ class CalendarScreen extends StatefulWidget {
     String? color,
   )?
   updateCalendar;
+  final Future<CalendarInfo> Function(Uri calendar, String marker)?
+  setCalendarMarker;
   final Future<String> Function(Uri calendar)? exportCalendar;
   final Future<CalendarInfo> Function(String name)? createCalendar;
   final Future<void> Function(Uri calendar, bool visible)?
@@ -119,13 +122,13 @@ class CalendarScreenState extends State<CalendarScreen> {
   List<CalendarEvent> _visibleEvents = [];
   bool _windowTruncated = false;
   final _createButton = GlobalKey();
-  final _pendingDeletes = <_PendingDelete>[];
+  final _pendingChanges = <_PendingChange>[];
   final _commits = <Future<bool>>{};
   String? _operationError;
 
   List<CalendarInfo> get _writable => [
     for (final calendar in widget.calendars)
-      if (!calendar.readOnly) calendar,
+      if (calendar.writable) calendar,
   ];
 
   @override
@@ -137,7 +140,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   @override
   void dispose() {
     _clock?.cancel();
-    for (final pending in _pendingDeletes) {
+    for (final pending in _pendingChanges) {
       pending.timer.cancel();
     }
     super.dispose();
@@ -235,7 +238,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       calendars: [
         for (final calendar in widget.calendars)
           if (existing == null
-              ? !calendar.readOnly
+              ? calendar.writable
               : calendar.href == existing.calendar)
             calendar,
       ],
@@ -254,6 +257,14 @@ class CalendarScreenState extends State<CalendarScreen> {
         ? await editDialog<InvitationWrite>(context, view)
         : await calendarPopover<InvitationWrite>(anchor, view, width: 550);
     if (!mounted || result == null) return;
+    await _offerReply(message, actions, result);
+  }
+
+  Future<void> _offerReply(
+    MeetingInvitation message,
+    InvitationActions actions,
+    InvitationWrite result,
+  ) async {
     final l = Dates(context).l10n;
     if (result.serverScheduled || result.reply == null) {
       await _messageDialog(
@@ -273,6 +284,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       ReplyDialog(
         recipient: message.recipient!,
         initial: delivery,
+        serverFailure: result.serverFailure,
         run: (method) => actions.deliver(
           method,
           message.recipient!,
@@ -320,10 +332,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     try {
       final filename = dropped ?? await chooseCalendarFile();
       if (filename == null || !mounted) return;
-      final file = File(filename);
-      final bytes = await file.readAsBytes();
-      final invitations = fileInvitations(
-        IcalDocument.parse(decodeIcalendar(bytes)),
+      final (:invitations, calendars: objects) = await readCalendarFile(
+        filename,
       );
       if (!mounted) return;
       if (invitations.isNotEmpty) {
@@ -333,7 +343,6 @@ class CalendarScreenState extends State<CalendarScreen> {
         }
         return;
       }
-      importCalendarObjects(bytes);
       final calendars = _writable;
       if (calendars.isEmpty) {
         await _messageDialog(l.importCalendarFile, Text(l.noWritableCalendar));
@@ -347,7 +356,11 @@ class CalendarScreenState extends State<CalendarScreen> {
           calendars: calendars,
           selected: widget.editing?.lastCalendar,
           filename: path.basename(filename),
-          run: (calendar) => save(calendar.href, bytes, _chooseImport),
+          run: (calendar) => save(calendar.href, objects, _chooseImport, false),
+          withParticipants: importHasParticipants(objects)
+              ? (calendar, drop) =>
+                    save(calendar.href, objects, _chooseImport, drop)
+              : null,
         ),
       );
       if (mounted && count != null) {
@@ -438,6 +451,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         create: widget.createCalendar!,
         setVisible: widget.setCalendarVisibility!,
         update: widget.updateCalendar,
+        setMarker: widget.setCalendarMarker,
       ),
     ),
   );
@@ -555,8 +569,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           delete: () async {
             final scope = await _editScope(source, deleting: true);
             if (scope == null || !mounted) return false;
-            _stageDelete(source, scope, editing);
-            return true;
+            return _stageEventDeletion(event, source, scope, editing);
           },
         ),
       ),
@@ -594,12 +607,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         setState(() => _operationError = Dates(context).l10n.invalidSchedule);
         return;
       }
-      final tzid = original.tzid;
-      final zone = original.utc
-          ? tz.UTC
-          : tzid == null
-          ? systemZone
-          : resolveCalendarZone(tzid);
+      final zone = original.location(systemZone);
       if (zone == null) {
         setState(() => _operationError = Dates(context).l10n.unsupportedEdit);
         return;
@@ -623,6 +631,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           allDay: original.allDay,
           tzid: original.tzid,
           utc: original.utc,
+          zones: original.zones,
         ),
       ),
     );
@@ -636,18 +645,80 @@ class CalendarScreenState extends State<CalendarScreen> {
   ) async {
     final scope = await _editScope(source, patch: patch);
     if (scope == null || !mounted) return;
-    setState(() => _operationError = null);
-    try {
-      await _writeWithConflict(
-        (overwrite) => editing.update(source, patch, scope, overwrite),
+    if (source.hasParticipants) {
+      final l = Dates(context).l10n;
+      final confirm = await editDialog<bool>(
+        context,
+        _EditChoices<bool>(
+          title: l.moveMeetingConfirm,
+          choices: [(l.moveEvent, true)],
+        ),
       );
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _operationError = eventWriteError(Dates(context).l10n, error),
-        );
-      }
+      if (confirm != true || !mounted) return;
     }
+    _stageChange(_PendingChange(source, scope, editing, patch: patch));
+  }
+
+  Future<bool> _stageEventDeletion(
+    CalendarEvent event,
+    EventSource source,
+    EditScope scope,
+    CalendarEditing editing,
+  ) async {
+    final actions = widget.invitations;
+    if (actions == null || scope == EditScope.following) {
+      _stageChange(_PendingChange(source, scope, editing));
+      return true;
+    }
+    final invitation = MeetingInvitation.fromEvent(
+      event,
+      actions.addresses,
+      includeAnswered: true,
+      local: widget.index.zone,
+    );
+    final message = scope == EditScope.all
+        ? invitation?.series
+        : invitation?.atOccurrence(event, widget.index.zone);
+    final attendee = message
+        ?.invitees(actions.addresses)
+        .where(
+          (identity) =>
+              identity.parameter('PARTSTAT')?.toUpperCase() == 'ACCEPTED',
+        )
+        .firstOrNull;
+    if (message == null || attendee == null) {
+      _stageChange(_PendingChange(source, scope, editing));
+      return true;
+    }
+    final l = Dates(context).l10n;
+    final send = await editDialog<bool>(
+      context,
+      _EditChoices<bool>(
+        title: l.deleteAcceptedMeeting,
+        choices: [(l.sendDecline, true), (l.deleteWithoutReply, false)],
+      ),
+    );
+    if (send == null || !mounted) return false;
+    _stageChange(
+      _PendingChange(
+        source,
+        scope,
+        editing,
+        decline: send
+            ? () async {
+                final result = await actions.respond(
+                  message,
+                  InvitationAction.decline,
+                  attendee,
+                  source.resource.calendar,
+                  source.resource,
+                );
+                if (mounted) await _offerReply(message, actions, result);
+              }
+            : null,
+      ),
+    );
+    return true;
   }
 
   Future<EditScope?> _editScope(
@@ -700,46 +771,45 @@ class CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
-  void _stageDelete(
-    EventSource source,
-    EditScope scope,
-    CalendarEditing editing,
-  ) {
-    final pending = _PendingDelete(source, scope, editing);
+  void _stageChange(_PendingChange pending) {
     pending.timer = Timer(
       const Duration(seconds: 6),
-      () => unawaited(_commitDelete(pending)),
+      () => unawaited(_commitChange(pending)),
     );
     setState(() {
-      _pendingDeletes.add(pending);
+      _pendingChanges.add(pending);
       _operationError = null;
     });
   }
 
-  void _undo(_PendingDelete pending) {
+  void _undo(_PendingChange pending) {
     pending.timer.cancel();
-    setState(() => _pendingDeletes.remove(pending));
+    setState(() => _pendingChanges.remove(pending));
   }
 
-  Future<bool> _commitDelete(_PendingDelete pending) {
+  Future<bool> _commitChange(_PendingChange pending) {
     pending.timer.cancel();
-    final commit = _performDelete(pending);
+    final commit = _performChange(pending);
     _commits.add(commit);
     unawaited(commit.whenComplete(() => _commits.remove(commit)));
     return commit;
   }
 
-  Future<bool> _performDelete(_PendingDelete pending) async {
+  Future<bool> _performChange(_PendingChange pending) async {
     setState(() => pending.saving = true);
     try {
-      await _writeWithConflict(
-        (overwrite) => pending.editing.update(
-          pending.source,
-          null,
-          pending.scope,
-          overwrite,
-        ),
-      );
+      if (pending.decline case final decline?) {
+        await decline();
+      } else {
+        await _writeWithConflict(
+          (overwrite) => pending.editing.update(
+            pending.source,
+            pending.patch,
+            pending.scope,
+            overwrite,
+          ),
+        );
+      }
       return true;
     } catch (error) {
       if (mounted) {
@@ -749,15 +819,15 @@ class CalendarScreenState extends State<CalendarScreen> {
       }
       return false;
     } finally {
-      if (mounted) setState(() => _pendingDeletes.remove(pending));
+      if (mounted) setState(() => _pendingChanges.remove(pending));
     }
   }
 
   Future<bool> flushPendingDeletes() async {
     final results = await Future.wait([
       ..._commits,
-      for (final pending in _pendingDeletes.toList())
-        if (!pending.saving) _commitDelete(pending),
+      for (final pending in _pendingChanges.toList())
+        if (!pending.saving) _commitChange(pending),
     ]);
     return results.every((saved) => saved);
   }
@@ -950,19 +1020,38 @@ class CalendarScreenState extends State<CalendarScreen> {
     };
     final range = (widget.index, first, last);
     if (_eventRange != range) {
+      final previous = _eventRange;
       _eventRange = range;
       final index = widget.index;
       if (index.needsWorker) {
-        _visibleEvents = [];
-        _windowTruncated = false;
+        if (previous?.$2 != first || previous?.$3 != last) {
+          _visibleEvents = [];
+          _windowTruncated = false;
+        } else {
+          final visible = {
+            for (final calendar in widget.calendars)
+              if (calendar.available && calendar.visible) calendar.href,
+          };
+          _visibleEvents = _visibleEvents
+              .where((event) => visible.contains(event.calendar.href))
+              .toList();
+        }
         unawaited(
-          index.windowInWorker(first, last).then((result) {
-            if (!mounted || _eventRange != range) return;
-            setState(() {
-              _visibleEvents = result.events;
-              _windowTruncated = result.truncated;
-            });
-          }),
+          index
+              .windowInWorker(first, last)
+              .then(
+                (result) {
+                  if (!mounted || _eventRange != range) return;
+                  setState(() {
+                    _visibleEvents = result.events;
+                    _windowTruncated = result.truncated;
+                  });
+                },
+                onError: (Object _) {
+                  if (!mounted || _eventRange != range) return;
+                  setState(() => _windowTruncated = true);
+                },
+              ),
         );
       } else {
         final result = index.window(first, last);
@@ -979,12 +1068,13 @@ class CalendarScreenState extends State<CalendarScreen> {
       CalendarView.agenda => dates.capitalized(dates.monthYear(_selected)),
     };
 
-    final displayed = _pendingDeletes.isEmpty
+    final displayed = _pendingChanges.isEmpty
         ? _visibleEvents
         : _visibleEvents
               .where(
-                (event) => !_pendingDeletes.any(
-                  (pending) => pending.covers(event.source),
+                (event) => !_pendingChanges.any(
+                  (pending) =>
+                      pending.patch == null && pending.covers(event.source),
                 ),
               )
               .toList();
@@ -1109,18 +1199,54 @@ class CalendarScreenState extends State<CalendarScreen> {
             children: [
               LayoutBuilder(
                 builder: (context, size) {
+                  final textTheme = Theme.of(context).textTheme;
+                  double measure(String text, TextStyle? style) {
+                    final painter = TextPainter(
+                      text: TextSpan(text: text, style: style),
+                      textDirection: Directionality.of(context),
+                      textScaler: MediaQuery.textScalerOf(context),
+                    )..layout();
+                    final width = painter.width;
+                    painter.dispose();
+                    return width;
+                  }
+
+                  final headingStyle = textTheme.headlineSmall?.copyWith(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                  );
+                  final control = scaledExtent(context, 36);
+                  final navigationWidth =
+                      control * (editing ? 4 : 3) +
+                      measure(l.today, textTheme.labelLarge) +
+                      76;
+                  final switchWidth = [l.month, l.week, l.agenda]
+                      .map((label) => measure(label, textTheme.labelLarge) + 32)
+                      .reduce((a, b) => a + b);
+                  final status = switch (widget.status) {
+                    SyncStatus.idle => '',
+                    SyncStatus.busy => l.syncing,
+                    SyncStatus.done => l.synced,
+                    SyncStatus.error => l.syncError,
+                  };
+                  final trailingWidth =
+                      3 * control +
+                      46 +
+                      measure(status, const TextStyle(fontSize: 13));
                   final compact =
                       size.maxWidth <
-                      math.max(900, 620 + 390 * layoutScale(context));
-                  final titleBelow = size.maxWidth < scaledExtent(context, 420);
+                      navigationWidth +
+                          switchWidth +
+                          trailingWidth +
+                          measure(period, headingStyle);
+                  final compactStyle = headingStyle?.copyWith(fontSize: 20);
+                  final titleBelow =
+                      compact &&
+                      size.maxWidth <
+                          navigationWidth + measure(period, compactStyle);
                   final heading = Text(
                     period,
-                    maxLines: compact ? 2 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontSize: compact ? 20 : 24,
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: compact ? compactStyle : headingStyle,
                   );
                   final navigation = Row(
                     children: [
@@ -1309,7 +1435,7 @@ class CalendarScreenState extends State<CalendarScreen> {
                         ),
                 ),
               ),
-              for (final pending in _pendingDeletes)
+              for (final pending in _pendingChanges)
                 if (!pending.saving)
                   Container(
                     color: ink,
@@ -1321,7 +1447,9 @@ class CalendarScreenState extends State<CalendarScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          l.eventDeleted,
+                          pending.patch == null
+                              ? l.eventDeleted
+                              : l.eventMovePending,
                           style: const TextStyle(color: Colors.white),
                         ),
                         const SizedBox(width: 8),
@@ -1353,7 +1481,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     isSelected: selected,
     style: IconButton.styleFrom(
       foregroundColor: ink,
-      backgroundColor: selected ? wash : Colors.white,
+      backgroundColor: Colors.white,
+      side: selected ? const BorderSide(color: ink, width: 2) : BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       minimumSize: Size.square(scaledExtent(context, 36)),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1544,7 +1673,7 @@ class _Sidebar extends StatelessWidget {
                       child: Text(
                         dates.weekday(shiftDays(first, i)),
                         style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: secondaryInk,
                           fontWeight: FontWeight.w700,
                         ),
@@ -1584,7 +1713,7 @@ class _Sidebar extends StatelessWidget {
             const SizedBox(height: 6),
             if (calendars.isEmpty) Text(l.noCalendars),
             for (final calendar in calendars)
-              _calendarRow(calendar, l.readOnly),
+              _calendarRow(calendar, l.readOnly, l.calendarUnavailable),
           ],
         ),
       ),
@@ -1612,8 +1741,14 @@ class _Sidebar extends StatelessWidget {
         child: Text('${day.day}', semanticsLabel: dates.fullDay(day)),
       );
 
-  Widget _calendarRow(CalendarInfo calendar, String readOnly) => TextButton(
-    onPressed: () => onToggle(calendar.href, !calendar.visible),
+  Widget _calendarRow(
+    CalendarInfo calendar,
+    String readOnly,
+    String unavailable,
+  ) => TextButton(
+    onPressed: calendar.available
+        ? () => onToggle(calendar.href, !calendar.visible)
+        : null,
     style: TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
       alignment: Alignment.centerLeft,
@@ -1629,8 +1764,24 @@ class _Sidebar extends StatelessWidget {
         const SizedBox(width: 9),
         CalendarMarker(calendar),
         const SizedBox(width: 8),
-        Expanded(child: Text(calendar.name, overflow: TextOverflow.ellipsis)),
-        if (calendar.readOnly)
+        Expanded(
+          child: Text(
+            calendar.available
+                ? calendar.name
+                : '${calendar.name} · $unavailable',
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (!calendar.available)
+          Tooltip(
+            message: unavailable,
+            child: Icon(
+              Icons.cloud_off_outlined,
+              size: 16,
+              semanticLabel: unavailable,
+            ),
+          )
+        else if (calendar.readOnly)
           Tooltip(
             message: readOnly,
             child: Icon(Icons.lock_outline, size: 14, semanticLabel: readOnly),
@@ -1761,12 +1912,20 @@ class _SearchState extends State<_Search> {
   }
 }
 
-class _PendingDelete {
-  _PendingDelete(this.source, this.scope, this.editing);
+class _PendingChange {
+  _PendingChange(
+    this.source,
+    this.scope,
+    this.editing, {
+    this.patch,
+    this.decline,
+  });
 
   final EventSource source;
   final EditScope scope;
   final CalendarEditing editing;
+  final EventPatch? patch;
+  final Future<void> Function()? decline;
   late final Timer timer;
   bool saving = false;
 

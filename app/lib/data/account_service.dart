@@ -6,6 +6,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/event_edit.dart';
+import '../core/icalendar.dart';
 import 'cache.dart';
 import 'caldav.dart';
 import 'sync.dart';
@@ -22,6 +23,8 @@ enum CalendarError {
   noPassword,
   storage,
   unsupportedEdit,
+  unusableEtag,
+  inputLimit,
   writeNeedsSync,
 }
 
@@ -127,11 +130,17 @@ class CalendarService {
     String? color,
   ) => _ordered(
     () => _network(() async {
+      final current = (await cache.calendars())
+          .where((c) => c.href == shown.href)
+          .firstOrNull;
+      if (current?.writable != true) throw CalendarError.unsupportedEdit;
       final client = await _client(account);
       try {
         final saved = await client.updateCalendar(shown, name, color);
         await cache.saveCalendars([saved]);
-        return saved;
+        return (await cache.calendars()).firstWhere(
+          (c) => c.href == saved.href,
+        );
       } on ResourceConflict {
         await cache.saveCalendars([await client.readCalendar(shown.href)]);
         rethrow;
@@ -142,16 +151,23 @@ class CalendarService {
   Future<T> write<T>(
     Account account,
     tz.Location zone,
-    Future<T> Function(EventWriter) operation,
-  ) => _ordered(
+    Future<T> Function(EventWriter) operation, {
+    Set<String> addresses = const {},
+  }) => _ordered(
     () => _network(() async {
       try {
         return await operation(
-          EventWriter(cache, await _client(account), zone),
+          EventWriter(
+            cache,
+            await _client(account),
+            zone,
+            addresses: addresses,
+          ),
         );
       } on UnsupportedEventEdit {
         throw CalendarError.unsupportedEdit;
-      } on PartialCalendarWrite {
+      } on PartialCalendarWrite catch (error) {
+        if (error.source != null) rethrow;
         throw CalendarError.writeNeedsSync;
       } on FormatException {
         throw CalendarError.unsupportedEdit;
@@ -184,6 +200,10 @@ class CalendarService {
         throw CalendarError.noCalendars;
       }
       throw CalendarError.protocol;
+    } on CalendarInputLimit {
+      throw CalendarError.inputLimit;
+    } on UnusableResourceEtag {
+      throw CalendarError.unusableEtag;
     } on http.ClientException {
       throw CalendarError.network;
     } on TimeoutException {

@@ -80,17 +80,21 @@ class _InvitationDialogState extends State<InvitationDialog> {
   late var _calendar = widget.calendars
       .indexWhere((c) => c.href == widget.selected)
       .clamp(0, widget.calendars.isEmpty ? 0 : widget.calendars.length - 1);
-  var _thisInstance = false;
+  late var _thisInstance = widget.message.fromRange;
   var _busy = false;
   Object? _error;
   bool get _canPickInstance =>
       widget.occurrence?.source?.recurring == true &&
-      widget.message.recurrenceId == null;
+      (widget.message.recurrenceId == null || widget.message.fromRange);
   late final _instance = widget.message.atOccurrence(
     widget.occurrence!,
     widget.zone,
   );
-  MeetingInvitation get _message => _thisInstance ? _instance : widget.message;
+  MeetingInvitation get _message => _thisInstance
+      ? _instance
+      : widget.message.fromRange
+      ? widget.message.series
+      : widget.message;
   CalendarResource? get _stored =>
       widget.existing ?? widget.message.source?.resource;
 
@@ -169,10 +173,10 @@ class _InvitationDialogState extends State<InvitationDialog> {
     final l = dates.l10n;
     final current = _stored;
     final writable = current == null
-        ? widget.calendars.any((calendar) => !calendar.readOnly)
+        ? widget.calendars.any((calendar) => calendar.writable)
         : widget.calendars.any(
             (calendar) =>
-                calendar.href == current.calendar && !calendar.readOnly,
+                calendar.href == current.calendar && calendar.writable,
           );
     final identities = _identities(message);
     final original = current?.parse().calendars.single;
@@ -205,6 +209,14 @@ class _InvitationDialogState extends State<InvitationDialog> {
           const SizedBox(height: 10),
           if (organizer != null)
             Text('${l.meetingOrganizer} · ${_person(organizer)}'),
+          if (widget.occurrence case final event?)
+            Row(
+              children: [
+                CalendarMarker(event.calendar),
+                const SizedBox(width: 8),
+                Expanded(child: Text(event.calendar.name)),
+              ],
+            ),
           ..._times(message, dates),
           if (location != null && location.isNotEmpty)
             Text('${l.location} · $location'),
@@ -435,10 +447,12 @@ class ReplyDialog extends StatefulWidget {
     required this.recipient,
     required this.initial,
     required this.run,
+    this.serverFailure,
   });
 
   final String recipient;
   final ReplyDelivery initial;
+  final String? serverFailure;
   final Future<bool> Function(ReplyDelivery) run;
 
   @override
@@ -489,6 +503,11 @@ class _ReplyDialogState extends State<ReplyDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (widget.serverFailure case final status?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(l.replyServerFailure(status)),
+                ),
               Text(
                 l.invitationReply,
                 style: Theme.of(context).textTheme.titleLarge,

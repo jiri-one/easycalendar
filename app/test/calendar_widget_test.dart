@@ -189,7 +189,7 @@ Future<void> _paint(
       key: _frame,
       child: EasyCalendarApp(
         home: child,
-        font: _shots.isEmpty ? null : _fontName,
+        font: _fontName,
         locale: locale,
         desktop: desktop,
         preferences: preferences,
@@ -250,20 +250,18 @@ void main() {
     await initializeDateFormatting();
     zones.initializeTimeZones();
     prague = tz.getLocation('Europe/Prague');
-    if (_shots.isNotEmpty) {
-      final font = FontLoader(_fontName);
-      for (final weight in ['Regular', 'Bold']) {
-        font.addFont(
-          File('$_fontDir/LiberationSans-$weight.ttf')
-              .readAsBytes()
-              .then((bytes) => ByteData.sublistView(bytes)),
-        );
-      }
-      await font.load();
-      final icons = FontLoader('MaterialIcons');
-      icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
-      await icons.load();
+    final font = FontLoader(_fontName);
+    for (final weight in ['Regular', 'Bold']) {
+      font.addFont(
+        File('$_fontDir/LiberationSans-$weight.ttf')
+            .readAsBytes()
+            .then((bytes) => ByteData.sublistView(bytes)),
+      );
     }
+    await font.load();
+    final icons = FontLoader('MaterialIcons');
+    icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+    await icons.load();
   });
 
   CalendarScreen screen({
@@ -338,6 +336,181 @@ void main() {
       expect(contrast, greaterThanOrEqualTo(7));
     },
   );
+
+  testWidgets(
+    'calendar markers, sidebar selection and keyboard focus remain visible on e-ink',
+    (tester) async {
+      await _size(tester);
+      await _paint(tester, screen());
+      final markers = tester.widgetList<CalendarMarker>(
+        find.byType(CalendarMarker),
+      );
+      expect(
+        markers.map((marker) => marker.calendar.markerText).toSet(),
+        containsAll(['O', 'P', 'R']),
+      );
+      expect(find.text('P'), findsWidgets);
+      final sidebar = tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.view_sidebar_outlined),
+      );
+      expect(sidebar.style?.side?.resolve({})?.width, 2);
+      await _press(tester, LogicalKeyboardKey.tab);
+      final focused = find.byWidgetPredicate(
+        (widget) => widget is FocusOutline && widget.enabled,
+      );
+      expect(focused, findsWidgets);
+      await _shot(tester, 'keyboard-focus');
+
+      await _paint(
+        tester,
+        Scaffold(
+          body: Center(
+            child: FilledButton(
+              autofocus: true,
+              onPressed: () {},
+              child: const Text('Save'),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.descendant(of: find.byType(FilledButton), matching: focused),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'dense month and week grids render bounded lanes and page event details',
+    (tester) async {
+      await _size(tester);
+      final day = DateTime.utc(2026, 9, 14);
+      final start = day.add(const Duration(hours: 9));
+      final calendar = _sample().calendars.first;
+      final events = List.generate(
+        1500,
+        (n) => CalendarEvent(
+          calendar: calendar,
+          start: start,
+          end: start.add(const Duration(hours: 1)),
+          allDay: false,
+          title: 'Meeting $n',
+        ),
+      );
+      await _paint(
+        tester,
+        Scaffold(
+          body: MonthView(
+            first: day,
+            selected: day,
+            today: day,
+            events: events,
+            onSelect: (_) {},
+            onEvent: (_, _) {},
+          ),
+        ),
+      );
+      expect(
+        tester.widgetList<EventChip>(find.byType(EventChip)).length,
+        lessThan(9),
+      );
+      await tester.tap(
+        find.textContaining(RegExp(r'^\+149\d$')).hitTestable().last,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1–30 / 1500'), findsOneWidget);
+      expect(find.byType(EventRow), findsNWidgets(30));
+      await tester.tap(find.byTooltip('Další stránka').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(find.text('31–60 / 1500'), findsOneWidget);
+      await _shot(tester, 'dense-day-page');
+
+      await _paint(
+        tester,
+        Scaffold(
+          body: WeekView(
+            first: day,
+            selected: day,
+            now: day,
+            events: events,
+            onEvent: (_, _) {},
+          ),
+        ),
+      );
+      expect(find.byType(EventChip), findsNWidgets(3));
+      expect(find.text('+1497'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('deletion of an accepted meeting offers an undoable decline', (
+    tester,
+  ) async {
+    await _size(tester);
+    final message = sample('google');
+    final calendar = _sample().calendars.firstWhere((item) => item.writable);
+    final stored = changeInvitation(
+      message,
+      null,
+      InvitationAction.accept,
+      message.invitees(identities).single,
+      prague,
+      [],
+    )!;
+    final cached = CalendarResource(
+      calendar: calendar.href,
+      href: calendar.href.resolve('accepted.ics'),
+      etag: '"accepted"',
+      raw: stored.serialize(),
+    );
+    var declines = 0;
+    await _paint(
+      tester,
+      CalendarScreen(
+        index: EventIndex(CalendarSnapshot([calendar], [cached]), prague),
+        calendars: [calendar],
+        toggleCalendar: (_, _) {},
+        sync: () {},
+        openAccount: () {},
+        now: () => DateTime.utc(2026, 12, 8),
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async => fail('Use the decline path'),
+          saveDefaults: (_, _) async {},
+        ),
+        invitations: InvitationActions(
+          addresses: identities,
+          find: (_) async => cached,
+          mailPreferences: (_, _) async {},
+          respond: (meeting, action, identity, _, existing) async {
+            expect(action, InvitationAction.decline);
+            expect(identity?.parameter('PARTSTAT'), 'ACCEPTED');
+            expect(existing, cached);
+            declines++;
+            return const InvitationWrite('METHOD:REPLY');
+          },
+          deliver: (_, _, _, _, _) async => false,
+        ),
+      ),
+      locale: const Locale('en'),
+    );
+    await tester.tap(find.text('Project review').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit event').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete event').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete without replying'), findsOneWidget);
+    await _shot(tester, 'delete-accepted-meeting');
+    await tester.tap(find.text('Send decline').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(declines, 0);
+    expect(find.text('Undo'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 7));
+    await tester.pumpAndSettle();
+    expect(declines, 1);
+    expect(find.byType(ReplyDialog), findsOneWidget);
+  });
 
   testWidgets('responds from the cached event popover', (tester) async {
     await _size(tester, const Size(1120, 1020));
@@ -926,6 +1099,18 @@ void main() {
       'Konzultace k rozpočtu',
       Offset(month.left + cell * 5.5, month.top + 38 + row * 3.5),
     );
+    expect(moves, isEmpty);
+    expect(find.text('Přesun události čeká na uložení'), findsOneWidget);
+    await _shot(tester, 'move-undo');
+    await tapText(tester, 'Zpět');
+    await tester.pump(const Duration(seconds: 7));
+    expect(moves, isEmpty);
+    await dragFromEvent(
+      'Konzultace k rozpočtu',
+      Offset(month.left + cell * 5.5, month.top + 38 + row * 3.5),
+    );
+    await tester.pump(const Duration(seconds: 7));
+    await tester.pumpAndSettle();
     expect(moves.single.times.start, DateTime.utc(2026, 9, 26, 14));
     expect(moves.single.times.end, DateTime.utc(2026, 9, 26, 15));
 
@@ -940,6 +1125,10 @@ void main() {
       'Konzultace k rozpočtu',
       Offset(week.right - 55, nine.dy + 34),
     );
+    expect(moves, hasLength(1));
+    await tester.pump(const Duration(seconds: 7));
+    await tester.pumpAndSettle();
+    expect(moves, hasLength(2));
     expect(moves.last.times.start, DateTime.utc(2026, 9, 20, 9, 30));
     expect(moves.last.times.end, DateTime.utc(2026, 9, 20, 10, 30));
   });
@@ -1054,7 +1243,18 @@ void main() {
         expect(find.text('Po ${full ? '30' : '14'}'), findsOneWidget);
         expect(find.text('08:00').hitTestable(), findsOneWidget);
         if (full) {
-          expect(find.text('Week 49 · 30. 11. – 6. 12. 2026'), findsOneWidget);
+          final heading = find.text('Week 49 · 30. 11. – 6. 12. 2026');
+          expect(heading, findsOneWidget);
+          final paragraph = tester.renderObject<RenderParagraph>(heading);
+          expect(paragraph.didExceedMaxLines, isFalse);
+          expect(
+            paragraph
+                .getBoxesForSelection(
+                  const TextSelection(baseOffset: 18, extentOffset: 31),
+                )
+                .isNotEmpty,
+            isTrue,
+          );
         }
         await _shot(tester, 'week-$tag');
 

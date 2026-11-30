@@ -4,6 +4,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
 import 'calendar_time.dart';
+import 'calendar_zones.dart';
 import 'icalendar.dart';
 
 enum EditScope { only, following, all }
@@ -50,6 +51,7 @@ class EventTimes {
     required this.allDay,
     this.tzid,
     this.utc = false,
+    this.zones,
   });
 
   factory EventTimes.forEvent(CalendarEvent event, tz.Location local) {
@@ -59,9 +61,14 @@ class EventTimes {
         node?.property('DTSTART') ?? source?.master.property('DTSTART');
     final tzid = start?.parameter('TZID');
     final utc = start?.rawValue.endsWith('Z') ?? false;
+    final zones = source == null
+        ? null
+        : CalendarZones(source.resource.parse().calendars.single);
     final zone = utc
         ? tz.UTC
-        : (tzid == null ? local : resolveCalendarZone(tzid) ?? local);
+        : (tzid == null
+              ? local
+              : zones?.resolve(tzid) ?? resolveCalendarZone(tzid) ?? local);
     return EventTimes(
       event.allDay
           ? dayOf(event.start)
@@ -72,6 +79,7 @@ class EventTimes {
       allDay: event.allDay,
       tzid: tzid,
       utc: utc,
+      zones: zones,
     );
   }
 
@@ -80,6 +88,13 @@ class EventTimes {
   final bool allDay;
   final String? tzid;
   final bool utc;
+  final CalendarZones? zones;
+
+  tz.Location? location(tz.Location local) => utc
+      ? tz.UTC
+      : tzid == null
+      ? local
+      : zones?.resolve(tzid!) ?? resolveCalendarZone(tzid!);
 
   bool get valid =>
       start.year >= 1 &&
@@ -100,7 +115,7 @@ class EventTimes {
     if (allDay) return '$name;VALUE=DATE';
     if (tzid == null || utc) return name;
     final zone = tzid!.replaceAll('^', '^^').replaceAll('"', "^'");
-    return '$name;TZID="$zone"';
+    return '$name;TZID=${RegExp(r"[:,;]").hasMatch(zone) ? '"$zone"' : zone}';
   }
 }
 

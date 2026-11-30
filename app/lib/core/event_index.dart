@@ -13,7 +13,7 @@ class EventIndex {
   EventIndex(CalendarSnapshot snapshot, this.zone) {
     final calendars = {
       for (final calendar in snapshot.calendars)
-        if (calendar.visible) calendar.href: calendar,
+        if (calendar.visible && calendar.available) calendar.href: calendar,
     };
     final series = <(Uri, String), _Series>{};
     for (final resource in snapshot.resources) {
@@ -23,6 +23,8 @@ class EventIndex {
       try {
         document = resource.parse();
       } on FormatException {
+        continue;
+      } on CalendarInputLimit {
         continue;
       }
       if (!document.wellFormed) continue;
@@ -58,18 +60,57 @@ class EventIndex {
   Future<({List<CalendarEvent> events, bool truncated})> windowInWorker(
     DateTime first,
     DateTime last,
-  ) => Isolate.run(() {
-    data.initializeTimeZones();
-    tz.timeZoneDatabase.locations[zone.name] = zone;
-    return window(first, last);
-  });
+  ) => _queryWorker((first, last));
 
   Future<List<CalendarEvent>> searchInWorker(String input, DateTime today) =>
-      Isolate.run(() {
-        data.initializeTimeZones();
-        tz.timeZoneDatabase.locations[zone.name] = zone;
-        return search(input, today);
-      });
+      _queryWorker((input, today));
+
+  static Future<SendPort>? _worker;
+
+  static Future<SendPort> _startWorker() async {
+    final receive = ReceivePort();
+    try {
+      await Isolate.spawn(_runWorker, receive.sendPort);
+      return await receive.first as SendPort;
+    } finally {
+      receive.close();
+    }
+  }
+
+  static void _runWorker(SendPort ready) {
+    data.initializeTimeZones();
+    final receive = ReceivePort();
+    ready.send(receive.sendPort);
+    receive.listen((message) {
+      final (index, query, reply) = message as (EventIndex, Object, SendPort);
+      try {
+        tz.timeZoneDatabase.locations[index.zone.name] = index.zone;
+        reply.send((
+          switch (query) {
+            (DateTime first, DateTime last) => index.window(first, last),
+            (String input, DateTime day) => index.search(input, day),
+            _ => throw ArgumentError('Unknown search request'),
+          },
+          null,
+        ));
+      } catch (error, stack) {
+        reply.send((null, RemoteError(error.toString(), stack.toString())));
+      }
+    });
+  }
+
+  Future<T> _queryWorker<T>(Object query) async {
+    final worker = await (_worker ??= _startWorker());
+    final receive = ReceivePort();
+    try {
+      worker.send((this, query, receive.sendPort));
+      final (value, error) = await receive.first as (Object?, RemoteError?);
+      if (error != null) throw error;
+      return value as T;
+    } finally {
+      receive.close();
+    }
+  }
 
   List<CalendarEvent> between(DateTime first, DateTime last) =>
       window(first, last).events;
@@ -430,14 +471,7 @@ class _Series {
       }
     }
     query.truncated |= budget.truncated;
-    for (final MapEntry(key: key, value: (node, date)) in exact.entries) {
-      if (_cancelled(node)) continue;
-      final span = _duration(node, date) ?? occurrences[key]?.$2 ?? duration;
-      final event = _event(node, date, span, anchor: key);
-      if (query.includes(event)) yield event;
-    }
-    for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
-      if (exclusions.contains(key) || exact.containsKey(key)) continue;
+    (DateTime, IcalComponent, Duration, IcalDuration)? rangeAt(DateTime key) {
       var low = 0;
       var high = ranges.length;
       while (low < high) {
@@ -448,7 +482,24 @@ class _Series {
           low = mid + 1;
         }
       }
-      final range = low == 0 ? null : ranges[low - 1];
+      return low == 0 ? null : ranges[low - 1];
+    }
+
+    for (final MapEntry(key: key, value: (node, date)) in exact.entries) {
+      if (_cancelled(node) ||
+          exclusions.contains(key) &&
+              node.property('RECURRENCE-ID')?.parameter('RANGE') != null) {
+        continue;
+      }
+      final range = rangeAt(key);
+      if (range != null && _cancelled(range.$2)) continue;
+      final span = _duration(node, date) ?? occurrences[key]?.$2 ?? duration;
+      final event = _event(node, date, span, anchor: key);
+      if (query.includes(event)) yield event;
+    }
+    for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
+      if (exclusions.contains(key) || exact.containsKey(key)) continue;
+      final range = rangeAt(key);
       if (range != null && _cancelled(range.$2)) continue;
       final event = range == null
           ? _event(master, date, span)

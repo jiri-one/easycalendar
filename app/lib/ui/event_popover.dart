@@ -263,7 +263,8 @@ class EventChip extends StatelessWidget {
     final title = eventTitle(event, dates.l10n);
     final time = dates.time(event.start);
     final button = Semantics(
-      label: event.allDay ? '${dates.l10n.allDay}, $title' : '$time, $title',
+      label:
+          '${event.calendar.name}, ${event.allDay ? dates.l10n.allDay : time}, $title',
       excludeSemantics: true,
       button: true,
       onTap: () => onTap(context, event),
@@ -283,7 +284,12 @@ class EventChip extends StatelessWidget {
         ),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final marker = constraints.maxWidth >= 22;
+            final marker =
+                constraints.maxWidth >=
+                scaledExtent(
+                  context,
+                  22.0 + 8 * event.calendar.markerText.runes.length,
+                );
             if (vertical) {
               final twoLines =
                   constraints.maxHeight >=
@@ -325,7 +331,7 @@ class EventChip extends StatelessWidget {
                   const SizedBox(width: 5),
                 ],
                 if (showTime &&
-                    constraints.maxWidth > scaledExtent(context, 75))
+                    constraints.maxWidth > scaledExtent(context, 120))
                   Padding(
                     padding: const EdgeInsets.only(right: 5),
                     child: Text(
@@ -339,8 +345,12 @@ class EventChip extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: constraints.maxHeight >= scaledExtent(context, 32)
+                        ? 2
+                        : 1,
+                    overflow: constraints.maxWidth < scaledExtent(context, 65)
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                   ),
                 ),
               ],
