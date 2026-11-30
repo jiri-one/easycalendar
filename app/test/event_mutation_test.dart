@@ -385,4 +385,171 @@ void main() {
     expect(master.property('X-ALT-DESC'), isNull);
     expect(master.property('X-MOZ-GENERATION')!.rawValue, '3');
   });
+  for (final (rule, expected, delta) in [
+    (
+      'FREQ=WEEKLY;BYDAY=MO,FR;COUNT=8;WKST=MO',
+      'FREQ=WEEKLY;BYDAY=WE,SU;COUNT=8;WKST=MO',
+      const Duration(days: 2),
+    ),
+    (
+      'FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=MO,WE',
+      'FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,TH',
+      const Duration(days: 1),
+    ),
+  ]) {
+    test('moves weekly selector $rule without rewriting extra properties', () {
+      final series = vcalendar(
+        vevent('weekly', [
+          'DTSTART;TZID=$_localId:20260323T100000',
+          'DTEND;TZID=$_localId:20260323T110000',
+          'RRULE:$rule',
+          'X-MOZ-GENERATION:7',
+        ]),
+      );
+      final event = _event(series, 23);
+      final draft = EventDraft.forEvent(event, _local);
+      final source = event.source!;
+      final changed = EventResource(source.resource, source, _local)
+          .mutate(
+            EventPatch(draft, _changes(draft, shift: delta)),
+            EditScope.all,
+            _now,
+          )
+          .original!;
+      expect(_master(changed).property('RRULE')?.rawValue, expected);
+      expect(changed, contains('X-MOZ-GENERATION:7\r\n'));
+    });
+  }
+
+  test('moves yearly calendar selectors when a day shift is equivalent', () {
+    final series = vcalendar(
+      vevent('anniversary', [
+        'DTSTART;VALUE=DATE:20260331',
+        'RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=31',
+      ]),
+    );
+    final event = _event(series, 31);
+    final draft = EventDraft.forEvent(event, _local);
+    final source = event.source!;
+    final changed = EventResource(source.resource, source, _local)
+        .mutate(
+          EventPatch(draft, _changes(draft, shift: const Duration(days: 1))),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    expect(
+      _master(changed).property('RRULE')?.rawValue,
+      'FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=1',
+    );
+  });
+
+  test(
+    'refuses a weekly month-filter move that would change which dates recur',
+    () {
+      final series = vcalendar(
+        vevent('weekly', [
+          'DTSTART;VALUE=DATE:20260330',
+          'RRULE:FREQ=WEEKLY;BYDAY=MO;BYMONTH=3',
+        ]),
+      );
+      final event = _event(series, 30);
+      final draft = EventDraft.forEvent(event, _local);
+      final source = event.source!;
+      expect(
+        () => EventResource(source.resource, source, _local).mutate(
+          EventPatch(draft, _changes(draft, shift: const Duration(days: 3))),
+          EditScope.all,
+          _now,
+        ),
+        throwsA(isA<UnsupportedEventEdit>()),
+      );
+    },
+  );
+
+  test('first and following edits the same master and leaves untouched children byte-identical', () {
+    final extras = vevent('first', [
+      'RECURRENCE-ID:20260330T080000Z',
+      'DTSTART:20260330T080000Z',
+      'SUMMARY:Exception',
+      ...removeAlarm,
+    ]);
+    final series = vcalendar([
+      ...vevent('first', [
+        'DTSTART:20260323T080000Z',
+        'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=5',
+        'X-KASHCAL:untouched',
+        'CREATED:20260302T080000Z',
+      ]),
+      ...extras,
+    ]);
+    final event = _event(series, 23);
+    final draft = EventDraft.forEvent(event, _local);
+    final source = event.source!;
+    final result = EventResource(source.resource, source, _local).mutate(
+      EventPatch(draft, _changes(draft, title: 'Edited')),
+      EditScope.following,
+      _now,
+    );
+    expect(result.next, isNull);
+    final master = _master(result.original!);
+    expect(master.property('UID')?.rawValue, 'first');
+    expect(master.property('CREATED')?.rawValue, '20260302T080000Z');
+    expect(master.property('X-KASHCAL')?.rawValue, 'untouched');
+    expect(master.property('SUMMARY')?.text, 'Edited');
+    expect(
+      _root(result.original!).components('VEVENT').last.serialize(),
+      '${extras.join('\r\n')}\r\n',
+    );
+  });
+
+  test('moves only undisturbed override times with master while shifting every identity', () {
+    final series = vcalendar([
+      ...vevent('series', [
+        'DTSTART;TZID=$_localId:20260324T100000',
+        'DURATION:PT1H',
+        'RRULE:FREQ=DAILY;COUNT=8',
+      ]),
+      ...vevent('series', [
+        'RECURRENCE-ID:20260328T090000Z',
+        'DTSTART:20260328T090000Z',
+        'DTEND:20260328T100000Z',
+        'SUMMARY:Rename only',
+        ...removeAlarm,
+      ]),
+      ...vevent('series', [
+        'RECURRENCE-ID:20260329T080000Z',
+        'DTSTART:20260329T080000Z',
+        'DTEND:20260329T100000Z',
+        'SUMMARY:Resized',
+      ]),
+      ...vevent('series', [
+        'RECURRENCE-ID:20260330T080000Z',
+        'SUMMARY:Inherited times',
+      ]),
+    ]);
+    final event = _event(series, 24);
+    final draft = EventDraft.forEvent(event, _local);
+    final source = event.source!;
+    final result = EventResource(source.resource, source, _local)
+        .mutate(
+          EventPatch(draft, _changes(draft, shift: const Duration(days: 1))),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    final nodes = _root(result).components('VEVENT').toList();
+    expect(nodes[1].property('RECURRENCE-ID')?.rawValue, '20260329T080000Z');
+    expect(nodes[1].property('DTSTART')?.rawValue, '20260329T080000Z');
+    expect(nodes[1].property('DTEND')?.rawValue, '20260329T090000Z');
+    expect(
+      nodes[1].components('VALARM').single.serialize(),
+      '${removeAlarm.join('\r\n')}\r\n',
+    );
+    expect(nodes[2].property('RECURRENCE-ID')?.rawValue, '20260330T080000Z');
+    expect(nodes[2].property('DTSTART')?.rawValue, '20260329T080000Z');
+    expect(nodes[2].property('DTEND')?.rawValue, '20260329T100000Z');
+    expect(nodes[3].property('RECURRENCE-ID')?.rawValue, '20260331T080000Z');
+    expect(nodes[3].property('DTSTART'), isNull);
+  });
 }

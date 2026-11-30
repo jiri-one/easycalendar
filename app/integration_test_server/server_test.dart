@@ -660,6 +660,91 @@ void main() {
     },
   );
 
+  test('moves a weekly rule and attached overrides in place from the first occurrence', () async {
+    const uid = 'phase3-weekly';
+    const prefix = 'Phase 3 weekly';
+    final series = vcalendar([
+      ...vevent(uid, [
+        'SUMMARY:$prefix',
+        'DTSTART:20260323T090000Z',
+        'DTEND:20260323T100000Z',
+        'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4',
+        'X-MOZ-GENERATION:7',
+      ]),
+      ...vevent(uid, [
+        'RECURRENCE-ID:20260330T090000Z',
+        'DTSTART:20260330T090000Z',
+        'DTEND:20260330T100000Z',
+        'SUMMARY:$prefix renamed occurrence',
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:-PT30M',
+        'DESCRIPTION:Reminder',
+        'X-KASHCAL-ALARM:keep',
+        'END:VALARM',
+      ]),
+      ...vevent(uid, [
+        'RECURRENCE-ID:20260406T090000Z',
+        'DTSTART:20260406T120000Z',
+        'DTEND:20260406T130000Z',
+        'SUMMARY:$prefix moved occurrence',
+      ]),
+    ]);
+    final href = await fixture.put(personal, uid, series);
+    await sync.run();
+    final event = occurrences(await cache.snapshot(), prefix).first;
+    final draft = EventDraft.forEvent(event, prague);
+    final operations = <String>[];
+    final tracked = _InterceptedClient(httpClient, (request) async {
+      if (request.method == 'PUT' || request.method == 'DELETE') {
+        expect(request.url, href);
+        expect(request.headers['If-Match'], isNotEmpty);
+        expect(request.headers['If-None-Match'], isNull);
+        operations.add(request.method);
+      }
+    });
+    final writer = EventWriter(
+      cache,
+      CalDavClient(tracked, client.account, _password),
+      prague,
+    );
+    await writer.edit(
+      event.source!,
+      EventPatch(draft, changed(draft, move: const Duration(days: 1))),
+      EditScope.following,
+    );
+    expect(operations, ['PUT']);
+    final root = (await client.getResource(
+      personal,
+      href,
+    ))!.parse().calendars.single;
+    final events = root.components('VEVENT').toList();
+    expect(
+      events.map((event) => event.property('UID')?.rawValue),
+      everyElement(uid),
+    );
+    expect(
+      events[0].property('RRULE')?.rawValue,
+      'FREQ=WEEKLY;BYDAY=TU;COUNT=4',
+    );
+    expect(events[0].property('X-MOZ-GENERATION')?.rawValue, '7');
+    expect(events[1].property('RECURRENCE-ID')?.rawValue, '20260331T090000Z');
+    expect(events[1].property('DTSTART')?.rawValue, '20260331T090000Z');
+    expect(events[1].property('DTEND')?.rawValue, '20260331T100000Z');
+    expect(
+      events[1]
+          .components('VALARM')
+          .single
+          .property('X-KASHCAL-ALARM')
+          ?.rawValue,
+      'keep',
+    );
+    expect(events[2].property('RECURRENCE-ID')?.rawValue, '20260407T090000Z');
+    expect(events[2].property('DTSTART')?.rawValue, '20260406T120000Z');
+    expect(events[2].property('DTEND')?.rawValue, '20260406T130000Z');
+    await compareExpansion(prefix);
+  });
+
   for (final scope in EditScope.values) {
     for (final allDay in [false, true]) {
       test(

@@ -89,7 +89,7 @@ class EventWriter {
       final result = latest.mutate(patch, scope, stamp, newUid: uid);
       var original = result.original;
       var next = result.next;
-      if (scope == EditScope.all && destination != calendar) {
+      if (patch != null && next == null && destination != calendar) {
         next = original;
         original = null;
       }

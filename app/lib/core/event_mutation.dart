@@ -1,3 +1,4 @@
+import 'package:rrule/rrule.dart' show Frequency;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
@@ -438,7 +439,15 @@ class EventResource {
       _checkWholeObject();
       return (original: null, next: null);
     }
-    if (scope == EditScope.all) {
+    final followsFromStart =
+        scope == EditScope.following &&
+        patch != null &&
+        anchor == date.instant();
+    if (scope == EditScope.all || followsFromStart) {
+      if (followsFromStart) {
+        _checkRanges();
+        if (patch.typeChanged) throw const UnsupportedEventEdit();
+      }
       if (patch!.typeChanged &&
           (overrides.isNotEmpty ||
               [
@@ -451,20 +460,39 @@ class EventResource {
       if (patch.before.calendar != patch.after.calendar) _checkWholeObject();
       if (patch.startChanged && _recurring) _checkRanges();
       final times = _seriesTimes(date, patch);
-      final updated = _stamp(
-        patch.apply(master, times, local),
-        now,
-        timing: patch.startChanged || patch.endChanged || patch.ruleChanged,
-      );
-      if (patch.startChanged || patch.ruleChanged) _validateRuleStart(updated);
       final delta = times.start.difference(date.wall);
+      var updated = _shiftDates(
+        patch.apply(master, times, local),
+        delta,
+        shiftUntil: !patch.ruleChanged,
+      );
+      if (!patch.ruleChanged && delta != Duration.zero) {
+        updated = _shiftRule(updated, times.start, delta);
+      }
+      if (patch.startChanged || patch.ruleChanged) _validateRuleStart(updated);
       final shifted = [
         for (final child in root.children)
           if (identical(child, master))
-            _shiftDates(updated, delta, shiftUntil: !patch.ruleChanged)
+            _stamp(
+              updated,
+              now,
+              timing:
+                  patch.startChanged || patch.endChanged || patch.ruleChanged,
+            )
           else if (child is IcalComponent && child.name == 'VEVENT')
-            if (delta != Duration.zero)
-              _stamp(_shiftDates(child, delta), now, timing: true)
+            if (followsFromStart &&
+                identical(child, occurrence) &&
+                !patch.ruleChanged)
+              _stamp(
+                _shiftDates(
+                  patch.apply(child, patch.after.times, local),
+                  delta,
+                ),
+                now,
+                timing: patch.startChanged || patch.endChanged,
+              )
+            else if (delta != Duration.zero)
+              _stamp(_shiftOverride(child, delta), now, timing: true)
             else
               child
           else
@@ -582,6 +610,19 @@ class EventResource {
 
   EventTimes _timesAt(IcalDate start, {required bool useRdate}) {
     final property = master.property('DTSTART')!;
+    final instant = _endAt(start, useRdate: useRdate);
+    return EventTimes(
+      start.wall,
+      start.allDay
+          ? instant
+          : wallClock(tz.TZDateTime.from(instant, start.zone)),
+      allDay: start.allDay,
+      tzid: property.parameter('TZID'),
+      utc: property.rawValue.endsWith('Z'),
+    );
+  }
+
+  DateTime _endAt(IcalDate start, {required bool useRdate}) {
     final end = master.property('DTEND');
     final duration = master.property('DURATION');
     final elapsed = end == null
@@ -606,15 +647,7 @@ class EventResource {
         }
       }
     }
-    return EventTimes(
-      start.wall,
-      start.allDay
-          ? instant
-          : wallClock(tz.TZDateTime.from(instant, start.zone)),
-      allDay: start.allDay,
-      tzid: property.parameter('TZID'),
-      utc: property.rawValue.endsWith('Z'),
-    );
+    return instant;
   }
 
   IcalDate get _pivot => date.at(
@@ -861,6 +894,181 @@ class EventResource {
         })
         .join(',');
     return dates.isEmpty ? null : property.withRawValue(dates);
+  }
+
+  IcalComponent _shiftOverride(IcalComponent node, Duration delta) {
+    final recurrence = node.property('RECURRENCE-ID')!;
+    final anchor = readEventDate(recurrence, local).instant()!;
+    final start = date.at(
+      date.allDay ? anchor : wallClock(tz.TZDateTime.from(anchor, date.zone)),
+    );
+    final expectedEnd = _endAt(start, useRdate: true);
+    final actual = readEventDate(node.property('DTSTART') ?? recurrence, local);
+    final end = node.property('DTEND');
+    final duration = node.property('DURATION');
+    final actualEnd = end != null
+        ? readEventDate(end, local).instant()
+        : duration != null
+        ? IcalDuration.parse(duration.rawValue).end(actual)
+        : expectedEnd;
+    final followsSeries =
+        actual.allDay == date.allDay &&
+        start.instant() == actual.instant() &&
+        expectedEnd == actualEnd;
+    final shifted = _shiftDates(node, delta);
+    if (!followsSeries) return shifted;
+    return shifted.withChildren([
+      for (final child in shifted.children)
+        if (child is IcalProperty && ['DTSTART', 'DTEND'].contains(child.name))
+          child.withRawValue(_shiftValue(child.rawValue, delta, child))
+        else
+          child,
+    ]);
+  }
+
+  IcalComponent _shiftRule(
+    IcalComponent node,
+    DateTime newStart,
+    Duration delta,
+  ) {
+    final days = dayOf(newStart).difference(dayOf(date.wall)).inDays;
+    if (days == 0 || node.property('RRULE') == null) return node;
+    final newDate = readEventDate(node.property('DTSTART')!, local);
+    final previous = master.properties('RRULE').toList();
+    var index = 0;
+    return node.withChildren([
+      for (final child in node.children)
+        if (child is IcalProperty && child.name == 'RRULE')
+          child.withRawValue(
+            _shiftRuleValue(
+              previous[index++].rawValue,
+              child.rawValue,
+              newDate,
+              days,
+              delta,
+            ),
+          )
+        else
+          child,
+    ]);
+  }
+
+  String _shiftRuleValue(
+    String original,
+    String shifted,
+    IcalDate moved,
+    int days,
+    Duration delta,
+  ) {
+    final old = EventRule.parse(original, date);
+    final byDay = old.rule.hasByWeekDays;
+    final months = old.rule.hasByMonths;
+    final monthDays = old.rule.hasByMonthDays;
+    if (!byDay && !months && !monthDays) return shifted;
+    if (old.rule.hasByWeeks ||
+        old.rule.hasByYearDays ||
+        byDay && old.rule.frequency != Frequency.weekly) {
+      throw const UnsupportedEventEdit();
+    }
+    const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+    final weekdayShift = days % 7;
+    if (byDay && (old.rule.actualInterval > 1 || old.rule.hasBySetPositions)) {
+      final from = (date.wall.weekday - old.weekStart) % 7;
+      final to = (moved.wall.weekday - old.weekStart) % 7;
+      final difference = to - from;
+      if (old.rule.byWeekDays.any((day) {
+        final position = (day.day - old.weekStart) % 7;
+        return position + difference < 0 || position + difference >= 7;
+      })) {
+        throw const UnsupportedEventEdit();
+      }
+    }
+    final monthShift = moved.wall.month - date.wall.month;
+    final monthDayShift = moved.wall.day - date.wall.day;
+    int distanceFromEnd(DateTime value) =>
+        value.day - DateTime.utc(value.year, value.month + 1, 0).day - 1;
+    final negativeShift =
+        distanceFromEnd(moved.wall) - distanceFromEnd(date.wall);
+    final parts = [
+      for (final part in shifted.split(';'))
+        switch (part.split('=').first.toUpperCase()) {
+          'BYDAY' when weekdayShift != 0 =>
+            'BYDAY=${part.substring(6).split(',').map((day) {
+              final weekday = weekdays.indexOf(day.toUpperCase());
+              if (weekday < 0) throw const UnsupportedEventEdit();
+              return weekdays[(weekday + weekdayShift) % 7];
+            }).join(',')}',
+          'BYMONTH' when monthShift != 0 =>
+            'BYMONTH=${part.substring(8).split(',').map((month) => (int.parse(month) - 1 + monthShift) % 12 + 1).join(',')}',
+          'BYMONTHDAY' when monthDayShift != 0 || negativeShift != 0 =>
+            'BYMONTHDAY=${part.substring(11).split(',').map((value) {
+              final day = int.parse(value);
+              final target = day + (day > 0 ? monthDayShift : negativeShift);
+              if (target.abs() > 31 || target.sign != day.sign) {
+                throw const UnsupportedEventEdit();
+              }
+              return target;
+            }).join(',')}',
+          _ => part,
+        },
+    ].join(';');
+    if (months || monthDays) {
+      _verifyRuleShift(old, EventRule.parse(parts, moved), moved, delta);
+    }
+    return parts;
+  }
+
+  void _verifyRuleShift(
+    EventRule old,
+    EventRule next,
+    IcalDate moved,
+    Duration delta,
+  ) {
+    final interval = old.rule.actualInterval;
+    final cycle = switch (old.rule.frequency) {
+      Frequency.daily => 146097,
+      Frequency.weekly => 20871,
+      Frequency.monthly => 4800,
+      Frequency.yearly => 400,
+      _ => 0,
+    };
+    final start = date.instant()!;
+    final newStart = moved.instant(omitGap: true);
+    if (newStart == null ||
+        cycle == 0 ||
+        old.count == null && old.until == null && cycle % interval != 0) {
+      throw const UnsupportedEventEdit();
+    }
+
+    final cutoff = date.at(
+      DateTime.utc(
+        date.wall.year + 400,
+        date.wall.month,
+        date.wall.day,
+        date.wall.hour,
+        date.wall.minute,
+        date.wall.second,
+      ),
+    );
+    final limit = cutoff.instant()!;
+    if (old.until?.isAfter(limit) == true) throw const UnsupportedEventEdit();
+    final end = old.until?.add(const Duration(seconds: 1)) ?? limit;
+    final newEnd =
+        next.until?.add(const Duration(seconds: 1)) ??
+        moved.at(cutoff.wall.add(delta)).instant()!;
+    final before = old.starts(date, start, end).iterator;
+    final after = next.starts(moved, newStart, newEnd).iterator;
+    var checked = 1;
+    while (before.moveNext()) {
+      if (++checked > 30000 ||
+          !after.moveNext() ||
+          before.current.wall.add(delta) != after.current.wall) {
+        throw const UnsupportedEventEdit();
+      }
+    }
+    if (after.moveNext() || old.count != null && checked != old.count) {
+      throw const UnsupportedEventEdit();
+    }
   }
 
   IcalComponent _shiftDates(
