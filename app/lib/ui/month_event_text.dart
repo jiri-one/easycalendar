@@ -65,10 +65,7 @@ class MonthChipMeasurements {
         _lineHeight(style.marker) + CalendarMarker.verticalInsets,
       )
       .ceilToDouble();
-  late final double laneHeight = math.max(
-    style.scale * 24,
-    firstLineHeight + style.scale * 6,
-  );
+  late final double laneHeight = firstLineHeight + style.scale * 6;
 
   double _lineHeight(TextStyle style) {
     _painter.text = TextSpan(style: style);

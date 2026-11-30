@@ -127,20 +127,21 @@ CalendarSnapshot _monthFeedback({bool many = false}) {
   );
 }
 
-CalendarSnapshot _phase6bSample() {
+CalendarSnapshot _phase6bSample({bool crowdedToday = false}) {
   final sample = _monthFeedback();
   final work = CalendarInfo(
     href: _local.resolve('work/'),
     name: 'Práce a pravidelné porady',
   );
+  final family = CalendarInfo(
+    href: _local.resolve('family/'),
+    name: 'Rodina a společné události',
+  );
   return CalendarSnapshot(
     [
       ...sample.calendars,
       work,
-      CalendarInfo(
-        href: _local.resolve('family/'),
-        name: 'Rodina a společné události',
-      ),
+      family,
       CalendarInfo(
         href: _local.resolve('hidden/'),
         name: 'Hidden',
@@ -165,6 +166,18 @@ CalendarSnapshot _phase6bSample() {
           ]),
         ),
       ),
+      if (crowdedToday)
+        CalendarResource(
+          calendar: family.href,
+          href: family.href.resolve('today.ics'),
+          etag: '"family-today"',
+          raw: vcalendar(
+            vevent('family-today', [
+              'SUMMARY:Oběd',
+              'DTSTART;VALUE=DATE:20261130',
+            ]),
+          ),
+        ),
     ],
   );
 }
@@ -714,7 +727,7 @@ void main() {
       await _paint(
         tester,
         screen(
-          sample: _phase6bSample(),
+          sample: _phase6bSample(crowdedToday: true),
           now: DateTime.utc(2026, 11, 30, 13, 30),
         ),
         locale: const Locale('en'),
@@ -736,7 +749,7 @@ void main() {
       final event = chip('Tankování');
       final overflow = find.descendant(
         of: row(lastWeek),
-        matching: find.text('+1'),
+        matching: find.text('+2'),
       );
       for (final content in [event, overflow]) {
         expect(content.hitTestable(), findsOneWidget);
@@ -971,28 +984,56 @@ void main() {
       );
       await _press(tester, LogicalKeyboardKey.f9);
       final first = row(leadingWeek);
+      final service = find.descendant(
+        of: first,
+        matching: chip('Servis vozidla'),
+      );
+      final kombucha = find.descendant(of: first, matching: chip('Kombucha'));
+      expect(service.hitTestable(), findsOneWidget);
+      expect(kombucha.hitTestable(), findsOneWidget);
       expect(
-        find.descendant(of: first, matching: chip('Servis vozidla')),
-        findsOneWidget,
+        tester.getRect(service).bottom,
+        lessThanOrEqualTo(tester.getRect(kombucha).top),
       );
       expect(
-        find.descendant(of: first, matching: chip('Kombucha')),
+        find.descendant(of: first, matching: find.text('+1')),
         findsNothing,
       );
-      final more = find.descendant(of: first, matching: find.text('+1'));
-      expect(more.hitTestable(), findsOneWidget);
       await _shot(tester, 'ranked-friday');
-      await tester.tap(more);
-      await tester.pumpAndSettle();
-      final rows = tester.widgetList<EventRow>(find.byType(EventRow));
-      expect(rows.map((row) => row.event.title), [
-        'Servis vozidla',
-        'Kombucha',
-      ]);
-      expect(find.text('11:00'), findsOneWidget);
-      await _shot(tester, 'ranked-friday-popover');
     },
   );
+
+  testWidgets('two one-line events share a zoomed-out month cell at 18pt', (
+    tester,
+  ) async {
+    // The author's window: the whole month at the smallest zoom, sidebar closed.
+    await _size(tester, const Size(1568, 846));
+    final prefs = ValueNotifier(const CalendarPreferences({'monthZoom': '1'}));
+    addTearDown(prefs.dispose);
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+      preferences: prefs,
+    );
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(legend, findsOneWidget);
+    expect(position(tester, MonthView).maxScrollExtent, 0);
+    expect(
+      tester.getRect(row(lastWeek)).bottom,
+      closeTo(tester.getRect(grid(MonthView)).bottom, 0.5),
+    );
+    final first = row(leadingWeek);
+    for (final title in ['Servis vozidla', 'Kombucha']) {
+      expect(
+        find.descendant(of: first, matching: chip(title)).hitTestable(),
+        findsOneWidget,
+      );
+    }
+    expect(find.descendant(of: first, matching: find.text('+1')), findsNothing);
+    await _shot(tester, 'month-two-lanes-18pt');
+  });
 
   testWidgets(
     'ranks one-offs, series overrides and recurring bars in consistent lanes',
@@ -1038,6 +1079,8 @@ void main() {
         expect(x, inInclusiveRange(bar.left, bar.right));
       }
 
+      // Low enough that the smallest zoom has to shrink the rows below the window.
+      tester.view.physicalSize = const Size(1440, 400);
       await month(1);
       expect(chip('Výuka'), findsNothing);
       final first = row(leadingWeek);
@@ -1049,6 +1092,7 @@ void main() {
         find.descendant(of: first, matching: find.text('+6')),
         findsOneWidget,
       );
+      tester.view.physicalSize = const Size(1440, 1020);
       final partial = <int>{};
       for (var zoom = 1; zoom < 8; zoom++) {
         await month(zoom);
@@ -1080,6 +1124,7 @@ void main() {
         ]..sort((a, b) => a.$1.compareTo(b.$1));
         await tester.tap(fridayMore.single);
         await tester.pumpAndSettle();
+        if (zoom == 1) await _shot(tester, 'ranked-friday-popover');
         final listed = [
           for (final row in tester.widgetList<EventRow>(find.byType(EventRow)))
             row.event.title,
@@ -1277,6 +1322,8 @@ void main() {
       expect(tester.takeException(), isNull);
       await _shot(tester, 'month-titles-in-$tag');
 
+      // The smallest zoom fills the window, so only a low window makes it truncate.
+      tester.view.physicalSize = Size(width, 520);
       await wrapMonth(
         tester,
         events,

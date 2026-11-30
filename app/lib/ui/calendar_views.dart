@@ -154,6 +154,12 @@ double _stripHeader(BuildContext context, {required bool month}) =>
 
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
+// "+N" reserves a whole event line, so a day with room for one event and "+N" can show two events.
+double _monthOverflowHeight(
+  BuildContext context,
+  MonthChipMeasurements measurements,
+) => math.max(_overflowHeight(context), measurements.laneHeight);
+
 class MonthView extends StatefulWidget {
   const MonthView({
     super.key,
@@ -221,7 +227,7 @@ class _MonthViewState extends State<MonthView> {
         final measurements = _measurements!;
         final laneHeight = measurements.laneHeight;
         final header = _stripHeader(context, month: true);
-        final overflowHeight = _overflowHeight(context);
+        final overflowHeight = _monthOverflowHeight(context, measurements);
         final overhead = header + overflowHeight;
         double heightFor(int lanes) => overhead + laneHeight * lanes;
         const grid = GridZoom.month;
@@ -231,14 +237,14 @@ class _MonthViewState extends State<MonthView> {
           heightFor(grid.min),
           heightFor(grid.max),
         );
-        // At the default zoom the six weeks fill the window, leaving no empty band below them.
+        // Six weeks never leave an empty band below them.
         final standard = math.max(
           viewportHeight / 6,
           math.min(heightFor(grid.initial), largest),
         );
         final tallest = math.max(largest, standard);
         final rowHeight = level == grid.min
-            ? heightFor(grid.min)
+            ? math.max(heightFor(grid.min), viewportHeight / 6)
             : standard +
                   (tallest - standard) *
                       (level - grid.initial) /
@@ -654,7 +660,7 @@ class _DayStrip extends StatelessWidget {
             measurements,
             dates,
             size.maxHeight - header,
-            _overflowHeight(context),
+            _monthOverflowHeight(context, measurements),
           ),
           null => null,
         };
