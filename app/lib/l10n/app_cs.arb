@@ -111,6 +111,7 @@
   "about": "O aplikaci EasyCalendar",
   "aboutBody": "Kalendář CalDAV pro počítače a displeje s elektronickým inkoustem. Pouze pro čtení, pod licencí GPL-3.0.",
   "changeDays": "Vybrat den v měsíci",
+  "newEventOnDay": "Nová událost ve vybraném dni",
   "changeViews": "Přepnout zobrazení",
   "zoomCalendar": "Přiblížit nebo oddálit měsíc či týden",
   "resetCalendarZoom": "Obnovit výchozí přiblížení kalendáře",

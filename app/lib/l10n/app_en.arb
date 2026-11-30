@@ -111,6 +111,7 @@
   "about": "About EasyCalendar",
   "aboutBody": "A read-only CalDAV calendar for desktop and e-ink displays. Licensed under GPL-3.0.",
   "changeDays": "Select day in month",
+  "newEventOnDay": "New event on the selected day",
   "changeViews": "Switch view",
   "zoomCalendar": "Zoom month or week",
   "resetCalendarZoom": "Reset calendar zoom",

@@ -131,6 +131,8 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _zoomLevels = <GridZoom, int>{};
   Future<void> _zoomWrites = Future.value();
   final _agenda = GlobalKey<AgendaViewState>();
+  final _month = GlobalKey<MonthViewState>();
+  final _calendarFocus = FocusNode(debugLabel: 'calendar');
   bool _agendaSaving = false;
   bool _usingFiles = false;
   Timer? _clock;
@@ -155,6 +157,7 @@ class CalendarScreenState extends State<CalendarScreen> {
 
   @override
   void dispose() {
+    _calendarFocus.dispose();
     _clock?.cancel();
     for (final pending in _pendingChanges) {
       pending.timer.cancel();
@@ -162,13 +165,16 @@ class CalendarScreenState extends State<CalendarScreen> {
     super.dispose();
   }
 
-  void _select(DateTime date, {DateTime? time, bool pick = false}) =>
-      setState(() {
-        _selected = date;
-        _selectedTime = time;
-        if (pick) _picked = date;
-        _navigation++;
-      });
+  void _select(DateTime date, {DateTime? time, bool pick = false}) {
+    setState(() {
+      _selected = date;
+      _selectedTime = time;
+      if (pick) _picked = date;
+      _navigation++;
+    });
+    // A picked day takes the keyboard back from a focused button, so Enter creates on it.
+    if (pick) _calendarFocus.requestFocus();
+  }
 
   void _pick(DateTime date) => _select(date, pick: true);
 
@@ -253,6 +259,30 @@ class CalendarScreenState extends State<CalendarScreen> {
 
   void _stepDay(int offset) {
     if (_view == CalendarView.month) _pick(shiftDays(_selected, offset));
+  }
+
+  // A focused button keeps Enter for itself, so the calendar only takes it when it has the focus.
+  KeyEventResult _onCalendarKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        !node.hasPrimaryFocus ||
+        (event.logicalKey != LogicalKeyboardKey.enter &&
+            event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
+        _view != CalendarView.month ||
+        widget.editing == null ||
+        _writable.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    unawaited(_createOnSelected());
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _createOnSelected() async {
+    final day = _selected;
+    _pick(day);
+    // Picking may scroll the grid in a post-frame callback, so the cell settles one frame later.
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted && _selected == day) _month.currentState?.createOn(day);
   }
 
   void _openEvent(BuildContext anchor, CalendarEvent event) {
@@ -531,13 +561,18 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  void _createOnGrid(BuildContext anchor, EventTimes times, Offset location) =>
-      unawaited(_quickAdd(anchor, times, location));
+  void _createOnGrid(
+    BuildContext anchor,
+    EventTimes times,
+    Offset location, {
+    double anchorHeight = 0,
+  }) => unawaited(_quickAdd(anchor, times, location, anchorHeight));
 
   Future<void> _quickAdd(
     BuildContext anchor,
     EventTimes selected, [
     Offset? location,
+    double? anchorHeight,
   ]) async {
     final editing = widget.editing!;
     final l = Dates(context).l10n;
@@ -582,6 +617,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       ),
       width: 410,
       location: location,
+      anchorHeight: anchorHeight,
     );
     if (!mounted || draft == null) return;
     await editDialog<void>(
@@ -1017,6 +1053,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.changeViews, 'Ctrl+Page Up / Ctrl+Page Down'),
       ('${l.month} / ${l.week} / ${l.agenda}', 'Alt+1 / Alt+2 / Alt+3'),
       (l.changeDays, '↑ ↓ ← →'),
+      if (widget.editing != null) (l.newEventOnDay, 'Enter'),
       (l.zoomCalendar, 'Ctrl+Scroll / Ctrl++ / Ctrl+−'),
       (l.resetCalendarZoom, 'Ctrl+0'),
     ];
@@ -1136,6 +1173,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     final canCreateOnGrid = editing && _writable.isNotEmpty;
     final view = switch (_view) {
       CalendarView.month => MonthView(
+        key: _month,
         first: first,
         selected: _selected,
         markSelected: _picked == _selected,
@@ -1283,7 +1321,9 @@ class CalendarScreenState extends State<CalendarScreen> {
         },
       },
       child: Focus(
+        focusNode: _calendarFocus,
         autofocus: true,
+        onKeyEvent: _onCalendarKey,
         child: Scaffold(
           body: Column(
             children: [

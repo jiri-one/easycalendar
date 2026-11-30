@@ -11,10 +11,11 @@ Future<T?> calendarPopover<T>(
   Widget child, {
   double width = 380,
   Offset? location,
+  double? anchorHeight,
 }) {
   final box = anchor.findRenderObject()! as RenderBox;
   final point = location ?? box.localToGlobal(Offset.zero);
-  final anchorHeight = location == null ? box.size.height : 0.0;
+  final height = anchorHeight ?? (location == null ? box.size.height : 0.0);
   return showGeneralDialog<T>(
     context: anchor,
     barrierDismissible: true,
@@ -25,7 +26,7 @@ Future<T?> calendarPopover<T>(
       final screen = MediaQuery.sizeOf(context);
       final panelWidth = width.clamp(1.0, screen.width - 24);
       final left = point.dx.clamp(12.0, screen.width - panelWidth - 12);
-      final below = screen.height - point.dy - anchorHeight - 12;
+      final below = screen.height - point.dy - height - 12;
       final above = point.dy - 12;
       final openBelow = below >= 340 || below >= above;
       final maxHeight = (openBelow ? below : above).clamp(
@@ -35,7 +36,7 @@ Future<T?> calendarPopover<T>(
       return Stack(
         children: [
           Positioned(
-            top: openBelow ? point.dy + anchorHeight + 4 : null,
+            top: openBelow ? point.dy + height + 4 : null,
             bottom: openBelow ? null : screen.height - point.dy + 4,
             left: left,
             width: panelWidth,

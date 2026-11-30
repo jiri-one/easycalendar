@@ -16,8 +16,9 @@ import 'presentation.dart';
 typedef CreateOnGrid = void Function(
   BuildContext anchor,
   EventTimes times,
-  Offset location,
-);
+  Offset location, {
+  double anchorHeight,
+});
 
 typedef MoveOnGrid = void Function(
   CalendarEvent event,
@@ -194,14 +195,17 @@ class MonthView extends StatefulWidget {
   final ValueChanged<CalendarEvent>? onEdit;
 
   @override
-  State<MonthView> createState() => _MonthViewState();
+  State<MonthView> createState() => MonthViewState();
 }
 
-class _MonthViewState extends State<MonthView> {
+class MonthViewState extends State<MonthView> {
   DateTime? _dragStart;
   DateTime? _dragEnd;
   Offset? _dragLocation;
   MonthChipMeasurements? _measurements;
+  ValueChanged<DateTime>? _createOn;
+
+  void createOn(DateTime day) => _createOn?.call(day);
 
   @override
   void dispose() {
@@ -304,7 +308,12 @@ class _MonthViewState extends State<MonthView> {
                       (point.dy ~/ rowHeight).clamp(0, 5) * 7 +
                           ((point.dx - gutter) ~/ width).clamp(0, 6),
                     );
-                    void open(DateTime start, DateTime end, Offset location) {
+                    void open(
+                      DateTime start,
+                      DateTime end,
+                      Offset location, {
+                      double anchorHeight = 0,
+                    }) {
                       final backwards = end.isBefore(start);
                       create?.call(
                         grid,
@@ -314,8 +323,29 @@ class _MonthViewState extends State<MonthView> {
                           allDay: true,
                         ),
                         location,
+                        anchorHeight: anchorHeight,
                       );
                     }
+
+                    _createOn = create == null
+                        ? null
+                        : (day) {
+                            final index = day.difference(first).inDays;
+                            if (index < 0 || index >= 42) return;
+                            final box = grid.findRenderObject()! as RenderBox;
+                            // The popover keeps clear of the day's number.
+                            open(
+                              day,
+                              day,
+                              box.localToGlobal(
+                                Offset(
+                                  gutter + index % 7 * width + 8,
+                                  index ~/ 7 * rowHeight,
+                                ),
+                              ),
+                              anchorHeight: header,
+                            );
+                          };
 
                     final surface = GestureDetector(
                       dragStartBehavior: DragStartBehavior.down,

@@ -3362,6 +3362,103 @@ void main() {
     );
   });
 
+  testWidgets('Enter opens quick add on the selected month day', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1440, 900));
+    await _paint(
+      tester,
+      screen(
+        sample: _monthFeedback(),
+        editing: canEdit,
+        now: DateTime.utc(2026, 11, 30, 13, 30),
+      ),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    final quickAdd = find.byType(QuickAdd);
+    final markedCell = find.descendant(
+      of: find.byType(MonthView),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color == rule,
+      ),
+    );
+    Future<EventTimes> enter() async {
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(quickAdd, findsOneWidget);
+      return tester.widget<QuickAdd>(quickAdd).draft.times;
+    }
+
+    Future<void> dismiss() async {
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(quickAdd, findsNothing);
+    }
+
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    final picked = await enter();
+    expect(picked.allDay, isTrue);
+    expect(picked.start, DateTime.utc(2026, 11, 29));
+    expect(picked.end, DateTime.utc(2026, 11, 30));
+    final cell = tester.getRect(markedCell);
+    final number = tester.getRect(
+      find.descendant(of: markedCell, matching: find.byType(TextButton)),
+    );
+    final panel = tester.getRect(
+      find.ancestor(of: quickAdd, matching: find.byType(OutlinedPanel)),
+    );
+    expect(panel.overlaps(number), isFalse);
+    expect(
+      (panel.bottom - cell.top).abs() < 5 ||
+          (panel.top - number.bottom).abs() < 10,
+      isTrue,
+    );
+    await _shot(tester, 'enter-quick-add');
+    await dismiss();
+
+    await _press(tester, LogicalKeyboardKey.home);
+    expect((await enter()).start, DateTime.utc(2026, 11, 30));
+    await dismiss();
+
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(quickAdd, findsNothing);
+    await selectView(tester, LogicalKeyboardKey.digit1);
+
+    await tester.tap(
+      find.descendant(of: header, matching: find.byIcon(Icons.chevron_right)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(periodTitle).data, startsWith('Prosinec'));
+    Focus.of(
+      tester.element(find.descendant(of: header, matching: find.text('Today'))),
+    ).requestFocus();
+    await tester.pump();
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(quickAdd, findsNothing);
+    expect(tester.widget<Text>(periodTitle).data, startsWith('Listopad'));
+
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    expect((await enter()).start, DateTime.utc(2026, 11, 29));
+    await dismiss();
+  });
+
+  testWidgets('Enter does nothing in a read-only month', (tester) async {
+    await _size(tester, const Size(1440, 900));
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(find.byType(QuickAdd), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (width, points) in [
     (1440.0, 12.0),
     (1440.0, 18.0),
@@ -3395,7 +3492,7 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 34);
+      expect(count, 36);
       expect(
         find.descendant(of: table, matching: find.byType(TextButton)),
         findsNothing,
