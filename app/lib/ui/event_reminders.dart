@@ -344,30 +344,31 @@ Widget selectField(
   List<String> labels,
   ValueChanged<int>? onChange,
 ) => LayoutBuilder(
-  builder: (context, size) => FocusOutlineWhenFocused(
-    child: PopupMenuButton<int>(
-      enabled: onChange != null,
-      onSelected: onChange,
-      tooltip: label,
-      initialValue: value,
-      elevation: 0,
-      color: Colors.white,
-      surfaceTintColor: Colors.transparent,
-      popUpAnimationStyle: AnimationStyle.noAnimation,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(4),
-        side: const BorderSide(color: ink),
-      ),
-      constraints: BoxConstraints.tightFor(width: size.maxWidth),
-      menuPadding: EdgeInsets.zero,
-      itemBuilder: (_) => [
-        for (var i = 0; i < labels.length; i++)
-          _FocusMenuItem(
-            value: i,
-            child: Text(labels[i], overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      child: InputDecorator(
+  builder: (context, size) => PopupMenuButton<int>(
+    enabled: onChange != null,
+    onSelected: onChange,
+    tooltip: label,
+    initialValue: value,
+    elevation: 0,
+    color: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    popUpAnimationStyle: AnimationStyle.noAnimation,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(4),
+      side: const BorderSide(color: ink),
+    ),
+    constraints: BoxConstraints.tightFor(width: size.maxWidth),
+    menuPadding: EdgeInsets.zero,
+    itemBuilder: (_) => [
+      for (var i = 0; i < labels.length; i++)
+        _FocusMenuItem(
+          value: i,
+          child: Text(labels[i], overflow: TextOverflow.ellipsis),
+        ),
+    ],
+    child: Builder(
+      builder: (context) => InputDecorator(
+        isFocused: Focus.maybeOf(context)?.hasFocus ?? false,
         decoration: InputDecoration(
           labelText: label,
           enabled: onChange != null,

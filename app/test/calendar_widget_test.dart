@@ -380,6 +380,27 @@ void main() {
         find.descendant(of: find.byType(FilledButton), matching: focused),
         findsOneWidget,
       );
+
+      await _paint(
+        tester,
+        Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 340,
+              child: selectField('Calendar', 0, ['Personal', 'Work'], (_) {}),
+            ),
+          ),
+        ),
+      );
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        isFalse,
+      );
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        isTrue,
+      );
     },
   );
 

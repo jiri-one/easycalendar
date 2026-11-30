@@ -26,8 +26,10 @@ class FocusOutline extends StatelessWidget {
   final bool enabled;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(foregroundPainter: const _FocusPainter(), child: child);
+  Widget build(BuildContext context) => CustomPaint(
+    foregroundPainter: enabled ? const _FocusPainter() : null,
+    child: child,
+  );
 }
 
 class FocusOutlineWhenFocused extends StatefulWidget {
