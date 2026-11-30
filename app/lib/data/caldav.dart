@@ -1,0 +1,514 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:xml/xml.dart';
+
+import '../core/calendar.dart';
+import '../core/icalendar.dart';
+
+const dav = 'DAV:';
+const caldav = 'urn:ietf:params:xml:ns:caldav';
+const apple = 'http://apple.com/ns/ical/';
+const _namespaces = 'xmlns:D="DAV:" xmlns:C="$caldav" xmlns:A="$apple"';
+const _discoveryProperties = '''
+<D:resourcetype/><D:displayname/><D:current-user-principal/>
+<C:calendar-home-set/><C:supported-calendar-component-set/>
+<D:current-user-privilege-set/><A:calendar-color/>
+''';
+
+Uri accountUri(String input) {
+  final uri = Uri.tryParse(input.trim());
+  if (uri == null ||
+      !uri.hasAuthority ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasFragment ||
+      !(uri.scheme == 'https' ||
+          (uri.scheme == 'http' &&
+              const ['127.0.0.1', 'localhost', '::1'].contains(uri.host)))) {
+    throw const FormatException('Use HTTPS or a loopback HTTP URL');
+  }
+  return uri;
+}
+
+String _escape(String text) =>
+    const HtmlEscape(HtmlEscapeMode.element).convert(text);
+
+extension _Children on XmlElement {
+  Iterable<XmlElement> elements(String namespace, String name) =>
+      childElements.where(
+        (element) =>
+            element.localName == name && element.namespaceUri == namespace,
+      );
+
+  XmlElement? element(String namespace, String name) =>
+      elements(namespace, name).firstOrNull;
+}
+
+int? _status(XmlElement element) {
+  final status = element.element(dav, 'status');
+  if (status == null) return null;
+  final code = RegExp(r'^HTTP/\S+\s+(\d{3})(?:\s|$)')
+      .firstMatch(status.innerText.trim());
+  if (code == null) throw const FormatException('Invalid DAV status');
+  return int.parse(code[1]!);
+}
+
+class DavEntry {
+  DavEntry._(this.href, this.status, this._properties, this.propertyStatuses);
+
+  final String href;
+  final int? status;
+  final List<XmlElement> _properties;
+  final List<int> propertyStatuses;
+
+  XmlElement? property(String namespace, String name) => _properties
+      .where(
+        (element) =>
+            element.namespaceUri == namespace && element.localName == name,
+      )
+      .firstOrNull;
+}
+
+class DavMultiStatus {
+  const DavMultiStatus(this.entries, this.token);
+
+  factory DavMultiStatus.parse(String body) {
+    final root = XmlDocument.parse(body).rootElement;
+    if (root.namespaceUri != dav || root.localName != 'multistatus') {
+      throw const FormatException('Expected a DAV multistatus response');
+    }
+    final entries = <DavEntry>[];
+    for (final response in root.elements(dav, 'response')) {
+      final href = response.element(dav, 'href')?.innerText.trim();
+      if (href == null || href.isEmpty) {
+        throw const FormatException('Missing DAV href');
+      }
+      final properties = <XmlElement>[];
+      final statuses = <int>[];
+      for (final propstat in response.elements(dav, 'propstat')) {
+        final status = _status(propstat);
+        if (status == null) {
+          throw const FormatException('Missing DAV property status');
+        }
+        statuses.add(status);
+        if (status >= 200 && status < 300) {
+          properties.addAll(propstat.element(dav, 'prop')?.childElements ?? []);
+        }
+      }
+      final status = _status(response);
+      if (status == null && statuses.isEmpty) {
+        throw const FormatException('Missing DAV response status');
+      }
+      entries.add(DavEntry._(href, status, properties, statuses));
+    }
+    final token = root.element(dav, 'sync-token')?.innerText.trim();
+    return DavMultiStatus(entries, token == '' ? null : token);
+  }
+
+  final List<DavEntry> entries;
+  final String? token;
+}
+
+class DavFailure implements Exception {
+  const DavFailure(this.operation, {this.status, this.syncUnavailable = false});
+
+  final String operation;
+  final int? status;
+  final bool syncUnavailable;
+
+  @override
+  String toString() =>
+      'CalDAV $operation failed${status == null ? '' : ' ($status)'}';
+}
+
+class DavChange {
+  const DavChange(this.href, {this.etag, this.deleted = false});
+
+  final Uri href;
+  final String? etag;
+  final bool deleted;
+}
+
+class DavChanges {
+  const DavChanges(this.items, this.token);
+
+  final List<DavChange> items;
+  final String? token;
+}
+
+class CalDavClient {
+  CalDavClient(this._http, this.account, String password)
+    : _authorization =
+          'Basic ${base64Encode(utf8.encode('${account.username}:$password'))}';
+
+  final http.Client _http;
+  final Account account;
+  final String _authorization;
+
+  Uri _resolve(Uri base, String href) {
+    final uri = base.resolve(href);
+    if (!uri.hasAuthority ||
+        uri.origin != account.url.origin ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment) {
+      throw const DavFailure('origin');
+    }
+    return uri;
+  }
+
+  Future<(Uri, http.Response)> _request(
+    String method,
+    Uri uri, {
+    String? body,
+    int? depth,
+  }) async {
+    var current = _resolve(account.url, uri.toString());
+    for (var redirects = 0; redirects <= 5; redirects++) {
+      final request = http.Request(method, current)
+        ..followRedirects = false
+        ..headers['Authorization'] = _authorization;
+      if (depth != null) request.headers['Depth'] = '$depth';
+      if (body != null) {
+        request.headers['Content-Type'] = 'application/xml; charset=utf-8';
+        request.bodyBytes = utf8.encode(body);
+      }
+      final response = await _http
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 20));
+      final target = response.headers['location'];
+      if (const [301, 302, 303, 307, 308].contains(response.statusCode) &&
+          target != null) {
+        current = _resolve(current, target);
+        continue;
+      }
+      return (current, response);
+    }
+    throw const DavFailure('redirect');
+  }
+
+  Future<(Uri, DavMultiStatus)> _xml(
+    String method,
+    Uri uri,
+    String operation,
+    String body, {
+    int? depth,
+  }) async {
+    final (actual, response) = await _request(
+      method,
+      uri,
+      body: body,
+      depth: depth,
+    );
+    final status = response.statusCode;
+    if (status != 207) {
+      final syncUnavailable =
+          operation == 'sync-collection' &&
+          (const [400, 405, 409, 410, 501, 507].contains(status) ||
+              status == 403 && _invalidSyncToken(response));
+      throw DavFailure(
+        operation,
+        status: status,
+        syncUnavailable: syncUnavailable,
+      );
+    }
+    try {
+      return (actual, DavMultiStatus.parse(utf8.decode(response.bodyBytes)));
+    } on XmlException {
+      throw DavFailure(operation);
+    } on FormatException {
+      throw DavFailure(operation);
+    } on StateError {
+      throw DavFailure(operation);
+    }
+  }
+
+  bool _invalidSyncToken(http.Response response) {
+    try {
+      final root = XmlDocument.parse(utf8.decode(response.bodyBytes))
+          .rootElement;
+      return root.element(dav, 'valid-sync-token') != null ||
+          root.element(dav, 'supported-report') != null;
+    } on XmlException {
+      return false;
+    } on FormatException {
+      return false;
+    } on StateError {
+      return false;
+    }
+  }
+
+  Future<(Uri, DavMultiStatus)> _props(Uri uri, String props, int depth) =>
+      _xml(
+        'PROPFIND',
+        uri,
+        'PROPFIND',
+        '<D:propfind $_namespaces><D:prop>$props</D:prop></D:propfind>',
+        depth: depth,
+      );
+
+  CalendarInfo? _calendar(Uri base, DavEntry entry) {
+    if (entry.property(dav, 'resourcetype')?.element(caldav, 'calendar') ==
+        null) {
+      return null;
+    }
+    final set = entry.property(caldav, 'supported-calendar-component-set');
+    if (set != null &&
+        !set
+            .elements(caldav, 'comp')
+            .any(
+              (item) => item.getAttribute('name')?.toUpperCase() == 'VEVENT',
+            )) {
+      return null;
+    }
+    final href = _resolve(base, entry.href);
+    final display = entry.property(dav, 'displayname')?.innerText.trim();
+    final privileges =
+        entry
+            .property(dav, 'current-user-privilege-set')
+            ?.elements(dav, 'privilege') ??
+        [];
+    final canWriteContent = privileges.any(
+      (privilege) =>
+          privilege.element(dav, 'all') != null ||
+          privilege.element(dav, 'write') != null ||
+          privilege.element(dav, 'write-content') != null,
+    );
+    final color = entry.property(apple, 'calendar-color')?.innerText.trim();
+    return CalendarInfo(
+      href: href,
+      name: display == null || display.isEmpty
+          ? href.pathSegments.where((part) => part.isNotEmpty).lastOrNull ??
+                href.host
+          : display,
+      color: color,
+      readOnly: !canWriteContent,
+    );
+  }
+
+  String? _href(DavEntry entry, String namespace, String name) =>
+      entry.property(namespace, name)?.element(dav, 'href')?.innerText.trim();
+
+  Future<List<CalendarInfo>> discover() async {
+    final Uri base;
+    final DavMultiStatus root;
+    try {
+      (base, root) = await _props(account.url, _discoveryProperties, 0);
+    } on DavFailure catch (failure) {
+      if (!const [404, 405, 501].contains(failure.status)) rethrow;
+      return _discoverWellKnown();
+    }
+    final result = await _homes(base, root);
+    if (result != null) return result;
+    if (base.path == '/.well-known/caldav') return [];
+    return _discoverWellKnown();
+  }
+
+  Future<List<CalendarInfo>> _discoverWellKnown() async {
+    final (base, root) = await _props(
+      account.url.resolve('/.well-known/caldav'),
+      _discoveryProperties,
+      0,
+    );
+    return await _homes(base, root) ?? [];
+  }
+
+  Future<List<CalendarInfo>?> _homes(Uri base, DavMultiStatus root) async {
+    final entry = root.entries.firstOrNull;
+    if (entry == null) return null;
+    final direct = _calendar(base, entry);
+    if (direct != null) return [direct];
+    final homes = <Uri>{};
+    void addHomes(Uri base, DavEntry response) {
+      for (final home
+          in response
+                  .property(caldav, 'calendar-home-set')
+                  ?.elements(dav, 'href') ??
+              <XmlElement>[]) {
+        if (home.innerText.trim().isNotEmpty) {
+          homes.add(_resolve(base, home.innerText.trim()));
+        }
+      }
+    }
+
+    final principal = _href(entry, dav, 'current-user-principal');
+    if (principal != null && principal.isNotEmpty) {
+      final target = _resolve(base, principal);
+      if (target != base) {
+        final (principalBase, result) = await _props(
+          target,
+          '<C:calendar-home-set/>',
+          0,
+        );
+        for (final entry in result.entries) {
+          addHomes(principalBase, entry);
+        }
+      }
+    }
+    if (homes.isEmpty) addHomes(base, entry);
+    if (homes.isEmpty) return null;
+
+    final calendars = <Uri, CalendarInfo>{};
+    for (final home in homes) {
+      final (actual, listing) = await _props(home, _discoveryProperties, 1);
+      for (final item in listing.entries) {
+        final calendar = _calendar(actual, item);
+        if (calendar != null) calendars[calendar.href] = calendar;
+      }
+    }
+    return calendars.values.toList();
+  }
+
+  Uri _resourceHref(Uri calendar, Uri base, String href) {
+    final uri = _resolve(base, href);
+    final parent = calendar.path.endsWith('/')
+        ? calendar.path
+        : '${calendar.path}/';
+    final suffix = uri.path.startsWith(parent)
+        ? uri.path.substring(parent.length)
+        : '';
+    if (suffix.isEmpty || suffix.contains('/')) {
+      throw const DavFailure('resource href');
+    }
+    return uri;
+  }
+
+  Future<DavChanges> syncCollection(Uri calendar, String? token) async {
+    final (base, result) = await _xml('REPORT', calendar, 'sync-collection', '''
+<D:sync-collection $_namespaces>
+<D:sync-token>${_escape(token ?? '')}</D:sync-token><D:sync-level>1</D:sync-level>
+<D:prop><D:getetag/></D:prop>
+</D:sync-collection>
+''');
+    if (result.token == null ||
+        result.entries.any((entry) => entry.status == 507)) {
+      throw const DavFailure('sync-collection', syncUnavailable: true);
+    }
+    final changes = <DavChange>[];
+    for (final entry in result.entries) {
+      final href = _resourceHref(calendar, base, entry.href);
+      final status = entry.status;
+      if (status == 404 || status == 410) {
+        changes.add(DavChange(href, deleted: true));
+      } else if (status != null && (status < 200 || status >= 300) ||
+          entry.propertyStatuses.any(
+            (code) => code != 404 && (code < 200 || code >= 300),
+          )) {
+        throw DavFailure('sync-collection', status: status);
+      } else {
+        changes.add(
+          DavChange(
+            href,
+            etag: entry.property(dav, 'getetag')?.innerText.trim(),
+          ),
+        );
+      }
+    }
+    return DavChanges(changes, result.token);
+  }
+
+  Future<DavChanges> listEtags(Uri calendar) async {
+    final (base, result) = await _props(
+      calendar,
+      '<D:resourcetype/><D:getetag/>',
+      1,
+    );
+    final items = <DavChange>[];
+    var foundCollection = false;
+    for (final entry in result.entries) {
+      final href = _resolve(base, entry.href);
+      if (entry.status case final int status
+          when status < 200 || status >= 300) {
+        throw DavFailure('ETag listing', status: status);
+      }
+      if (href == calendar ||
+          href == base ||
+          href.path == '${calendar.path}/' ||
+          '${href.path}/' == calendar.path) {
+        foundCollection = true;
+        continue;
+      }
+      if (entry.property(dav, 'resourcetype')?.element(dav, 'collection') !=
+          null) {
+        continue;
+      }
+      final etag = entry.property(dav, 'getetag')?.innerText.trim();
+      if (etag == null || etag.isEmpty) throw const DavFailure('ETag listing');
+      items.add(
+        DavChange(_resourceHref(calendar, base, entry.href), etag: etag),
+      );
+    }
+    if (!foundCollection) throw const DavFailure('ETag listing');
+    return DavChanges(items, null);
+  }
+
+  Future<Map<Uri, CalendarResource?>> multiget(
+    Uri calendar,
+    List<Uri> hrefs,
+  ) async {
+    final paths = hrefs
+        .map((href) => '<D:href>${_escape(href.toString())}</D:href>')
+        .join();
+    final (base, result) = await _xml(
+      'REPORT',
+      calendar,
+      'calendar-multiget',
+      '''
+<C:calendar-multiget $_namespaces>
+<D:prop><D:getetag/><C:calendar-data/></D:prop>$paths
+</C:calendar-multiget>
+''',
+    );
+    final expected = hrefs.toSet();
+    final entries = <Uri, DavEntry>{};
+    for (final entry in result.entries) {
+      final href = _resourceHref(calendar, base, entry.href);
+      if (!expected.contains(href) || entries.containsKey(href)) {
+        throw const DavFailure('calendar-multiget');
+      }
+      entries[href] = entry;
+    }
+    if (entries.length != expected.length) {
+      throw const DavFailure('calendar-multiget');
+    }
+    return Map.fromEntries(
+      await Future.wait(
+        entries.entries.map((item) async {
+          final entry = item.value;
+          final missing =
+              entry.status == 404 ||
+              entry.propertyStatuses.isNotEmpty &&
+                  entry.propertyStatuses.every((code) => code == 404);
+          if (!missing &&
+              (entry.status != null && entry.status != 200 ||
+                  entry.property(dav, 'getetag') == null ||
+                  entry.property(caldav, 'calendar-data') == null)) {
+            throw DavFailure('calendar-multiget', status: entry.status);
+          }
+          return MapEntry(
+            item.key,
+            missing ? null : await _getRaw(calendar, item.key),
+          );
+        }),
+      ),
+    );
+  }
+
+  Future<CalendarResource?> _getRaw(Uri calendar, Uri href) async {
+    // XML processors may normalize calendar-data line endings.
+    final (_, response) = await _request('GET', href);
+    if (response.statusCode == 404 || response.statusCode == 410) return null;
+    final etag = response.headers['etag'];
+    if (response.statusCode != 200 || etag == null || etag.isEmpty) {
+      throw DavFailure('calendar object', status: response.statusCode);
+    }
+    return CalendarResource(
+      calendar: calendar,
+      href: href,
+      etag: etag,
+      raw: decodeIcalendar(response.bodyBytes),
+    );
+  }
+}
