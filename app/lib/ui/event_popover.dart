@@ -265,7 +265,11 @@ class EventChip extends StatelessWidget {
     final dates = Dates(context);
     final title = eventTitle(event, dates.l10n);
     final time = dates.time(event.start);
-    final tooltip = dates.l10n.calendarTooltip(title, event.calendar.name);
+    final tooltip = dates.l10n.eventTooltip(
+      title,
+      dates.eventTime(event),
+      event.calendar.name,
+    );
     final button = Semantics(
       label:
           '${event.calendar.name}, ${event.allDay ? dates.l10n.allDay : time}, $title',

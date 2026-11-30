@@ -769,6 +769,88 @@ void main() {
     });
   }
 
+  testWidgets('event tooltips name the time, all day or the date range', (
+    tester,
+  ) async {
+    final calendar = CalendarInfo(
+      href: _local.resolve('personal/'),
+      name: 'Kalendář',
+    );
+    CalendarEvent event(DateTime start, DateTime end, {bool allDay = false}) =>
+        CalendarEvent(
+          calendar: calendar,
+          start: start,
+          end: end,
+          allDay: allDay,
+          title: 'Událost',
+        );
+    final cases = [
+      (
+        event(
+          DateTime.utc(2026, 11, 27, 16, 30),
+          DateTime.utc(2026, 11, 27, 17, 30),
+        ),
+        '16:30–17:30',
+      ),
+      (
+        event(
+          DateTime.utc(2026, 11, 30, 13, 45),
+          DateTime.utc(2026, 11, 30, 13, 45),
+        ),
+        '13:45',
+      ),
+      (
+        event(
+          DateTime.utc(2026, 10, 28),
+          DateTime.utc(2026, 10, 29),
+          allDay: true,
+        ),
+        null,
+      ),
+      (
+        event(
+          DateTime.utc(2026, 11, 27),
+          DateTime.utc(2026, 11, 30),
+          allDay: true,
+        ),
+        '27. 11. – 29. 11.',
+      ),
+      (
+        event(DateTime.utc(2026, 11, 27, 16), DateTime.utc(2026, 11, 29, 18)),
+        '27. 11. 16:00 – 29. 11. 18:00',
+      ),
+      (
+        event(
+          DateTime.utc(2026, 12, 31),
+          DateTime.utc(2027, 1, 3),
+          allDay: true,
+        ),
+        '31. 12. 2026 – 2. 1. 2027',
+      ),
+    ];
+    for (final (locale, allDay) in [
+      (const Locale('cs'), 'Celý den'),
+      (const Locale('en'), 'All day'),
+    ]) {
+      late Dates dates;
+      await _paint(
+        tester,
+        Builder(
+          builder: (context) {
+            dates = Dates(context);
+            return const SizedBox();
+          },
+        ),
+        locale: locale,
+        desktop: feedbackDesktop,
+      );
+      expect(
+        [for (final (event, _) in cases) dates.eventTime(event)],
+        [for (final (_, time) in cases) time ?? allDay],
+      );
+    }
+  });
+
   testWidgets('phase 6b collapsed legend and marker and chip tooltips', (
     tester,
   ) async {
@@ -806,7 +888,7 @@ void main() {
       of: event,
       matching: find.byType(CalendarMarker),
     );
-    expect(accessibleTooltips(), contains('Tankování · Kalendář'));
+    expect(accessibleTooltips(), contains('Tankování · 13:45 · Kalendář'));
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: tester.getCenter(header));
     await mouse.moveTo(tester.getCenter(marker));
@@ -816,7 +898,7 @@ void main() {
     expect(find.text('K · Kalendář'), findsNothing);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(find.text('K · Kalendář'), findsOneWidget);
-    expect(find.text('Tankování · Kalendář'), findsNothing);
+    expect(find.text('Tankování · 13:45 · Kalendář'), findsNothing);
     await _shot(tester, 'marker-tooltip');
     await mouse.moveTo(
       tester.getCenter(
@@ -824,7 +906,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle(const Duration(milliseconds: 600));
-    expect(find.text('Tankování · Kalendář'), findsOneWidget);
+    expect(find.text('Tankování · 13:45 · Kalendář'), findsOneWidget);
+    await _shot(tester, 'event-tooltip');
     await mouse.removePointer();
     await tester.pumpAndSettle();
 

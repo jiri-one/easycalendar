@@ -267,6 +267,27 @@ class Dates {
     };
   }
 
+  // Month chips draw all-day and multi-day events as boxes, so the tooltip says which one it is.
+  String eventTime(CalendarEvent event) {
+    if (!spansDays(event)) {
+      final from = time(event.start);
+      return event.start.isAtSameMomentAs(event.end)
+          ? from
+          : '$from–${time(event.end)}';
+    }
+    final first = dayOf(event.start);
+    final last = event.allDay && event.end.isAfter(event.start)
+        ? shiftDays(dayOf(event.end), -1)
+        : dayOf(event.end);
+    if (!event.allDay) {
+      return '${shortDay(first)} ${time(event.start)} – '
+          '${shortDay(last)} ${time(event.end)}';
+    }
+    return first == last
+        ? l10n.allDay
+        : period(first, last, includeYear: first.year != last.year);
+  }
+
   String range(CalendarEvent event, DateTime today) {
     final start = dayOf(event.start);
     final end = event.allDay && event.end.isAfter(event.start)

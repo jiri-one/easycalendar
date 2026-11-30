@@ -186,6 +186,7 @@
   "calendarUnavailable": "Nedostupný",
   "calendarMarker": "Značka kalendáře",
   "calendarTooltip": "{item} · {calendar}",
+  "eventTooltip": "{item} · {time} · {calendar}",
   "calendarInputLimit": "Kalendář překročil limit velikosti nebo složitosti. Dříve synchronizované události jsou stále dostupné.",
   "importParticipantsNotice": "Soubor obsahuje účastníky schůzek. Jejich import může na některých serverech odeslat oznámení.",
   "importDropParticipants": "Odebrat účastníky z importovaných událostí",
