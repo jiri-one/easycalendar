@@ -1,6 +1,6 @@
 # EasyCalendar
 
-EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English interfaces. It uses an e-ink-friendly theme with high contrast, outlines and small calendar color markers.
+EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English interfaces. It is e-ink friendly, with high contrast, outlines and small calendar color markers, but anyone can use it on any screen.
 
 ## Features
 
