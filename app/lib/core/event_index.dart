@@ -508,18 +508,17 @@ class _Series {
       }
     }
     for (final property in master.properties('RDATE')) {
-      for (final value in property.rawValue.split(',')) {
+      for (final item in icalDateList(property)) {
         if (!budget.take()) break;
-        final parts = value.split('/');
-        final date = _parseDate(parts.first, property, master);
+        final date = _parseDate(item.start, property, master);
         if (date == null || date.allDay != start.allDay) continue;
         var span = timing.duration;
-        if (parts.length == 2) {
+        if (item.end case final end?) {
           try {
-            if (isIcalDuration(parts[1])) {
-              span = IcalDuration.parse(parts[1]);
-            } else if (_parseDate(parts[1], property, master) case final end?) {
-              final elapsed = end.instant()!.difference(date.instant()!);
+            if (isIcalDuration(end)) {
+              span = IcalDuration.parse(end);
+            } else if (_parseDate(end, property, master) case final until?) {
+              final elapsed = until.instant()!.difference(date.instant()!);
               if (!elapsed.isNegative) span = IcalDuration(elapsed: elapsed);
             }
           } on FormatException {

@@ -342,7 +342,7 @@ class EventRule {
   }
 
   bool _matchesDay(DateTime day, DateTime start, int year) {
-    final monthSize = DateTime.utc(day.year, day.month + 1, 0).day;
+    final monthSize = daysInMonth(day.year, day.month);
     final yearDay = day.difference(DateTime.utc(day.year)).inDays + 1;
     final yearSize = DateTime.utc(day.year + 1)
         .difference(DateTime.utc(day.year))
