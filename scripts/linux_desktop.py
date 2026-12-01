@@ -225,8 +225,29 @@ def activate(state, release):
         reverse=True,
     )
     for old in releases[3:]:
-        if old != release:
+        if old != release and not in_use(old):
             shutil.rmtree(old)
+
+
+def hold(release):
+    # The lock stays open across execv, so the window keeps it until it exits.
+    lease = os.open(release / 'lease', os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lease, fcntl.LOCK_SH)
+    os.set_inheritable(lease, True)
+
+
+def in_use(release):
+    try:
+        lease = os.open(release / 'lease', os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(lease)
+    return False
 
 
 def ensure_current(root, state, flutter, sdk, env):
@@ -338,6 +359,7 @@ def main(argv=None):
             print(binary)
         else:
             files = [str(path.expanduser().absolute()) for path in args.files]
+            hold(binary.parent)
             os.execv(binary, [str(binary), *files])
         return 0
     except LAUNCH_ERRORS as error:

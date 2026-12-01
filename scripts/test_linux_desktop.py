@@ -225,6 +225,26 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(releases[0].exists())
         self.assertTrue(all(release.exists() for release in [*releases[1:], newest]))
 
+    def test_pruning_keeps_a_release_that_an_open_window_holds(self):
+        first = self.current()
+        with (
+            patch.object(desktop, 'find_sdk', return_value=(self.flutter, self.sdk)),
+            patch.object(desktop.os, 'execv'),
+        ):
+            self.assertEqual(desktop.main([]), 0)
+        os.utime(first.parent, (1, 1))
+        for value in ('second', 'third', 'fourth'):
+            self.change_main(value)
+            self.current()
+        self.assertTrue(first.exists())
+        for descriptor in os.listdir('/proc/self/fd'):
+            with contextlib.suppress(OSError):
+                if Path(f'/proc/self/fd/{descriptor}').resolve() == first.parent / 'lease':
+                    os.close(int(descriptor))
+        self.change_main('fifth')
+        self.current()
+        self.assertFalse(first.exists())
+
     def test_install_writes_desktop_entry_and_icon_in_temporary_prefix(self):
         release = self.current().parent
         prefix = self.home / 'local install'
