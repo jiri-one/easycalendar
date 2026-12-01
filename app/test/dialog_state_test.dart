@@ -250,7 +250,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Save reply to file'));
       await tester.pumpAndSettle();
       expect(runs, [ReplyDelivery.smtp, ReplyDelivery.file]);
-      expect(find.text(uncertain), findsNothing);
+      expect(find.text(uncertain), findsOneWidget);
       await _choose(tester, 'Reply delivery', 'Send by SMTP');
       expect(
         tester
@@ -320,5 +320,95 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(_offline), findsOneWidget);
     expect(_enabled(tester, 'Done'), isTrue);
+  });
+
+  testWidgets('a later local failure keeps calendar creation behind a sync', (
+    tester,
+  ) async {
+    var creates = 0;
+    await _show(
+      tester,
+      Scaffold(
+        body: CalendarManagement(
+          calendars: [_personal],
+          create: (_) async {
+            creates++;
+            throw CalendarError.writeNeedsSync;
+          },
+          setVisible: (_, _) async => throw CalendarError.storage,
+        ),
+      ),
+    );
+    final name = find.widgetWithText(TextField, 'New calendar name');
+    await tester.enterText(name, 'Trips');
+    await tester.pump();
+    await tester.tap(find.text('Create Calendar'));
+    await tester.pumpAndSettle();
+    expect(find.text(_needsSync), findsOneWidget);
+
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    expect(find.text(_storage), findsOneWidget);
+    expect(tester.widget<TextField>(name).enabled, isFalse);
+    expect(_enabled(tester, 'Create Calendar'), isFalse);
+    expect(creates, 1);
+  });
+
+  testWidgets('a failed file save keeps an uncertain SMTP reply blocked', (
+    tester,
+  ) async {
+    const uncertain =
+        'Could not confirm SMTP delivery. Check before sending another reply.';
+    final runs = <ReplyDelivery>[];
+    ReplyOutcome? outcome;
+    await _show(
+      tester,
+      Builder(
+        builder: (context) => Scaffold(
+          body: OutlinedButton(
+            onPressed: () async {
+              outcome = await editDialog<ReplyOutcome>(
+                context,
+                ReplyDialog(
+                  recipient: 'organizer@example.invalid',
+                  initial: ReplyDelivery.smtp,
+                  run: (method) async {
+                    runs.add(method);
+                    if (method == ReplyDelivery.smtp) {
+                      throw const SmtpFailure(uncertain: true);
+                    }
+                    throw const FormatException('file could not be saved');
+                  },
+                ),
+              );
+            },
+            child: const Text('Open reply'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open reply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Send by SMTP'));
+    await tester.pumpAndSettle();
+    expect(find.text(uncertain), findsOneWidget);
+
+    await _choose(tester, 'Reply delivery', 'Save reply to file');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save reply to file'));
+    await tester.pumpAndSettle();
+    expect(runs, [ReplyDelivery.smtp, ReplyDelivery.file]);
+    expect(find.text(uncertain), findsOneWidget);
+    expect(
+      find.text('The reply could not be delivered with this method.'),
+      findsOneWidget,
+    );
+    await _choose(tester, 'Reply delivery', 'Send by SMTP');
+    expect(_enabled(tester, 'Send by SMTP'), isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(ReplyDialog), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(outcome, ReplyOutcome.uncertain);
   });
 }

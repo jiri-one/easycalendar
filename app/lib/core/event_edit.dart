@@ -15,9 +15,12 @@ class UnsupportedEventEdit implements Exception {
 }
 
 class DetachedOccurrences implements Exception {
-  const DetachedOccurrences(this.count);
+  const DetachedOccurrences(this.occurrences);
 
-  final int count;
+  // Serialized, so a confirmation covers exactly the occurrences it was asked about.
+  final Set<String> occurrences;
+
+  int get count => occurrences.length;
 }
 
 String randomCalendarUid() {

@@ -28,6 +28,8 @@ class DesktopWindow {
   }
 
   Future<bool> Function()? flushPendingDeletes;
+  // A guard that returns false keeps the window open.
+  final closeGuards = <Future<bool> Function()>{};
   final _writes = <Future<bool>>{};
   bool _closing = false;
 
@@ -43,6 +45,9 @@ class DesktopWindow {
     _closing = true;
     var destroyed = false;
     try {
+      for (final guard in closeGuards.toList()) {
+        if (!await guard()) return;
+      }
       final writes = {..._writes};
       while (true) {
         if (!(await flushPendingDeletes?.call() ?? true)) return;

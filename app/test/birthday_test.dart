@@ -207,6 +207,78 @@ void main() {
     expect(_event(result).age, 40);
   });
 
+  test('a series-wide birthday change also reaches edited occurrences', () {
+    String series(List<String> master, List<String> edited) => vcalendar([
+      ...vevent('skulky', [
+        'SUMMARY:Skulkyho narozeniny',
+        'DTSTART;VALUE=DATE:20241112',
+        'DTEND;VALUE=DATE:20241113',
+        'RRULE:FREQ=YEARLY',
+        ...master,
+      ]),
+      ...vevent('skulky', [
+        'SUMMARY:Oslava u babičky',
+        'RECURRENCE-ID;VALUE=DATE:20261112',
+        'DTSTART;VALUE=DATE:20261112',
+        'DTEND;VALUE=DATE:20261113',
+        ...edited,
+      ]),
+    ]);
+    List<IcalComponent> nodes(String raw) =>
+        IcalDocument.parse(raw).calendars.single.components('VEVENT').toList();
+    List<String> categories(IcalComponent node) => [
+      for (final property in node.properties('CATEGORIES'))
+        property.serialize().trim(),
+    ];
+
+    final birthday = series(
+      ['CATEGORIES:Family,Birthday', 'X-EASYCALENDAR-BIRTH-YEAR:2018'],
+      [
+        'CATEGORIES;LANGUAGE=en:Birthday,Family',
+        'X-EASYCALENDAR-BIRTH-YEAR:2018',
+      ],
+    );
+    final plain = nodes(
+      _mutated(
+        birthday,
+        (before) => EventPatch(before, _as(before, kind: EventKind.event)),
+      ),
+    );
+    expect(plain.map(categories), [
+      ['CATEGORIES:Family'],
+      ['CATEGORIES;LANGUAGE=en:Family'],
+    ]);
+
+    final older = nodes(
+      _mutated(
+        birthday,
+        (before) => EventPatch(before, _as(before, birthYear: 2017)),
+      ),
+    );
+    expect(
+      [for (final node in older) node.property(birthYearProperty)?.rawValue],
+      ['2017', '2017'],
+    );
+
+    final marked = nodes(
+      _mutated(
+        series([], []),
+        (before) => EventPatch(
+          before,
+          _as(before, kind: EventKind.birthday, birthYear: 2018),
+        ),
+      ),
+    );
+    expect(marked.map(categories), [
+      ['CATEGORIES:Birthday'],
+      ['CATEGORIES:Birthday'],
+    ]);
+    expect(
+      [for (final node in marked) node.property(birthYearProperty)?.rawValue],
+      ['2018', '2018'],
+    );
+  });
+
   test('moving a birthday keeps its kind and year', () {
     final before = EventDraft.forEvent(
       _event(

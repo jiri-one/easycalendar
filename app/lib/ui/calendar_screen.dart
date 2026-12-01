@@ -60,6 +60,25 @@ enum CalendarView {
   final IconData icon;
 }
 
+typedef _Range = (EventIndex, DateTime, DateTime);
+
+class _Window {
+  _Window(Future<({List<CalendarEvent> events, bool truncated})> query) {
+    done = query.then<void>(
+      (value) {
+        result = value;
+      },
+      onError: (Object _) {
+        failed = true;
+      },
+    );
+  }
+
+  late final Future<void> done;
+  ({List<CalendarEvent> events, bool truncated})? result;
+  var failed = false;
+}
+
 Duration _halfHourOf(DateTime time) =>
     Duration(minutes: (time.hour * 60 + time.minute) ~/ 30 * 30);
 
@@ -211,7 +230,9 @@ class CalendarScreenState extends State<CalendarScreen> {
   EventCursor? _cursor;
   DateTime? _anchor;
   Timer? _clock;
-  (EventIndex, DateTime, DateTime)? _eventRange;
+  _Range? _eventRange;
+  // Neighbouring periods are queried ahead, so a step paints the e-ink panel once.
+  final _windows = <_Range, _Window>{};
   List<CalendarEvent> _visibleEvents = [];
   bool _windowTruncated = false;
   final _createButton = GlobalKey();
@@ -956,31 +977,32 @@ class CalendarScreenState extends State<CalendarScreen> {
           zone: widget.index.zone,
           participants: source.hasParticipants,
           save: (draft) async {
-            final patch = EventPatch(initial, draft);
+            var patch = EventPatch(initial, draft);
             if (!patch.hasChanges) return true;
             final scope = await _editScope(source, patch: patch);
             if (scope == null || !mounted) return false;
-            try {
-              await _update(editing, source, patch, scope);
-            } on DetachedOccurrences catch (detached) {
-              if (!mounted) return false;
-              final l = Dates(context).l10n;
-              final remove = await editDialog<bool>(
-                context,
-                _EditChoices<bool>(
-                  title: l.detachedOccurrences(detached.count),
-                  choices: [(l.removeAndSave, true)],
-                ),
-              );
-              if (remove != true || !mounted) return false;
-              await _update(
-                editing,
-                source,
-                EventPatch(initial, draft, dropDetached: true),
-                scope,
-              );
+            while (true) {
+              try {
+                await _update(editing, source, patch, scope);
+                return true;
+              } on DetachedOccurrences catch (detached) {
+                if (!mounted) return false;
+                final l = Dates(context).l10n;
+                final remove = await editDialog<bool>(
+                  context,
+                  _EditChoices<bool>(
+                    title: l.detachedOccurrences(detached.count),
+                    choices: [(l.removeAndSave, true)],
+                  ),
+                );
+                if (remove != true || !mounted) return false;
+                patch = EventPatch(
+                  initial,
+                  draft,
+                  dropDetached: detached.occurrences,
+                );
+              }
             }
-            return true;
           },
           delete: () => _delete(event),
         ),
@@ -994,7 +1016,17 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (source == null || editing == null || !event.editable) return false;
     final scope = await _editScope(source, deleting: true);
     if (scope == null || !mounted) return false;
-    final staged = await _stageEventDeletion(event, source, scope, editing);
+    final bool staged;
+    try {
+      staged = await _stageEventDeletion(event, source, scope, editing);
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+      }
+      return false;
+    }
     if (staged && mounted && _cursor?.key == eventKey(event)) _leaveEvent();
     return staged;
   }
@@ -1137,6 +1169,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       context,
       _EditChoices<EditScope>(
         title: deleting ? l.deletingSeries : l.modifyingSeries,
+        focused: EditScope.values.firstWhere(scopes.contains),
         choices: [
           for (final (label, scope) in [
             (l.onlyThis, EditScope.only),
@@ -1166,6 +1199,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           title: l.eventConflict,
           choices: [(l.overwriteEvent, true), (l.discardChanges, false)],
           cancel: false,
+          focused: false,
         ),
       );
       if (overwrite == true) {
@@ -1416,7 +1450,25 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  void _loadWindow(DateTime first, DateTime last) {
+  _Window _window(_Range range) {
+    var window = _windows.remove(range);
+    if (window == null || window.failed) {
+      window = _Window(range.$1.windowInWorker(range.$2, range.$3));
+    }
+    _windows
+      ..removeWhere((key, _) => key.$1 != range.$1)
+      ..[range] = window;
+    while (_windows.length > 6) {
+      _windows.remove(_windows.keys.first);
+    }
+    return window;
+  }
+
+  void _loadWindow(
+    DateTime first,
+    DateTime last,
+    List<(DateTime, DateTime)> neighbours,
+  ) {
     final range = (widget.index, first, last);
     if (_eventRange == range) return;
     final previous = _eventRange;
@@ -1426,6 +1478,20 @@ class CalendarScreenState extends State<CalendarScreen> {
       final result = index.window(first, last);
       _visibleEvents = result.events;
       _windowTruncated = result.truncated;
+      return;
+    }
+    void prefetch() {
+      for (final (first, last) in neighbours) {
+        _window((index, first, last));
+      }
+      _window(range);
+    }
+
+    final window = _window(range);
+    if (window.result case final result?) {
+      _visibleEvents = result.events;
+      _windowTruncated = result.truncated;
+      prefetch();
       return;
     }
     if (previous?.$2 != first || previous?.$3 != last) {
@@ -1441,21 +1507,18 @@ class CalendarScreenState extends State<CalendarScreen> {
           .toList();
     }
     unawaited(
-      index
-          .windowInWorker(first, last)
-          .then(
-            (result) {
-              if (!mounted || _eventRange != range) return;
-              setState(() {
-                _visibleEvents = result.events;
-                _windowTruncated = result.truncated;
-              });
-            },
-            onError: (Object _) {
-              if (!mounted || _eventRange != range) return;
-              setState(() => _windowTruncated = true);
-            },
-          ),
+      window.done.then((_) {
+        if (!mounted || _eventRange != range) return;
+        setState(() {
+          if (window.result case final result?) {
+            _visibleEvents = result.events;
+            _windowTruncated = result.truncated;
+          } else {
+            _windowTruncated = true;
+          }
+        });
+        prefetch();
+      }),
     );
   }
 
@@ -1575,7 +1638,18 @@ class CalendarScreenState extends State<CalendarScreen> {
         ? dates.monthGridStart(_selected)
         : weekOf(_selected, dates.firstWeekday);
     final last = shiftDays(first, _view.days);
-    _loadWindow(first, last);
+    (DateTime, DateTime) span(DateTime start) =>
+        (start, shiftDays(start, _view.days));
+    _loadWindow(first, last, [
+      for (final step in [1, -1])
+        span(
+          _view == CalendarView.month
+              ? dates.monthGridStart(
+                  DateTime.utc(_selected.year, _selected.month + step),
+                )
+              : shiftDays(first, 7 * step),
+        ),
+    ]);
     String periodTitle({required bool includeYear}) =>
         _view == CalendarView.week
         ? dates.weekTitle(first, shiftDays(last, -1), includeYear: includeYear)
@@ -2678,11 +2752,14 @@ class _EditChoices<T> extends StatelessWidget {
     required this.title,
     required this.choices,
     this.cancel = true,
+    this.focused,
   });
 
   final String title;
   final List<(String, T?)> choices;
   final bool cancel;
+  // Without it Cancel has the focus, so Enter never picks a change by accident.
+  final T? focused;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -2696,6 +2773,7 @@ class _EditChoices<T> extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 5),
             child: OutlinedButton(
+              autofocus: value != null && value == focused,
               onPressed: value == null
                   ? null
                   : () => Navigator.pop(context, value),
@@ -2703,7 +2781,11 @@ class _EditChoices<T> extends StatelessWidget {
             ),
           ),
         if (cancel)
-          escButton(Dates(context).l10n.cancel, () => Navigator.pop(context)),
+          escButton(
+            Dates(context).l10n.cancel,
+            () => Navigator.pop(context),
+            autofocus: focused == null,
+          ),
       ],
       width: 455,
     ),

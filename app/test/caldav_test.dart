@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -648,6 +649,46 @@ ${_token('opaque &amp; token')}''');
     expect((await cache.snapshot()).resources, isEmpty);
     expect((await cache.calendars()).single.syncToken, isNull);
   });
+
+  test(
+    'a calendar creation whose responses are both lost needs a sync',
+    () async {
+      final attempts = <Uri>[];
+      final mock = MockClient((request) async {
+        if (request.method == 'PROPFIND') {
+          return _response(
+            _multi(
+              _entry(
+                '/',
+                '<c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set>',
+              ),
+            ),
+          );
+        }
+        expect(request.method, 'MKCALENDAR');
+        attempts.add(request.url);
+        throw TimeoutException('response lost');
+      });
+      addTearDown(mock.close);
+      final client = CalDavClient(
+        mock,
+        Account(secretKey: 'unused', url: _root, username: 'local-test'),
+        _password,
+      );
+      await expectLater(
+        client.createCalendar('Trips'),
+        throwsA(
+          isA<DavFailure>().having(
+            (failure) => failure.problem,
+            'problem',
+            DavProblem.unverified,
+          ),
+        ),
+      );
+      expect(attempts, hasLength(2));
+      expect(attempts.toSet(), hasLength(1));
+    },
+  );
 
   test('maps CalDAV problems to account errors', () async {
     final mock = MockClient((request) async {

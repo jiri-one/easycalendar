@@ -91,11 +91,11 @@ class _WindowState extends InheritedWidget {
       maximized != oldWidget.maximized;
 }
 
+DesktopWindow? desktopWindowOf(BuildContext context) =>
+    context.getInheritedWidgetOfExactType<_WindowState>()?.window;
+
 Future<T> trackWindowWork<T>(BuildContext context, Future<T> work) =>
-    context.getInheritedWidgetOfExactType<_WindowState>()?.window.trackWrite(
-      work,
-    ) ??
-    work;
+    desktopWindowOf(context)?.trackWrite(work) ?? work;
 
 bool hasWindowHeader(BuildContext context) =>
     context.dependOnInheritedWidgetOfExactType<_WindowState>() != null;

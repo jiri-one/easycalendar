@@ -598,6 +598,13 @@ void main() {
         'DURATION:PT1H',
         ...alarm('series', 'P1D'),
       ]),
+      ...vevent('alarms', [
+        'SUMMARY:Retimed',
+        'RECURRENCE-ID;TZID=$_localId:20260327T090000',
+        'DTSTART;TZID=$_localId:20260327T110000',
+        'DURATION:PT1H',
+        ...alarm('series', 'PT30M'),
+      ]),
     ]);
     Map<String, List<String?>> alarmsAfterRemoving(int day) {
       final event = _event(series, day);
@@ -624,78 +631,180 @@ void main() {
       'Series': ['series'],
       'Moved': <String?>[],
       'Copied': ['series'],
+      'Retimed': ['series'],
     });
     expect(alarmsAfterRemoving(24), {
       'Series': <String?>[],
       'Moved': ['moved'],
       'Copied': <String?>[],
+      'Retimed': ['series'],
     });
   });
-  test(
-    'a new repeat rule asks before dropping occurrences it no longer produces',
-    () {
-      final series = vcalendar([
+  test('a new repeat rule asks before dropping occurrences it no longer produces', () {
+    final series = vcalendar([
+      ...vevent('rule', [
+        'SUMMARY:Series',
+        'DTSTART;TZID=$_localId:20260324T090000',
+        'DURATION:PT1H',
+        'RRULE:FREQ=DAILY;COUNT=3',
+      ]),
+      ...vevent('rule', [
+        'SUMMARY:Moved',
+        'RECURRENCE-ID;TZID=$_localId:20260325T090000',
+        'DTSTART;TZID=$_localId:20260325T110000',
+        'DURATION:PT1H',
+      ]),
+    ]);
+    final event = _event(series, 24);
+    final before = EventDraft.forEvent(event, _local);
+    EventDraft repeating(String? rule) => EventDraft(
+      calendar: before.calendar,
+      title: before.title,
+      rule: rule,
+      times: before.times,
+      location: before.location,
+      notes: before.notes,
+      alarms: before.alarms,
+    );
+    final writer = EventResource(event.source!.resource, event.source!, _local);
+
+    final longer = writer
+        .mutate(
+          EventPatch(before, repeating('FREQ=DAILY;COUNT=5')),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    expect(_root(longer).components('VEVENT'), hasLength(2));
+
+    Set<String> detached(EventResource resource, EventPatch patch) {
+      try {
+        resource.mutate(patch, EditScope.all, _now);
+      } on DetachedOccurrences catch (error) {
+        return error.occurrences;
+      }
+      fail('expected a question about detached occurrences');
+    }
+
+    final shown = detached(writer, EventPatch(before, repeating(null)));
+    expect(shown, hasLength(1));
+    final single = writer
+        .mutate(
+          EventPatch(before, repeating(null), dropDetached: shown),
+          EditScope.all,
+          _now,
+        )
+        .original!;
+    expect(_root(single).components('VEVENT').single.property('RRULE'), isNull);
+    expect(single, isNot(contains('RECURRENCE-ID')));
+
+    // Another client detached one more occurrence while the question was open.
+    final busier = series.replaceFirst(
+      'END:VCALENDAR',
+      [
         ...vevent('rule', [
-          'SUMMARY:Series',
-          'DTSTART;TZID=$_localId:20260324T090000',
-          'DURATION:PT1H',
-          'RRULE:FREQ=DAILY;COUNT=3',
-        ]),
-        ...vevent('rule', [
-          'SUMMARY:Moved',
-          'RECURRENCE-ID;TZID=$_localId:20260325T090000',
-          'DTSTART;TZID=$_localId:20260325T110000',
+          'SUMMARY:Elsewhere',
+          'RECURRENCE-ID;TZID=$_localId:20260326T090000',
+          'DTSTART;TZID=$_localId:20260326T120000',
           'DURATION:PT1H',
         ]),
-      ]);
-      final event = _event(series, 24);
-      final before = EventDraft.forEvent(event, _local);
-      EventDraft repeating(String? rule) => EventDraft(
+        'END:VCALENDAR',
+      ].join('\r\n'),
+    );
+    final latest = EventResource(
+      CalendarResource(
+        calendar: event.source!.resource.calendar,
+        href: event.source!.resource.href,
+        etag: '"elsewhere"',
+        raw: busier,
+      ),
+      event.source!,
+      _local,
+    );
+    final again = detached(
+      latest,
+      EventPatch(before, repeating(null), dropDetached: shown),
+    );
+    expect(again, hasLength(2));
+    expect(again, containsAll(shown));
+  });
+
+  test('this and following with a new rule asks before dropping occurrences it no longer produces', () {
+    final series = vcalendar([
+      ...vevent('split', [
+        'SUMMARY:Series',
+        'DTSTART;TZID=$_localId:20260324T090000',
+        'DURATION:PT1H',
+        'RRULE:FREQ=DAILY;COUNT=20',
+      ]),
+      ...vevent('split', [
+        'SUMMARY:Kept',
+        'RECURRENCE-ID;TZID=$_localId:20260325T090000',
+        'DTSTART;TZID=$_localId:20260325T110000',
+        'DURATION:PT1H',
+      ]),
+      ...vevent('split', [
+        'SUMMARY:Outside',
+        'RECURRENCE-ID;TZID=$_localId:20260328T090000',
+        'DTSTART;TZID=$_localId:20260328T110000',
+        'DURATION:PT1H',
+      ]),
+      ...vevent('split', [
+        'SUMMARY:Weekly',
+        'RECURRENCE-ID;TZID=$_localId:20260403T090000',
+        'DTSTART;TZID=$_localId:20260403T110000',
+        'DURATION:PT1H',
+      ]),
+    ]);
+    final event = _event(series, 27);
+    final before = EventDraft.forEvent(event, _local);
+    final patch = EventPatch(
+      before,
+      EventDraft(
         calendar: before.calendar,
         title: before.title,
-        rule: rule,
+        rule: 'FREQ=WEEKLY',
         times: before.times,
         location: before.location,
         notes: before.notes,
         alarms: before.alarms,
-      );
-      final writer = EventResource(
-        event.source!.resource,
-        event.source!,
-        _local,
-      );
-
-      final longer = writer
-          .mutate(
-            EventPatch(before, repeating('FREQ=DAILY;COUNT=5')),
-            EditScope.all,
-            _now,
-          )
-          .original!;
-      expect(_root(longer).components('VEVENT'), hasLength(2));
-
-      expect(
-        () => writer.mutate(
-          EventPatch(before, repeating(null)),
-          EditScope.all,
-          _now,
+      ),
+    );
+    final resource = EventResource(
+      event.source!.resource,
+      event.source!,
+      _local,
+    );
+    late Set<String> shown;
+    expect(
+      () => resource.mutate(patch, EditScope.following, _now, newUid: 'next'),
+      throwsA(
+        isA<DetachedOccurrences>().having(
+          (error) {
+            shown = error.occurrences;
+            return error.count;
+          },
+          'count',
+          1,
         ),
-        throwsA(
-          isA<DetachedOccurrences>().having((error) => error.count, 'count', 1),
-        ),
-      );
-      final single = writer
-          .mutate(
-            EventPatch(before, repeating(null), dropDetached: true),
-            EditScope.all,
-            _now,
-          )
-          .original!;
-      expect(
-        _root(single).components('VEVENT').single.property('RRULE'),
-        isNull,
-      );
-      expect(single, isNot(contains('RECURRENCE-ID')));
-    },
-  );
+      ),
+    );
+    expect(shown.single, contains('SUMMARY:Outside'));
+    final result = resource.mutate(
+      EventPatch(patch.before, patch.after, dropDetached: shown),
+      EditScope.following,
+      _now,
+      newUid: 'next',
+    );
+    final kept = [
+      for (final node in _root(result.original!).components('VEVENT'))
+        node.property('SUMMARY')!.rawValue,
+    ];
+    final next = [
+      for (final node in _root(result.next!).components('VEVENT'))
+        node.property('SUMMARY')!.rawValue,
+    ];
+    expect(kept, ['Series', 'Kept']);
+    expect(next, ['Series', 'Weekly']);
+  });
 }

@@ -318,6 +318,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
   bool _loading = true;
   bool _accountOpen = false;
   Future<void>? _runningSync;
+  var _reloads = 0;
+  var _installed = 0;
   SyncStatus _status = SyncStatus.idle;
   CalendarError? _error;
 
@@ -434,12 +436,15 @@ class _CalendarRootState extends State<_CalendarRoot> {
   }
 
   Future<void> _reload() async {
+    final reload = ++_reloads;
     final snapshot = await widget.cache.snapshot();
     final zone = widget.zone;
     final index = snapshot.resources.length > 50
         ? await EventIndex.buildInWorker(snapshot, zone)
         : EventIndex(snapshot, zone);
-    if (mounted) {
+    // A reload that started earlier but finishes later would bring back an older cache.
+    if (mounted && reload > _installed) {
+      _installed = reload;
       setState(() {
         _calendars = snapshot.calendars;
         _index = index;

@@ -1436,7 +1436,11 @@ class WeekViewState extends State<WeekView> {
                                     child: Align(
                                       alignment: Alignment.topCenter,
                                       child: Text(
-                                        '${'$hour'.padLeft(2, '0')}:00',
+                                        dates.twelveHour
+                                            ? dates.time(
+                                                DateTime(2000, 1, 1, hour),
+                                              )
+                                            : '${'$hour'.padLeft(2, '0')}:00',
                                         style: const TextStyle(
                                           fontSize: 12,
                                           color: secondaryInk,

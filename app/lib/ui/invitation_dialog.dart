@@ -432,7 +432,7 @@ class ReplyDialog extends StatefulWidget {
 
 class _ReplyDialogState extends State<ReplyDialog> with BusyAction {
   late ReplyDelivery _delivery = widget.initial;
-  // Kept through a later run that does not fail, as the SMTP reply may have gone out.
+  // Kept through later runs, as the SMTP reply may have gone out.
   bool _uncertain = false;
 
   Future<void> _run() async {
@@ -448,8 +448,8 @@ class _ReplyDialogState extends State<ReplyDialog> with BusyAction {
         Navigator.pop(context, outcome);
       }
     });
-    if (error case final failure? when mounted) {
-      setState(() => _uncertain = failure is SmtpFailure && failure.uncertain);
+    if (error case SmtpFailure(uncertain: true) when mounted) {
+      setState(() => _uncertain = true);
     }
   }
 
@@ -484,10 +484,16 @@ class _ReplyDialogState extends State<ReplyDialog> with BusyAction {
               padding: const EdgeInsets.only(top: 10),
               child: Text(l.replyAttachmentWarning),
             ),
-          if (error != null)
+          if (_uncertain)
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: Text(_uncertain ? l.replyUncertain : l.replyFailed),
+              child: Text(l.replyUncertain),
+            ),
+          if (error case final failure?
+              when failure is! SmtpFailure || !failure.uncertain)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(l.replyFailed),
             ),
           const SizedBox(height: 14),
         ],

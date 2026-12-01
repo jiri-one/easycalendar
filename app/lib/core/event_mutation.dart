@@ -9,11 +9,11 @@ import 'invitation.dart' show MeetingInvitation, calendarAddress;
 import 'recurrence.dart';
 
 class EventPatch {
-  const EventPatch(this.before, this.after, {this.dropDetached = false});
+  const EventPatch(this.before, this.after, {this.dropDetached = const {}});
 
   final EventDraft before;
   final EventDraft after;
-  final bool dropDetached;
+  final Set<String> dropDetached;
 
   bool get startChanged =>
       before.times.start != after.times.start || typeChanged;
@@ -94,12 +94,7 @@ class EventPatch {
       node = _end(node, times, local, zones: zones);
     }
     if (ruleChanged) node = node.setting('RRULE', after.rule);
-    if (kindChanged) {
-      node = _withBirthday(node, after.kind == EventKind.birthday);
-    }
-    if (birthYearChanged) {
-      node = node.setting(birthYearProperty, after.birthYear?.toString());
-    }
+    node = _birthday(node);
     if (alarmsChanged) {
       final original = before.alarms
           .map((alarm) => alarm.original)
@@ -115,6 +110,16 @@ class EventPatch {
           if (alarm.original == null && !before.alarms.contains(alarm))
             alarm.component(title),
       ]);
+    }
+    return node;
+  }
+
+  IcalComponent _birthday(IcalComponent node) {
+    if (kindChanged) {
+      node = _withBirthday(node, after.kind == EventKind.birthday);
+    }
+    if (birthYearChanged) {
+      node = node.setting(birthYearProperty, after.birthYear?.toString());
     }
     return node;
   }
@@ -191,16 +196,36 @@ IcalComponent _settingText(IcalComponent node, String name, String value) {
 String? _alarmId(IcalComponent alarm) =>
     (alarm.property('UID') ?? alarm.property('X-WR-ALARMUID'))?.rawValue;
 
+String? _trigger(IcalComponent alarm) => switch (alarm.property('TRIGGER')) {
+  final trigger? => '${trigger.header}:${trigger.rawValue}',
+  null => null,
+};
+
+// A copy changed to another time elsewhere is no longer the reminder being removed.
 Set<IcalComponent> _sameAlarms(
   List<IcalComponent> removed,
   Iterable<IcalComponent> current,
 ) {
-  final ids = {for (final alarm in removed) ?_alarmId(alarm)};
+  final keys = {
+    for (final alarm in removed)
+      if (_alarmId(alarm) case final id?) (id, _trigger(alarm)),
+  };
   final raw = {for (final alarm in removed) alarm.serialize()};
   return {
     for (final node in current)
-      if (raw.contains(node.serialize()) || ids.contains(_alarmId(node))) node,
+      if (raw.contains(node.serialize()) ||
+          keys.contains((_alarmId(node), _trigger(node))))
+        node,
   };
+}
+
+void _confirmDetached(EventPatch patch, Iterable<IcalComponent> detached) {
+  final found = {for (final node in detached) node.serialize()};
+  final confirmed = patch.dropDetached;
+  if (found.isNotEmpty &&
+      (found.length != confirmed.length || !confirmed.containsAll(found))) {
+    throw DetachedOccurrences(found);
+  }
 }
 
 Set<IcalComponent> _matchAlarms(
@@ -590,14 +615,16 @@ class EventResource {
       }
       if (patch.startChanged || patch.ruleChanged) _validateRuleStart(updated);
       final removedAlarms = patch.removedAlarms;
-      IcalComponent withoutRemovedAlarms(IcalComponent child) {
+      IcalComponent withSeriesChanges(IcalComponent child) {
         final drop = _sameAlarms(removedAlarms, child.components('VALARM'));
-        return drop.isEmpty
-            ? child
-            : child.withChildren([
-                for (final node in child.children)
-                  if (!drop.contains(node)) node,
-              ]);
+        return patch._birthday(
+          drop.isEmpty
+              ? child
+              : child.withChildren([
+                  for (final node in child.children)
+                    if (!drop.contains(node)) node,
+                ]),
+        );
       }
 
       final shifted = [
@@ -623,39 +650,29 @@ class EventResource {
               )
             else if (delta != Duration.zero)
               _stampEvent(
-                _shiftOverride(withoutRemovedAlarms(child), delta),
+                _shiftOverride(withSeriesChanges(child), delta),
                 now,
                 timing: true,
               )
-            else if (withoutRemovedAlarms(child) case final pruned
-                when !identical(pruned, child))
-              _stampEvent(pruned, now)
+            else if (withSeriesChanges(child) case final changed
+                when !identical(changed, child))
+              _stampEvent(changed, now)
             else
               child
           else
             child,
       ];
-      final detached = patch.ruleChanged
-          ? {
-              for (final child in shifted)
-                if (child is IcalComponent &&
-                    child.name == 'VEVENT' &&
-                    child.property('RECURRENCE-ID') != null &&
-                    !_produces(
-                      updated,
-                      _zones
-                          .date(child.property('RECURRENCE-ID')!, local)
-                          .instant(),
-                    ))
-                  child,
-            }
-          : const <IcalComponent>{};
-      if (detached.isNotEmpty && !patch.dropDetached) {
-        throw DetachedOccurrences(detached.length);
-      }
+      final detached = {
+        if (patch.ruleChanged)
+          for (final (i, child) in shifted.indexed)
+            if (_detachedFrom(updated, child)) i,
+      };
+      _confirmDetached(patch, [
+        for (final i in detached) root.children[i] as IcalComponent,
+      ]);
       final result = root.withChildren([
-        for (final child in shifted)
-          if (!detached.contains(child)) child,
+        for (final (i, child) in shifted.indexed)
+          if (!detached.contains(i)) child,
       ]);
       return (
         original: _serialize(
@@ -720,6 +737,12 @@ class EventResource {
   void _checkAnchor() {
     if (occurrence != null || _produces(master, anchor)) return;
     throw const ResourceConflict();
+  }
+
+  bool _detachedFrom(IcalComponent master, IcalNode child) {
+    if (child is! IcalComponent || child.name != 'VEVENT') return false;
+    final id = child.property('RECURRENCE-ID');
+    return id != null && !_produces(master, _zones.date(id, local).instant());
   }
 
   bool _produces(IcalComponent node, DateTime? anchor) {
@@ -1017,30 +1040,40 @@ class EventResource {
     }
     final nextMaster = _stampEvent(prepared, now, timing: true, created: true);
     _validateRuleStart(nextMaster);
+    final moved = {
+      for (final child in _futureOverrides)
+        child: _stampEvent(
+          (identical(child, occurrence) && !patch.ruleChanged
+                  ? _shiftDates(
+                      patch.apply(
+                        child,
+                        patch.after.times,
+                        local,
+                        zones: _zones,
+                      ),
+                      delta,
+                    )
+                  : _shiftOverride(child, delta))
+              .setting('UID', newUid),
+          now,
+          timing: delta != Duration.zero,
+        ),
+    };
+    final detached = [
+      if (patch.ruleChanged)
+        for (final MapEntry(key: child, value: override) in moved.entries)
+          if (!identical(child, occurrence) &&
+              _detachedFrom(nextMaster, override))
+            child,
+    ];
+    _confirmDetached(patch, detached);
+    detached.forEach(moved.remove);
     final nextRoot = root.withChildren([
       for (final child in root.children)
         if (identical(child, master))
           nextMaster
-        else if (child is IcalComponent && child.name == 'VEVENT')
-          if (_futureOverrides.contains(child))
-            _stampEvent(
-              (identical(child, occurrence) && !patch.ruleChanged
-                      ? _shiftDates(
-                          patch.apply(
-                            child,
-                            patch.after.times,
-                            local,
-                            zones: _zones,
-                          ),
-                          delta,
-                        )
-                      : _shiftOverride(child, delta))
-                  .setting('UID', newUid),
-              now,
-              timing: delta != Duration.zero,
-            )
-          else
-            ...const <IcalNode>[]
+        else if (moved[child] case final override?)
+          override
         else if (child is! IcalComponent || child.name == 'VTIMEZONE')
           child,
     ]);

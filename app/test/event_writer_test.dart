@@ -268,12 +268,41 @@ void main() {
         ),
       );
       final moved = _move(event, calendar: _other.href);
+      final weekly = EventPatch(
+        before,
+        EventDraft(
+          calendar: before.calendar,
+          times: before.times,
+          title: before.title,
+          location: before.location,
+          rule: 'FREQ=WEEKLY;COUNT=5',
+        ),
+      );
+      final allDay = EventPatch(
+        before,
+        EventDraft(
+          calendar: before.calendar,
+          times: EventTimes(
+            DateTime.utc(2026, 12, 1),
+            DateTime.utc(2026, 12, 2),
+            allDay: true,
+          ),
+          title: before.title,
+          location: before.location,
+          rule: before.rule,
+        ),
+      );
       expect(birthday.scopes, {EditScope.all});
       expect(moved.scopes, {EditScope.following, EditScope.all});
+      expect(weekly.scopes, {EditScope.following, EditScope.all});
+      expect(allDay.scopes, {EditScope.all});
       for (final (patch, scope) in [
         (birthday, EditScope.only),
         (birthday, EditScope.following),
         (moved, EditScope.only),
+        (weekly, EditScope.only),
+        (allDay, EditScope.only),
+        (allDay, EditScope.following),
       ]) {
         await expectLater(
           server.writer.edit(event.source!, patch, scope),

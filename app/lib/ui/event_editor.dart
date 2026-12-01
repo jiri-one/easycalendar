@@ -11,9 +11,11 @@ import '../core/icalendar.dart';
 import '../data/account_service.dart';
 import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
+import '../platform/desktop_window.dart';
 import 'account_screen.dart';
 import 'event_reminders.dart';
 import 'presentation.dart';
+import 'window_header.dart';
 
 String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarError.network => l.writeOffline,
@@ -183,10 +185,17 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   late Uri _calendar = widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
   bool _alarmsEdited = false;
+  DesktopWindow? _window;
+  Future<bool>? _discarding;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final window = desktopWindowOf(context);
+    if (window != _window) {
+      _window?.closeGuards.remove(_mayClose);
+      _window = window?..closeGuards.add(_mayClose);
+    }
     if (_initialized) return;
     _initialized = true;
     _dates = Dates(context);
@@ -237,10 +246,21 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
       Navigator.pop(context);
       return;
     }
-    unawaited(_confirmDiscard());
+    unawaited(
+      _confirmDiscard().then((discard) {
+        if (discard && mounted) Navigator.pop(context);
+      }),
+    );
   }
 
-  Future<void> _confirmDiscard() async {
+  // A save in progress is a tracked write, so the window waits for it.
+  Future<bool> _mayClose() async =>
+      busy || !_unsaved || await _confirmDiscard();
+
+  Future<bool> _confirmDiscard() =>
+      _discarding ??= _askDiscard().whenComplete(() => _discarding = null);
+
+  Future<bool> _askDiscard() async {
     final l = AppLocalizations.of(context);
     final discard = await editDialog<bool>(
       context,
@@ -268,11 +288,12 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
         ),
       ),
     );
-    if (discard == true && mounted) Navigator.pop(context);
+    return discard == true;
   }
 
   @override
   void dispose() {
+    _window?.closeGuards.remove(_mayClose);
     for (final controller in _fields) {
       controller.dispose();
     }
@@ -431,7 +452,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    // Esc and Ctrl+W ask before unsaved changes are lost; Cancel discards them directly.
+    // Esc, Ctrl+W and closing the window ask before unsaved changes are lost; Cancel discards them directly.
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {

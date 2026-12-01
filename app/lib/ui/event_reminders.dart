@@ -65,9 +65,17 @@ Widget dialogActions(List<Widget> children) => Wrap(
   children: children,
 );
 
-Widget escButton(String label, VoidCallback? onPressed) => Tooltip(
+Widget escButton(
+  String label,
+  VoidCallback? onPressed, {
+  bool autofocus = false,
+}) => Tooltip(
   message: 'Esc',
-  child: TextButton(onPressed: onPressed, child: Text(label)),
+  child: TextButton(
+    autofocus: autofocus,
+    onPressed: onPressed,
+    child: Text(label),
+  ),
 );
 
 bool needsSync(Object error) =>
@@ -91,7 +99,7 @@ mixin BusyAction<T extends StatefulWidget> on State<T> {
       if (mounted) {
         setState(() {
           error = failure;
-          syncFirst = needsSync(failure);
+          syncFirst |= needsSync(failure);
         });
       }
     } finally {

@@ -3069,6 +3069,27 @@ void main() {
     expect(platform.count('close'), 1);
   });
 
+  testWidgets('closing the window asks before an editor draft is lost', (
+    tester,
+  ) async {
+    await _size(tester);
+    final platform = _WindowChannel();
+    await _paint(tester, screen(editing: canEdit), window: DesktopWindow());
+    await openEditor(tester, 'Týdenní porada');
+    await enterField(tester, 'Název', 'Porada týmu');
+    await platform.emit('close');
+    await tester.pumpAndSettle();
+    expect(find.text('Zahodit změny této události?'), findsOneWidget);
+    await tapText(tester, 'Pokračovat v úpravách');
+    expect(find.byType(EventEditor), findsOneWidget);
+    expect(platform.count('destroy'), 0);
+
+    await platform.emit('close');
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Zahodit moje změny');
+    expect(platform.count('destroy'), 1);
+  });
+
   testWidgets(
     'a failed delete keeps the window open for another close request',
     (tester) async {
@@ -3146,16 +3167,19 @@ void main() {
     tester,
   ) async {
     await _size(tester);
-    final attempts = <bool?>[];
+    final attempts = <Set<String>?>[];
+    var detached = {'first', 'second'};
     await _paint(
       tester,
       screen(
         editing: CalendarEditing(
           create: (_) async {},
           update: (_, patch, _, _) async {
-            attempts.add(patch?.dropDetached);
-            if (patch?.dropDetached != true) {
-              throw const DetachedOccurrences(2);
+            final confirmed = patch!.dropDetached;
+            attempts.add(confirmed);
+            if (confirmed.length != detached.length ||
+                !confirmed.containsAll(detached)) {
+              throw DetachedOccurrences(detached);
             }
           },
           saveDefaults: (_, _) async {},
@@ -3172,8 +3196,21 @@ void main() {
       ),
       findsOneWidget,
     );
+    // Another client detaches one more while the question is open.
+    detached = {'first', 'second', 'third'};
     await tapText(tester, 'Odstranit a uložit');
-    expect(attempts, [false, true]);
+    expect(
+      find.text(
+        '3 upravené výskyty už neodpovídají novému opakování a budou odstraněny.',
+      ),
+      findsOneWidget,
+    );
+    await tapText(tester, 'Odstranit a uložit');
+    expect(attempts, [
+      <String>{},
+      {'first', 'second'},
+      {'first', 'second', 'third'},
+    ]);
     expect(find.byType(EventEditor), findsNothing);
   });
 
@@ -4321,6 +4358,135 @@ void main() {
     expect(find.text('Event deleted'), findsOneWidget);
     await control(tester, LogicalKeyboardKey.keyZ);
     expect(find.text('Event deleted'), findsNothing);
+  });
+
+  testWidgets(
+    'deleting one occurrence stored without its series says why it fails',
+    (tester) async {
+      final calendar = CalendarInfo(
+        href: _local.resolve('personal/'),
+        name: 'Kalendář',
+        readOnly: false,
+      );
+      await paintFeedback(
+        tester,
+        editing: canEdit,
+        sample: CalendarSnapshot(
+          [calendar],
+          [
+            CalendarResource(
+              calendar: calendar.href,
+              href: calendar.href.resolve('team-sync.ics'),
+              etag: '"1"',
+              raw: vcalendar(
+                vevent('team-sync', [
+                  'SUMMARY:Team sync',
+                  'RECURRENCE-ID:20261112T090000Z',
+                  'DTSTART:20261112T130000Z',
+                  'DTEND:20261112T140000Z',
+                ]),
+              ),
+            ),
+          ],
+        ),
+      );
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(focusedEvent(), 'Team sync');
+      await _press(tester, LogicalKeyboardKey.delete);
+      expect(buttonFocused('Only this event'), isTrue);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(find.text('Delete multiple events?'), findsNothing);
+      expect(find.text('Event deleted'), findsNothing);
+      expect(
+        find.text(
+          'EasyCalendar cannot safely apply this change to this event.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('week hours follow a 12-hour time format', (tester) async {
+    await _size(tester, const Size(1440, 900));
+    await _paint(
+      tester,
+      screen(sample: _monthFeedback(), now: DateTime.utc(2026, 11, 30, 13, 30)),
+      locale: const Locale('en'),
+      desktop: const DesktopAppearance(
+        family: _fontName,
+        points: 18,
+        timeLocale: 'en_US.UTF-8',
+        firstWeekday: DateTime.sunday,
+      ),
+    );
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    expect(hourTick('3:00\u202fPM'), findsOneWidget);
+    expect(hourTick('15:00'), findsNothing);
+  });
+
+  testWidgets('a step to the next or previous period paints its events at once', (
+    tester,
+  ) async {
+    final calendar = CalendarInfo(
+      href: _local.resolve('personal/'),
+      name: 'Kalendář',
+      readOnly: false,
+    );
+    String date(DateTime day) =>
+        '${day.year}${'${day.month}'.padLeft(2, '0')}${'${day.day}'.padLeft(2, '0')}';
+    final sample = CalendarSnapshot(
+      [calendar],
+      [
+        for (var day = 0; day < 90; day++)
+          CalendarResource(
+            calendar: calendar.href,
+            href: calendar.href.resolve('day-$day.ics'),
+            etag: '"1"',
+            raw: vcalendar(
+              vevent('day-$day', [
+                'SUMMARY:Day $day',
+                'DTSTART;VALUE=DATE:${date(shiftDays(DateTime.utc(2026, 10, 1), day))}',
+              ]),
+            ),
+          ),
+      ],
+    );
+    await _size(tester, const Size(1440, 900));
+    await _paint(
+      tester,
+      screen(sample: sample, now: DateTime.utc(2026, 11, 15, 9)),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+    );
+    for (
+      var wait = 0;
+      wait < 200 && chip('Day 45').evaluate().isEmpty;
+      wait++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump();
+    }
+    expect(chip('Day 45'), findsOneWidget);
+    // The worker answers in order, so this query returns after the prefetched ones.
+    final index = tester
+        .widget<CalendarScreen>(find.byType(CalendarScreen))
+        .index;
+    await tester.runAsync(
+      () => index.windowInWorker(
+        DateTime.utc(2026, 11, 1),
+        DateTime.utc(2026, 11, 2),
+      ),
+    );
+    await tester.pump();
+
+    // Without the worker's help, so only a prepared window can show them.
+    await _press(tester, LogicalKeyboardKey.pageDown);
+    expect(chip('Day 76'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.pageUp);
+    await _press(tester, LogicalKeyboardKey.pageUp);
+    expect(chip('Day 15'), findsOneWidget);
   });
 
   testWidgets('Tab reaches hidden month events through +N', (tester) async {

@@ -535,11 +535,12 @@ class CalDavClient {
           redirectsAllowed: false,
         );
       } on Exception catch (error) {
-        if (attempt == 0 &&
-            (error is TimeoutException || error is http.ClientException)) {
-          continue;
+        if (error is! TimeoutException && error is! http.ClientException) {
+          rethrow;
         }
-        rethrow;
+        if (attempt == 0) continue;
+        // Both responses may be lost after the server created it, so only a sync can tell.
+        throw const DavFailure('MKCALENDAR', problem: DavProblem.unverified);
       }
       if (response.statusCode == 201 ||
           attempt > 0 && const [405, 412].contains(response.statusCode)) {

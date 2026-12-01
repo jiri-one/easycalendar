@@ -300,6 +300,37 @@ void main() {
     },
   );
 
+  test('an index built in the worker answers like one built here', () async {
+    final resources = [fixture('weekno-negative'), fixture('gap-count-prague')];
+    final zone = tz.getLocation('Europe/Prague');
+    final local = index(resources, 'Europe/Prague');
+    final built = await EventIndex.buildInWorker(
+      CalendarSnapshot([calendar], resources),
+      zone,
+    );
+    final from = date('2024-01-01Z');
+    final to = date('2028-01-01Z');
+    List<DateTime> starts(List<CalendarEvent> events) => [
+      for (final event in events) event.start.toUtc(),
+    ];
+    final expected = starts(local.between(from, to));
+    expect(expected, isNotEmpty);
+    expect(starts(built.between(from, to)), expected);
+    expect(starts((await built.windowInWorker(from, to)).events), expected);
+
+    final other = await EventIndex.buildInWorker(
+      CalendarSnapshot([calendar], [fixture('gap-count-prague')]),
+      zone,
+    );
+    expect(
+      starts((await other.windowInWorker(from, to)).events),
+      starts(
+        index([fixture('gap-count-prague')], 'Europe/Prague').between(from, to),
+      ),
+    );
+    expect(starts((await built.windowInWorker(from, to)).events), expected);
+  });
+
   test(
     'dense recurrence reports the window cap and search prefers today',
     () async {

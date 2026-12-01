@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 
 import 'package:timezone/data/latest_all.dart' as data;
@@ -126,7 +127,10 @@ class EventIndex {
     (CalendarSnapshot, tz.Location)? source,
     Object? query,
   ) async {
-    final worker = await (_worker ??= _startWorker());
+    // A future answers through the zone it was made in, and the worker outlives its first caller's.
+    final worker = await (_worker ??= Zone.root.run<Future<SendPort>>(
+      _startWorker,
+    ));
     final receive = ReceivePort();
     try {
       worker.send((token, source, query, receive.sendPort));

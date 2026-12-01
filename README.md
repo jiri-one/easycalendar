@@ -44,7 +44,7 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Enter | Create an event in the selection, or open the focused event; Enter again edits it |
 | Tab, Shift+Tab | Next or previous event of the shown month or week; in the agenda also ↑ ↓ |
 | Delete | Delete the focused event |
-| Esc | Return from the event to the day, or close a dialog; the editor asks before discarding changes |
+| Esc | Return from the event to the day, or close a dialog |
 | Ctrl+Z | Undo a deletion or move |
 | Page Up, Page Down, Alt+← → | Previous or next period |
 | Home, Ctrl+T, Alt+↓ | Today |
@@ -57,6 +57,8 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | F5, Ctrl+R | Sync |
 | F8, F9, F10 | Manage calendars, sidebar, main menu |
 | Ctrl+W, Ctrl+Q | Close the top dialog or the window; quit |
+
+The event editor asks before Esc, Ctrl+W or quitting discards its changes.
 
 ## Build and run
 
@@ -108,7 +110,7 @@ Widget tests run headlessly with Liberation Sans from `/usr/share/fonts/liberati
 
 ## Limits
 
-Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify, and other clients may ignore reminders that fire after an all-day event's start. Other clients show birthdays as yearly events without the age. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
+Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify, and other clients may ignore reminders that fire after an all-day event's start. Evolution 3.62 times the reminders of all-day events from midnight UTC, so east of Greenwich they come late, in Central Europe by one hour in winter and two in summer. Other clients show birthdays as yearly events without the age. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
 Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache, including calendars that discovery marks unavailable. Exports and saved replies use owner-only file permissions. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
 
