@@ -156,8 +156,8 @@ void main() {
       cache,
       CalDavClient(httpClient, _account, _password),
     );
-    await sync.run();
-    await sync.run();
+    expect(await sync.run(), isTrue);
+    expect(await sync.run(), isFalse);
     final snapshot = await cache.snapshot();
     final archived = snapshot.calendars.singleWhere(
       (cal) => cal.href == removed,
@@ -173,7 +173,7 @@ void main() {
       isEmpty,
     );
     returned = true;
-    await sync.run();
+    expect(await sync.run(), isTrue);
     final restored = (await cache.calendars()).singleWhere(
       (cal) => cal.href == removed,
     );
@@ -571,12 +571,12 @@ ${_token('opaque &amp; token')}''');
     final calendar = CalendarInfo(href: _cal, name: 'Calendar');
     await cache.saveCalendars([calendar]);
     final sync = CalendarSync(cache, CalDavClient(mock, _account, _password));
-    await sync.syncCalendar(calendar);
+    expect(await sync.syncCalendar(calendar), isTrue);
     expect((await cache.snapshot()).resources, hasLength(2));
     expect(requests.where((request) => request.startsWith('GET')), isEmpty);
 
     requests.clear();
-    await sync.syncCalendar(calendar);
+    expect(await sync.syncCalendar(calendar), isFalse);
     expect(requests, ['REPORT /cal/', 'PROPFIND /cal/']);
 
     failing = true;
@@ -591,7 +591,7 @@ ${_token('opaque &amp; token')}''');
     );
 
     failing = false;
-    await sync.syncCalendar(calendar);
+    expect(await sync.syncCalendar(calendar), isTrue);
     final current = (await cache.snapshot()).resources.single;
     expect(current.etag, '"new"');
     expect(

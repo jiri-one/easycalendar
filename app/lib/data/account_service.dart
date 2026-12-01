@@ -90,10 +90,9 @@ class CalendarService {
     return CalDavClient(httpClient, account, password);
   }
 
-  Future<void> sync(Account account) => _queue.run(
-    () => _network(() async {
-      await CalendarSync(cache, await _client(account)).run();
-    }),
+  Future<bool> sync(Account account) => _queue.run(
+    () =>
+        _network(() async => CalendarSync(cache, await _client(account)).run()),
   );
 
   Future<Set<String>> calendarAddresses(Account account) =>
