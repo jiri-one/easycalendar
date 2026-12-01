@@ -175,7 +175,6 @@ class MonthView extends StatefulWidget {
     this.zoom,
     this.onZoom,
     this.onCreate,
-    this.onEdit,
     this.onMove,
   });
 
@@ -192,7 +191,6 @@ class MonthView extends StatefulWidget {
   final bool Function(int)? onZoom;
   final CreateOnGrid? onCreate;
   final MoveOnGrid? onMove;
-  final ValueChanged<CalendarEvent>? onEdit;
 
   @override
   State<MonthView> createState() => MonthViewState();
@@ -418,7 +416,6 @@ class MonthViewState extends State<MonthView> {
                                       monthMeasurements: measurements,
                                       onEvent: widget.onEvent,
                                       onSelect: widget.onSelect,
-                                      onEdit: widget.onEdit,
                                       canDrag: widget.onMove != null,
                                       drag: _dragStart == null
                                           ? null
@@ -654,7 +651,6 @@ class _DayStrip extends StatelessWidget {
     this.markSelected = true,
     this.monthMeasurements,
     this.onSelect,
-    this.onEdit,
     this.onEmpty,
     this.drag,
     this.canDrag = false,
@@ -670,7 +666,6 @@ class _DayStrip extends StatelessWidget {
   final MonthChipMeasurements? monthMeasurements;
   final EventTap onEvent;
   final ValueChanged<DateTime>? onSelect;
-  final ValueChanged<CalendarEvent>? onEdit;
   final void Function(DateTime, Offset)? onEmpty;
   final (DateTime, DateTime)? drag;
   final bool canDrag;
@@ -750,8 +745,7 @@ class _DayStrip extends StatelessWidget {
                         anchor,
                         _DayEvents(
                           day: shiftDays(first, i),
-                          today: today,
-                          onEdit: onEdit,
+                          onEvent: onEvent,
                           events: _cellOrder(layout, events, first, i),
                         ),
                       ),
@@ -865,22 +859,19 @@ class _DayBackground extends StatelessWidget {
 class _DayEvents extends StatefulWidget {
   const _DayEvents({
     required this.day,
-    required this.today,
     required this.events,
-    this.onEdit,
+    required this.onEvent,
   });
 
   final DateTime day;
-  final DateTime today;
   final List<CalendarEvent> events;
-  final ValueChanged<CalendarEvent>? onEdit;
+  final EventTap onEvent;
 
   @override
   State<_DayEvents> createState() => _DayEventsState();
 }
 
 class _DayEventsState extends State<_DayEvents> {
-  CalendarEvent? _selected;
   int _page = 0;
   static const _pageSize = 30;
   final _scroll = ScrollController();
@@ -899,9 +890,6 @@ class _DayEventsState extends State<_DayEvents> {
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
-    if (_selected case final event?) {
-      return EventDetails(event, widget.today, onEdit: widget.onEdit);
-    }
     final first = _page * _pageSize;
     final last = math.min(first + _pageSize, widget.events.length);
     return SingleChildScrollView(
@@ -949,7 +937,12 @@ class _DayEventsState extends State<_DayEvents> {
               ],
             ),
           for (final event in widget.events.getRange(first, last))
-            EventRow(event, onPressed: () => setState(() => _selected = event)),
+            Builder(
+              builder: (anchor) => EventRow(
+                event,
+                onPressed: () => widget.onEvent(anchor, event),
+              ),
+            ),
         ],
       ),
     );
@@ -969,7 +962,6 @@ class WeekView extends StatefulWidget {
     this.zoom,
     this.onZoom,
     this.onCreate,
-    this.onEdit,
     this.onMove,
   });
 
@@ -984,7 +976,6 @@ class WeekView extends StatefulWidget {
   final bool Function(int)? onZoom;
   final CreateOnGrid? onCreate;
   final MoveOnGrid? onMove;
-  final ValueChanged<CalendarEvent>? onEdit;
 
   @override
   State<WeekView> createState() => _WeekViewState();
@@ -1031,7 +1022,7 @@ class _WeekViewState extends State<WeekView> {
       dates.clockFormat.pattern!.contains('a') ? 86 : 64,
     );
     final days = List.generate(7, (i) => shiftDays(widget.first, i));
-    final bars = widget.events.where(spansDays).toList();
+    final bars = widget.events.where(_weekBar).toList();
     final layout = _lanes(_rankedWeek(widget.first, bars), 3);
     final laneHeight = scaledExtent(context, 24);
     final barHeight =
@@ -1098,7 +1089,6 @@ class _WeekViewState extends State<WeekView> {
                         layout: layout,
                         laneHeight: laneHeight,
                         onEvent: widget.onEvent,
-                        onEdit: widget.onEdit,
                         canDrag: widget.onMove != null,
                       ),
                       widget.onMove,
@@ -1220,10 +1210,9 @@ class _WeekViewState extends State<WeekView> {
                               now: widget.now,
                               events: widget.events.where(
                                 (event) =>
-                                    !spansDays(event) && onDay(event, days[i]),
+                                    !_weekBar(event) && onDay(event, days[i]),
                               ),
                               onEvent: widget.onEvent,
-                              onEdit: widget.onEdit,
                             ),
                           ),
                       ],
@@ -1249,18 +1238,47 @@ class _WeekViewState extends State<WeekView> {
   }
 }
 
+bool _weekBar(CalendarEvent event) =>
+    event.allDay ||
+    event.end.difference(event.start) >= const Duration(days: 1);
+
+double _timedChipHeight(BuildContext context) {
+  final line = TextPainter(
+    text: TextSpan(
+      text: 'Ag',
+      style: controlText(context, 13, FontWeight.w600),
+    ),
+    textScaler: MediaQuery.textScalerOf(context),
+    textDirection: Directionality.of(context),
+    maxLines: 1,
+  )..layout();
+  final height = line.height + 2 * 3 + 2;
+  line.dispose();
+  return math.max(scaledExtent(context, 18), height);
+}
+
 class _TimedItem {
-  _TimedItem(this.event, DateTime day)
-    : start = dayOf(event.start) == day ? _minute(event.start) : 0,
-      end = dayOf(event.end) == day ? _minute(event.end) : 1440;
+  factory _TimedItem(CalendarEvent event, DateTime day, int span) {
+    final start = dayOf(event.start) == day ? _minute(event.start) : 0;
+    final end = dayOf(event.end) == day ? _minute(event.end) : 1440;
+    // A chip near midnight moves up to stay inside the day.
+    final top = math.min(start, math.max(0, 1440 - span));
+    return _TimedItem._(
+      event,
+      start,
+      top,
+      math.min(1440, math.max(end, top + span)),
+    );
+  }
+
+  _TimedItem._(this.event, this.start, this.top, this.layoutEnd);
 
   final CalendarEvent event;
   final int start;
-  final int end;
+  final int top;
+  final int layoutEnd;
   int lane = 0;
   int lanes = 1;
-
-  int get layoutEnd => math.min(1440, math.max(end, start + 24));
 
   static int _minute(DateTime date) => date.hour * 60 + date.minute;
 }
@@ -1269,23 +1287,24 @@ class _TimedItem {
   Iterable<CalendarEvent> events,
   DateTime day,
   int maxLanes,
+  int span,
 ) {
-  final ordered = events.map((event) => _TimedItem(event, day)).toList()
-    ..sort((a, b) => a.start.compareTo(b.start));
+  final ordered = events.map((event) => _TimedItem(event, day, span)).toList()
+    ..sort((a, b) => a.top.compareTo(b.top));
   final items = <_TimedItem>[];
   final overflow = <int, int>{};
   final ends = <int>[];
   var blockStart = 0;
   var blockEnd = 0;
   for (final item in ordered) {
-    if (item.start >= blockEnd && ends.isNotEmpty) {
+    if (item.top >= blockEnd && ends.isNotEmpty) {
       for (var j = blockStart; j < items.length; j++) {
         items[j].lanes = ends.length;
       }
       ends.clear();
       blockStart = items.length;
     }
-    final lane = ends.indexWhere((end) => end <= item.start);
+    final lane = ends.indexWhere((end) => end <= item.top);
     item.lane = lane < 0 ? ends.length : lane;
     if (item.lane == maxLanes) {
       overflow.update(
@@ -1317,7 +1336,6 @@ class _HourColumn extends StatelessWidget {
     required this.events,
     required this.onEvent,
     this.selection,
-    this.onEdit,
     this.canDrag = false,
   });
 
@@ -1326,7 +1344,6 @@ class _HourColumn extends StatelessWidget {
   final DateTime now;
   final Iterable<CalendarEvent> events;
   final EventTap onEvent;
-  final ValueChanged<CalendarEvent>? onEdit;
   final (int, int)? selection;
   final bool canDrag;
 
@@ -1335,7 +1352,9 @@ class _HourColumn extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth;
-        final (:items, :overflow) = _timedLanes(events, day, 3);
+        final chipHeight = _timedChipHeight(context);
+        final span = ((chipHeight + 2) / hourHeight * 60).ceil();
+        final (:items, :overflow) = _timedLanes(events, day, 3, span);
         final eventWidth = overflow.isEmpty ? width : width * .68;
         double y(int minutes) => minutes * hourHeight / 60;
         return Stack(
@@ -1368,12 +1387,9 @@ class _HourColumn extends StatelessWidget {
             for (final item in items)
               Positioned(
                 left: eventWidth * item.lane / item.lanes + 2,
-                top: y(item.start) + 1,
+                top: y(item.top) + 1,
                 width: math.max(1, eventWidth / item.lanes - 4),
-                height: math.max(
-                  scaledExtent(context, 18),
-                  y(item.layoutEnd - item.start) - 2,
-                ),
+                height: math.max(chipHeight, y(item.layoutEnd - item.top) - 2),
                 child: EventChip(
                   item.event,
                   onTap: onEvent,
@@ -1400,8 +1416,7 @@ class _HourColumn extends StatelessWidget {
                       anchor,
                       _DayEvents(
                         day: day,
-                        today: dayOf(now),
-                        onEdit: onEdit,
+                        onEvent: onEvent,
                         events: events.toList(),
                       ),
                     ),
@@ -1662,8 +1677,8 @@ class AgendaViewState extends State<AgendaView> {
                                   anchor,
                                   _DayEvents(
                                     day: day,
-                                    today: widget.today,
                                     events: items,
+                                    onEvent: widget.onEvent,
                                   ),
                                 ),
                                 child: Text(

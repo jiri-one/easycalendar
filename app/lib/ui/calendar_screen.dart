@@ -666,13 +666,30 @@ class CalendarScreenState extends State<CalendarScreen> {
           zone: widget.index.zone,
           participants: source.hasParticipants,
           save: (draft) async {
-            final patch = EventPatch(initial, draft);
+            var patch = EventPatch(initial, draft);
             if (!patch.hasChanges) return true;
             final scope = await _editScope(source, patch: patch);
             if (scope == null || !mounted) return false;
-            await _writeWithConflict(
-              (overwrite) => editing.update(source, patch, scope, overwrite),
-            );
+            try {
+              await _writeWithConflict(
+                (overwrite) => editing.update(source, patch, scope, overwrite),
+              );
+            } on DetachedOccurrences catch (detached) {
+              if (!mounted) return false;
+              final l = Dates(context).l10n;
+              final remove = await editDialog<bool>(
+                context,
+                _EditChoices<bool>(
+                  title: l.detachedOccurrences(detached.count),
+                  choices: [(l.removeAndSave, true)],
+                ),
+              );
+              if (remove != true || !mounted) return false;
+              patch = EventPatch(initial, draft, dropDetached: true);
+              await _writeWithConflict(
+                (overwrite) => editing.update(source, patch, scope, overwrite),
+              );
+            }
             return true;
           },
           delete: () async {
@@ -775,7 +792,14 @@ class CalendarScreenState extends State<CalendarScreen> {
     CalendarEditing editing,
   ) async {
     final actions = widget.invitations;
-    if (actions == null || scope == EditScope.following) {
+    final wholeSeries =
+        scope == EditScope.all ||
+        EventResource(
+          source.resource,
+          source,
+          widget.index.zone,
+        ).removesResource(null, scope);
+    if (actions == null || scope == EditScope.following && !wholeSeries) {
       _stageChange(_PendingChange(source, scope, editing));
       return true;
     }
@@ -785,7 +809,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       includeAnswered: true,
       local: widget.index.zone,
     );
-    final message = scope == EditScope.all
+    final message = wholeSeries
         ? invitation?.series
         : invitation?.atOccurrence(event, widget.index.zone);
     final attendee = message
@@ -1202,7 +1226,6 @@ class CalendarScreenState extends State<CalendarScreen> {
         onSelect: _pick,
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
-        onEdit: editing ? _edit : null,
         onMove: editing ? _move : null,
       ),
       CalendarView.week => WeekView(
@@ -1216,7 +1239,6 @@ class CalendarScreenState extends State<CalendarScreen> {
         events: displayed,
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
-        onEdit: editing ? _edit : null,
         onMove: editing ? _move : null,
       ),
       CalendarView.agenda => AgendaView(
@@ -1657,16 +1679,17 @@ class CalendarScreenState extends State<CalendarScreen> {
     final l = dates.l10n;
     final (icon, label) = switch (widget.status) {
       SyncStatus.idle => (Icons.sync, l.sync),
-      SyncStatus.busy => (Icons.sync, l.syncing),
+      SyncStatus.busy => (Icons.hourglass_top, l.syncing),
       SyncStatus.done => (Icons.cloud_done_outlined, l.synced),
       SyncStatus.error => (Icons.sync_problem, l.syncError),
     };
     return Semantics(
       liveRegion: true,
+      // A disabled icon fades below e-ink contrast, so busy stays enabled but inert.
       child: _icon(
         label,
         icon,
-        widget.status == SyncStatus.busy ? null : widget.sync,
+        widget.status == SyncStatus.busy ? () {} : widget.sync,
         buttonSize,
       ),
     );

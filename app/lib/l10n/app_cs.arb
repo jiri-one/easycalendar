@@ -182,6 +182,8 @@
   "discardChanges": "Zahodit moje změny",
   "eventMissing": "Událost smazal jiný klient.",
   "unsupportedEdit": "Tuto změnu nelze bezpečně použít na tuto událost.",
+  "detachedOccurrences": "{count, plural, one {1 upravený výskyt už neodpovídá novému opakování a bude odstraněn.} few {{count} upravené výskyty už neodpovídají novému opakování a budou odstraněny.} other {{count} upravených výskytů už neodpovídá novému opakování a bude odstraněno.}}",
+  "removeAndSave": "Odstranit a uložit",
   "previousPage": "Předchozí stránka",
   "nextPage": "Další stránka",
   "calendarUnavailable": "Nedostupný",

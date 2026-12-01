@@ -394,14 +394,16 @@ IcalComponent _answer(
   IcalProperty? inheritedAttendee,
 }) {
   final organizer = event.property('ORGANIZER') ?? inheritedOrganizer;
+  final attendees = event.properties('ATTENDEE').toList();
   final attendee =
-      event
-          .properties('ATTENDEE')
+      attendees
           .where(
             (item) => calendarAddress(item.rawValue)?.toLowerCase() == address,
           )
           .firstOrNull ??
-      inheritedAttendee;
+      (attendees.isEmpty ? inheritedAttendee : null);
+  // An occurrence whose own guest list omits this attendee is not theirs.
+  if (attendee == null && attendees.isNotEmpty) return event;
   if (organizer == null || attendee == null) {
     throw const FormatException('Meeting participant is missing');
   }

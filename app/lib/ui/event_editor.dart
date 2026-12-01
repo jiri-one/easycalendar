@@ -428,8 +428,10 @@ class _EventEditorState extends State<EventEditor> {
                         ),
                         const SizedBox(height: 10),
                         _dateRow(_endDate, _endTime, l.endDate, l.endTime),
-                        if (widget.initial.times.tzid case final zone?
-                            when !_allDay) ...[
+                        if ((widget.initial.times.utc
+                                ? 'UTC'
+                                : widget.initial.times.tzid)
+                            case final zone? when !_allDay) ...[
                           const SizedBox(height: 6),
                           Text(
                             zone,

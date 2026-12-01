@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/reply_mail.dart';
@@ -471,6 +473,7 @@ void main() {
     CalendarSnapshot? sample,
     Future<CalendarInfo> Function(String)? createCalendar,
     Future<void> Function(Uri, bool)? setCalendarVisibility,
+    SyncStatus status = SyncStatus.done,
   }) {
     final snapshot = sample ?? _sample();
     return CalendarScreen(
@@ -484,7 +487,7 @@ void main() {
       now: () => now ?? _now,
       createCalendar: createCalendar,
       setCalendarVisibility: setCalendarVisibility,
-      status: SyncStatus.done,
+      status: status,
     );
   }
 
@@ -1951,6 +1954,358 @@ void main() {
     },
   );
 
+  testWidgets('a running sync shows its own icon at full contrast', (
+    tester,
+  ) async {
+    await _size(tester);
+    var syncs = 0;
+    await _paint(tester, screen(sync: () => syncs++, status: SyncStatus.busy));
+    final busy = find.widgetWithIcon(IconButton, Icons.hourglass_top);
+    expect(busy, findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.sync), findsNothing);
+    final icon = tester.widget<Icon>(
+      find.descendant(of: busy, matching: find.byIcon(Icons.hourglass_top)),
+    );
+    final color =
+        icon.color ??
+        IconTheme.of(tester.element(find.byIcon(Icons.hourglass_top))).color;
+    expect(color, ink);
+    await tester.tap(busy);
+    await tester.pump();
+    expect(syncs, 0);
+  });
+
+  testWidgets('the editor names UTC as the zone of UTC times', (tester) async {
+    await _size(tester);
+    final calendar = _sample().calendars.firstWhere((item) => item.writable);
+    final event = EventIndex(
+      CalendarSnapshot(
+        [calendar],
+        [
+          CalendarResource(
+            calendar: calendar.href,
+            href: calendar.href.resolve('utc.ics'),
+            etag: '"utc"',
+            raw: vcalendar(
+              vevent('utc', [
+                'SUMMARY:Remote call',
+                'DTSTART:20261201T150000Z',
+                'DTEND:20261201T153000Z',
+              ]),
+            ),
+          ),
+        ],
+      ),
+      prague,
+    ).between(DateTime.utc(2026, 12, 1), DateTime.utc(2026, 12, 2)).single;
+    await _paint(
+      tester,
+      Scaffold(
+        body: EventEditor(
+          initial: EventDraft.forEvent(event, prague),
+          calendars: [calendar],
+          zone: prague,
+          save: (_) async => false,
+        ),
+      ),
+    );
+    expect(find.text('15:00'), findsOneWidget);
+    expect(find.text('UTC'), findsOneWidget);
+  });
+
+  testWidgets(
+    'week hour columns keep short overnight events and fit short chips at 18 pt',
+    (tester) async {
+      await _size(tester, const Size(1440, 900));
+      final monday = DateTime.utc(2026, 9, 14);
+      final calendar = _sample().calendars.first;
+      CalendarEvent timed(String title, Duration start, Duration length) =>
+          CalendarEvent(
+            calendar: calendar,
+            start: monday.add(start),
+            end: monday.add(start + length),
+            allDay: false,
+            title: title,
+          );
+      const minutes = Duration(minutes: 1);
+      await _paint(
+        tester,
+        Scaffold(
+          body: WeekView(
+            first: monday,
+            selected: monday,
+            now: monday,
+            zoom: GridZoom.week.min,
+            events: [
+              timed('Night shift', const Duration(hours: 22), minutes * 240),
+              timed('Late call', minutes * 1430, minutes * 20),
+              timed('Last minute', minutes * 1439, minutes),
+              timed('Pills', const Duration(hours: 9), minutes * 5),
+              timed('Call back', minutes * 565, minutes * 5),
+              timed(
+                'Conference',
+                const Duration(hours: 9),
+                const Duration(days: 2),
+              ),
+            ],
+            onEvent: (_, _) {},
+          ),
+        ),
+        desktop: const DesktopAppearance(points: 18, timeLocale: 'cs_CZ'),
+      );
+      List<EventChip> chips(String title) =>
+          tester.widgetList<EventChip>(chip(title)).toList();
+      expect(chips('Night shift').map((chip) => chip.vertical), [true, true]);
+      expect(chips('Late call').map((chip) => chip.vertical), [true, true]);
+      expect(chips('Conference').map((chip) => chip.vertical), [false]);
+      expect(
+        tester
+            .getRect(chip('Pills'))
+            .overlaps(tester.getRect(chip('Call back'))),
+        isFalse,
+      );
+
+      final grid = find
+          .ancestor(of: chip('Pills'), matching: find.byType(Scrollable))
+          .first;
+      await tester.drag(grid, const Offset(0, -10000));
+      await tester.pumpAndSettle();
+      final viewport = tester.getRect(grid);
+      for (final title in ['Last minute', 'Late call']) {
+        final evening = [
+          for (final element in chip(title).evaluate())
+            if (element.renderObject case final RenderBox box)
+              box.localToGlobal(Offset.zero) & box.size,
+        ].where((rect) => rect.top > viewport.center.dy);
+        expect(evening, hasLength(1), reason: title);
+        expect(evening.single.bottom, lessThanOrEqualTo(viewport.bottom));
+      }
+    },
+  );
+
+  testWidgets('every month event is drawn in its cell or counted in +N', (
+    tester,
+  ) async {
+    final random = Random(7);
+    final base = Uri.parse('http://127.0.0.1:1/c/');
+    final calendars = [
+      CalendarInfo(href: base.resolve('a/'), name: 'Osobní', marker: 'O'),
+      CalendarInfo(href: base.resolve('b/'), name: 'Práce', marker: 'PR'),
+    ];
+    String two(int value) => value.toString().padLeft(2, '0');
+    String date(DateTime t) => '${t.year}${two(t.month)}${two(t.day)}';
+    String time(DateTime t) => '${date(t)}T${two(t.hour)}${two(t.minute)}00';
+    const words = [
+      'Porada',
+      'Zubař',
+      'Výlet',
+      'na',
+      'Vysočinu',
+      'vozidla',
+      'x',
+    ];
+    CalendarSnapshot month(int count) {
+      final resources = <CalendarResource>[];
+      for (var i = 0; i < count; i++) {
+        final start = DateTime.utc(2026, 10, 24).add(
+          Duration(days: random.nextInt(46), minutes: random.nextInt(48) * 30),
+        );
+        final title = [
+          for (var w = random.nextInt(6); w >= 0; w--)
+            words[random.nextInt(words.length)],
+        ].join(' ');
+        final kind = random.nextInt(10);
+        final calendar = calendars[random.nextInt(2)];
+        resources.add(
+          CalendarResource(
+            calendar: calendar.href,
+            href: calendar.href.resolve('$i.ics'),
+            etag: '"$i"',
+            raw: vcalendar(
+              vevent('u$i', [
+                'SUMMARY:$title',
+                ...switch (kind) {
+                  < 3 => ['DTSTART;VALUE=DATE:${date(start)}'],
+                  < 5 => [
+                    'DTSTART;VALUE=DATE:${date(start)}',
+                    'DTEND;VALUE=DATE:${date(start.add(Duration(days: 2 + random.nextInt(9))))}',
+                  ],
+                  < 8 => [
+                    'DTSTART:${time(start)}',
+                    'DURATION:PT${30 + random.nextInt(4) * 30}M',
+                  ],
+                  < 9 => [
+                    'DTSTART:${time(start)}',
+                    'DTEND:${time(start.add(Duration(hours: 20 + random.nextInt(60))))}',
+                  ],
+                  _ => [
+                    'DTSTART:${time(start)}',
+                    'DURATION:PT1H',
+                    'RRULE:FREQ=DAILY;INTERVAL=${1 + random.nextInt(3)};COUNT=${3 + random.nextInt(10)}',
+                  ],
+                },
+              ]),
+            ),
+          ),
+        );
+      }
+      return CalendarSnapshot(calendars, resources);
+    }
+
+    final problems = <String>[];
+    var cells = 0;
+    for (final size in const [Size(640, 480), Size(1440, 1020)]) {
+      for (final points in const [10.5, 18.0]) {
+        for (final zoom in const [1, 8]) {
+          await _size(tester, size);
+          final snapshot = month(60);
+          final index = EventIndex(snapshot, tz.UTC);
+          await _paint(
+            tester,
+            KeyedSubtree(
+              key: UniqueKey(),
+              child: CalendarScreen(
+                index: index,
+                calendars: snapshot.calendars,
+                sync: () {},
+                toggleCalendar: (_, _) {},
+                openAccount: () {},
+                now: () => DateTime.utc(2026, 11, 15, 9, 20),
+              ),
+            ),
+            desktop: DesktopAppearance(points: points),
+            preferences: ValueNotifier(
+              CalendarPreferences({'monthZoom': '$zoom', 'sidebar': 'false'}),
+            ),
+          );
+          for (
+            var wait = 0;
+            wait < 20 && find.byType(EventChip).evaluate().isEmpty;
+            wait++
+          ) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 100)),
+            );
+            await tester.pumpAndSettle();
+          }
+          final tag = '${size.width.toInt()} px, $points pt, zoom $zoom';
+          final first = DateTime.utc(2026, 10, 26);
+          final events = index.window(first, shiftDays(first, 42)).events;
+          final chips = [
+            for (final element in find.byType(EventChip).evaluate())
+              (
+                (element.widget as EventChip).event,
+                tester.getRect(find.byWidget(element.widget)),
+              ),
+          ];
+          final more = [
+            for (final element in find.byType(TextButton).evaluate())
+              if ((element.widget as TextButton).child
+                  case Text(data: final String text?)
+                  when RegExp(r'^\+\d+$').hasMatch(text))
+                (
+                  int.parse(text.substring(1)),
+                  tester.getRect(find.byWidget(element.widget)),
+                ),
+          ];
+          for (var a = 0; a < chips.length; a++) {
+            for (var b = a + 1; b < chips.length; b++) {
+              final overlap = chips[a].$2.intersect(chips[b].$2);
+              if (overlap.width > .5 && overlap.height > .5) {
+                problems.add(
+                  '$tag: "${chips[a].$1.title}" overlaps "${chips[b].$1.title}"',
+                );
+              }
+            }
+          }
+          for (final cell
+              in find
+                  .byWidgetPredicate(
+                    (widget) =>
+                        widget.runtimeType.toString() == '_DayBackground',
+                  )
+                  .evaluate()) {
+            cells++;
+            final day = (cell.widget as dynamic).day as DateTime;
+            final rect = tester.getRect(find.byWidget(cell.widget));
+            var shown = 0;
+            for (final (event, chip) in chips) {
+              if (chip.left <= rect.center.dx &&
+                  rect.center.dx <= chip.right &&
+                  chip.center.dy > rect.top &&
+                  chip.center.dy < rect.bottom) {
+                shown++;
+                if (!onDay(event, day)) {
+                  problems.add('$tag: "${event.title}" on ${date(day)}');
+                }
+                if (chip.top < rect.top - .5 ||
+                    chip.bottom > rect.bottom + .5) {
+                  problems.add(
+                    '$tag: "${event.title}" clipped on ${date(day)}',
+                  );
+                }
+              }
+            }
+            final hidden = more
+                .where((button) => rect.contains(button.$2.center))
+                .fold(0, (sum, button) => sum + button.$1);
+            final expected = events.where((event) => onDay(event, day)).length;
+            if (shown + hidden != expected) {
+              problems.add(
+                '$tag: ${date(day)} shows $shown + $hidden of $expected',
+              );
+            }
+          }
+        }
+      }
+    }
+    expect(cells, greaterThan(0));
+    expect(problems, isEmpty);
+  });
+
+  testWidgets('events opened from a +N list reach the normal open handler', (
+    tester,
+  ) async {
+    await _size(tester);
+    final day = DateTime.utc(2026, 9, 14);
+    final start = day.add(const Duration(hours: 9));
+    final calendar = _sample().calendars.first;
+    final opened = <String>[];
+    await _paint(
+      tester,
+      Scaffold(
+        body: WeekView(
+          first: day,
+          selected: day,
+          now: day,
+          events: [
+            for (var n = 0; n < 4; n++)
+              CalendarEvent(
+                calendar: calendar,
+                start: start,
+                end: start.add(const Duration(hours: 1)),
+                allDay: false,
+                title: 'Meeting $n',
+              ),
+          ],
+          onEvent: (_, event) => opened.add(event.title),
+        ),
+      ),
+    );
+    await tester.tap(find.text('+1').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .byWidgetPredicate(
+            (widget) => widget is EventRow && widget.event.title == 'Meeting 3',
+          )
+          .hitTestable()
+          .last,
+    );
+    await tester.pumpAndSettle();
+    expect(opened, ['Meeting 3']);
+  });
+
   testWidgets('deletion of an accepted meeting offers an undoable decline', (
     tester,
   ) async {
@@ -2019,6 +2374,72 @@ void main() {
     expect(declines, 1);
     expect(find.byType(ReplyDialog), findsOneWidget);
   });
+
+  testWidgets(
+    'deleting an accepted series from its first occurrence offers the decline',
+    (tester) async {
+      await _size(tester);
+      final calendar = _sample().calendars.firstWhere((item) => item.writable);
+      final cached = CalendarResource(
+        calendar: calendar.href,
+        href: calendar.href.resolve('accepted-series.ics'),
+        etag: '"accepted"',
+        raw: vcalendar(
+          vevent('accepted-series', [
+            'SUMMARY:Accepted series',
+            'DTSTART:20261201T090000Z',
+            'DTEND:20261201T100000Z',
+            'RRULE:FREQ=DAILY;COUNT=3',
+            'ORGANIZER:mailto:organizer@example.invalid',
+            'ATTENDEE;PARTSTAT=ACCEPTED:mailto:${identities.first}',
+          ]),
+        ),
+      );
+      var declines = 0;
+      await _paint(
+        tester,
+        CalendarScreen(
+          index: EventIndex(CalendarSnapshot([calendar], [cached]), prague),
+          calendars: [calendar],
+          toggleCalendar: (_, _) {},
+          sync: () {},
+          openAccount: () {},
+          now: () => DateTime.utc(2026, 12, 1),
+          editing: CalendarEditing(
+            create: (_) async {},
+            update: (_, _, _, _) async => fail('Use the decline path'),
+            saveDefaults: (_, _) async {},
+          ),
+          invitations: InvitationActions(
+            addresses: identities,
+            find: (_) async => cached,
+            mailPreferences: (_, _) async {},
+            respond: (meeting, action, identity, _, existing) async {
+              expect(action, InvitationAction.decline);
+              expect(meeting.event.property('RECURRENCE-ID'), isNull);
+              declines++;
+              return const InvitationWrite('METHOD:REPLY');
+            },
+            deliver: (_, _, _, _, _) async => false,
+          ),
+        ),
+        locale: const Locale('en'),
+      );
+      await tester.tap(chip('Accepted series').hitTestable().first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit event').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete event').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('This and following').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send decline').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(declines, 1);
+    },
+  );
 
   testWidgets('responds from the cached event popover', (tester) async {
     await _size(tester, const Size(1120, 1020));
@@ -2621,6 +3042,21 @@ void main() {
     });
   }
 
+  testWidgets('Ctrl+W closes an open editor before the window', (tester) async {
+    await _size(tester);
+    final platform = _WindowChannel();
+    await _paint(tester, screen(editing: canEdit), window: DesktopWindow());
+    await openEditor(tester, 'Týdenní porada');
+    expect(find.byType(EventEditor), findsOneWidget);
+    await control(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(find.byType(EventEditor), findsNothing);
+    expect(platform.count('close'), 0);
+    await control(tester, LogicalKeyboardKey.keyW);
+    await tester.pump();
+    expect(platform.count('close'), 1);
+  });
+
   testWidgets(
     'a failed delete keeps the window open for another close request',
     (tester) async {
@@ -2655,6 +3091,79 @@ void main() {
       expect(platform.count('destroy'), 1);
     },
   );
+
+  testWidgets('closing waits for a reply that is still being sent', (
+    tester,
+  ) async {
+    await _size(tester);
+    final platform = _WindowChannel();
+    final sending = Completer<bool>();
+    await _paint(
+      tester,
+      Builder(
+        builder: (context) => Scaffold(
+          body: OutlinedButton(
+            onPressed: () => editDialog<ReplyOutcome>(
+              context,
+              ReplyDialog(
+                recipient: 'organizer@example.invalid',
+                initial: ReplyDelivery.smtp,
+                run: (_) => sending.future,
+              ),
+            ),
+            child: const Text('Open reply'),
+          ),
+        ),
+      ),
+      locale: const Locale('en'),
+      window: DesktopWindow(),
+    );
+    await tester.tap(find.text('Open reply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Send by SMTP'));
+    await tester.pump();
+    await platform.emit('close');
+    await tester.pump();
+    expect(platform.count('destroy'), 0);
+    sending.complete(true);
+    await tester.pumpAndSettle();
+    expect(platform.count('destroy'), 1);
+  });
+
+  testWidgets('a repeat change that drops changed occurrences asks first', (
+    tester,
+  ) async {
+    await _size(tester);
+    final attempts = <bool?>[];
+    await _paint(
+      tester,
+      screen(
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, patch, _, _) async {
+            attempts.add(patch?.dropDetached);
+            if (patch?.dropDetached != true) {
+              throw const DetachedOccurrences(2);
+            }
+          },
+          saveDefaults: (_, _) async {},
+        ),
+      ),
+    );
+    await openEditor(tester, 'Týdenní porada');
+    await enterField(tester, 'Název', 'Porada týmu');
+    await tapText(tester, 'Hotovo');
+    await tapText(tester, 'Všechny události');
+    expect(
+      find.text(
+        '2 upravené výskyty už neodpovídají novému opakování a budou odstraněny.',
+      ),
+      findsOneWidget,
+    );
+    await tapText(tester, 'Odstranit a uložit');
+    expect(attempts, [false, true]);
+    expect(find.byType(EventEditor), findsNothing);
+  });
 
   testWidgets(
     'recurring editor asks scope and conflict, and deletion can be undone or flushed',

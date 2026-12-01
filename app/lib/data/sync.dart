@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import '../core/calendar.dart';
+import '../core/icalendar.dart';
 import 'cache.dart';
 import 'caldav.dart';
 
@@ -13,12 +14,14 @@ class CalendarSync {
   Future<void> run() async {
     final discovered = await client.discover();
     await cache.saveCalendars(discovered, authoritative: true);
-    DavFailure? firstFailure;
+    Exception? firstFailure;
     for (final calendar in await cache.calendars()) {
       if (!calendar.available) continue;
       try {
         await syncCalendar(calendar);
       } on DavFailure catch (error) {
+        firstFailure ??= error;
+      } on CalendarInputLimit catch (error) {
         firstFailure ??= error;
       }
     }

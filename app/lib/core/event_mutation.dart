@@ -9,10 +9,11 @@ import 'invitation.dart' show calendarAddress;
 import 'recurrence.dart';
 
 class EventPatch {
-  const EventPatch(this.before, this.after);
+  const EventPatch(this.before, this.after, {this.dropDetached = false});
 
   final EventDraft before;
   final EventDraft after;
+  final bool dropDetached;
 
   bool get startChanged =>
       before.times.start != after.times.start || typeChanged;
@@ -34,6 +35,11 @@ class EventPatch {
   bool get alarmsChanged =>
       before.alarms.any((alarm) => !after.alarms.contains(alarm)) ||
       after.alarms.any((alarm) => !before.alarms.contains(alarm));
+
+  List<IcalComponent> get removedAlarms => [
+    for (final alarm in before.alarms)
+      if (!after.alarms.contains(alarm)) ?alarm.original,
+  ];
 
   IcalComponent apply(
     IcalComponent node,
@@ -84,13 +90,9 @@ class EventPatch {
           .map((alarm) => alarm.original)
           .nonNulls
           .toList();
-      final removed = [
-        for (final alarm in before.alarms)
-          if (!after.alarms.contains(alarm)) ?alarm.original,
-      ];
       final alarms = node.components('VALARM').toList();
       final title = node.property('SUMMARY')?.text ?? after.title;
-      final remove = _matchAlarms(original, removed, alarms);
+      final remove = _matchAlarms(original, removedAlarms, alarms);
       node = node.withChildren([
         for (final child in node.children)
           if (!remove.contains(child)) child,
@@ -142,13 +144,26 @@ IcalComponent _settingText(IcalComponent node, String name, String value) {
   return node.setting(name, value, header: header);
 }
 
+String? _alarmId(IcalComponent alarm) =>
+    (alarm.property('UID') ?? alarm.property('X-WR-ALARMUID'))?.rawValue;
+
+Set<IcalComponent> _sameAlarms(
+  List<IcalComponent> removed,
+  Iterable<IcalComponent> current,
+) {
+  final ids = {for (final alarm in removed) ?_alarmId(alarm)};
+  final raw = {for (final alarm in removed) alarm.serialize()};
+  return {
+    for (final node in current)
+      if (raw.contains(node.serialize()) || ids.contains(_alarmId(node))) node,
+  };
+}
+
 Set<IcalComponent> _matchAlarms(
   List<IcalComponent> original,
   List<IcalComponent> removed,
   List<IcalComponent> current,
 ) {
-  String? id(IcalComponent alarm) =>
-      (alarm.property('UID') ?? alarm.property('X-WR-ALARMUID'))?.rawValue;
   final unused = current.toSet();
   final matches = <IcalComponent, IcalComponent>{};
   for (final alarm in original) {
@@ -161,13 +176,17 @@ Set<IcalComponent> _matchAlarms(
     }
   }
   for (final alarm in removed.where((alarm) => !matches.containsKey(alarm))) {
-    final uid = id(alarm);
+    final uid = _alarmId(alarm);
     final candidates = unused
-        .where((node) => uid != null && id(node) == uid)
+        .where((node) => uid != null && _alarmId(node) == uid)
         .toList();
     if (candidates.length == 1) {
       matches[alarm] = candidates.single;
       unused.remove(candidates.single);
+    } else if (candidates.isEmpty &&
+        uid != null &&
+        unused.every((node) => _alarmId(node) != null)) {
+      // Every remaining alarm has another UID, so this one is absent here.
     } else if (unused.length == 1 &&
         original.where((node) => !matches.containsKey(node)).length == 1) {
       matches[alarm] = unused.single;
@@ -237,6 +256,9 @@ IcalComponent _end(
   final zone = times.utc ? tz.UTC : startZone ?? local;
   final start = IcalDate(times.start, zone, allDay: times.allDay);
   final end = IcalDate(times.end, zone, allDay: times.allDay);
+  if (end.instant()!.isBefore(start.instant()!)) {
+    throw const UnsupportedEventEdit();
+  }
   final explicit = node.property('DTEND');
   final duration = node.property('DURATION');
   if (duration != null && explicit == null) {
@@ -393,8 +415,7 @@ class EventResource {
       .join('\u0000');
 
   bool conflicts(EventResource latest, EventPatch? patch, EditScope scope) {
-    if (_removesResource(patch, scope) ||
-        latest._removesResource(patch, scope)) {
+    if (removesResource(patch, scope) || latest.removesResource(patch, scope)) {
       return document.serialize() != latest.document.serialize();
     }
     if (_recurring != latest._recurring) return true;
@@ -421,6 +442,7 @@ class EventResource {
     }
     final dependencies = {
       ...patch.names,
+      if (patch.names.contains('DESCRIPTION')) 'X-ALT-DESC',
       if (scope == EditScope.only && occurrence == null) ...[
         'DTSTART',
         'DTEND',
@@ -448,7 +470,7 @@ class EventResource {
         patch.alarmsChanged && patch.overlappingAlarms(current);
   }
 
-  bool _removesResource(EventPatch? patch, EditScope scope) {
+  bool removesResource(EventPatch? patch, EditScope scope) {
     final fromStart =
         scope == EditScope.following &&
         anchor == date.instant() &&
@@ -519,6 +541,17 @@ class EventResource {
         updated = _shiftRule(updated, times.start, delta);
       }
       if (patch.startChanged || patch.ruleChanged) _validateRuleStart(updated);
+      final removedAlarms = patch.removedAlarms;
+      IcalComponent withoutRemovedAlarms(IcalComponent child) {
+        final drop = _sameAlarms(removedAlarms, child.components('VALARM'));
+        return drop.isEmpty
+            ? child
+            : child.withChildren([
+                for (final node in child.children)
+                  if (!drop.contains(node)) node,
+              ]);
+      }
+
       final shifted = [
         for (final child in root.children)
           if (identical(child, master))
@@ -541,13 +574,41 @@ class EventResource {
                 timing: patch.startChanged || patch.endChanged,
               )
             else if (delta != Duration.zero)
-              _stampEvent(_shiftOverride(child, delta), now, timing: true)
+              _stampEvent(
+                _shiftOverride(withoutRemovedAlarms(child), delta),
+                now,
+                timing: true,
+              )
+            else if (withoutRemovedAlarms(child) case final pruned
+                when !identical(pruned, child))
+              _stampEvent(pruned, now)
             else
               child
           else
             child,
       ];
-      final result = root.withChildren(shifted);
+      final detached = patch.ruleChanged
+          ? {
+              for (final child in shifted)
+                if (child is IcalComponent &&
+                    child.name == 'VEVENT' &&
+                    child.property('RECURRENCE-ID') != null &&
+                    !_produces(
+                      updated,
+                      _zones
+                          .date(child.property('RECURRENCE-ID')!, local)
+                          .instant(),
+                    ))
+                  child,
+            }
+          : const <IcalComponent>{};
+      if (detached.isNotEmpty && !patch.dropDetached) {
+        throw DetachedOccurrences(detached.length);
+      }
+      final result = root.withChildren([
+        for (final child in shifted)
+          if (!detached.contains(child)) child,
+      ]);
       return (
         original: _serialize(
           patch.typeChanged ? withEventZone(result, times, local) : result,
@@ -609,9 +670,15 @@ class EventResource {
   }
 
   void _checkAnchor() {
-    if (occurrence != null ||
-        date.instant() == anchor ||
-        master
+    if (occurrence != null || _produces(master, anchor)) return;
+    throw const ResourceConflict();
+  }
+
+  bool _produces(IcalComponent node, DateTime? anchor) {
+    if (anchor == null) return false;
+    final start = _zones.date(node.property('DTSTART')!, local);
+    if (start.instant() == anchor ||
+        node
             .properties('RDATE')
             .any(
               (property) => property.rawValue
@@ -624,16 +691,15 @@ class EventResource {
                         anchor,
                   ),
             )) {
-      return;
+      return true;
     }
-    for (final property in master.properties('RRULE')) {
-      if (EventRule.parse(property.rawValue, date)
-          .starts(date, anchor, anchor.add(const Duration(seconds: 1)))
-          .isNotEmpty) {
-        return;
-      }
-    }
-    throw const ResourceConflict();
+    return node
+        .properties('RRULE')
+        .any(
+          (property) => EventRule.parse(property.rawValue, start)
+              .starts(start, anchor, anchor.add(const Duration(seconds: 1)))
+              .isNotEmpty,
+        );
   }
 
   EventTimes _seriesTimes(

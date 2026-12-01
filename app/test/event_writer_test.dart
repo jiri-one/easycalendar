@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:easycalendar/core/calendar.dart';
@@ -371,6 +372,85 @@ void main() {
     );
     expect(server.live[_href]?.$1, contains('DTSTART:20261201T120000Z'));
   });
+
+  test(
+    'a timed-out create that the server has not stored yet is uncertain',
+    () async {
+      final server = await _Server.withCache(_ics());
+      server.intercept = (request) => request.method == 'PUT'
+          ? throw TimeoutException('no response')
+          : null;
+      final draft = EventDraft(
+        calendar: _calendar.href,
+        title: 'New',
+        times: EventTimes(
+          _day,
+          _day.add(const Duration(hours: 1)),
+          allDay: false,
+          utc: true,
+        ),
+      );
+      await expectLater(
+        server.writer.create(draft),
+        throwsA(isA<PartialCalendarWrite>()),
+      );
+    },
+  );
+
+  test(
+    'staged changes to one series rebase only onto this app\'s own writes',
+    () async {
+      final raw = _ics(recurring: true);
+      final server = await _Server.withCache(raw);
+      final history = WriteHistory();
+      EventWriter writer() => EventWriter(
+        server.writer.cache,
+        server.client,
+        tz.UTC,
+        history: history,
+      );
+      CalendarEvent staged(int day) => _event(raw, DateTime.utc(2026, 12, day));
+      final second = staged(2);
+      final third = staged(3);
+      final fourth = staged(4);
+
+      await writer().edit(second.source!, null, EditScope.only);
+      final before = EventDraft.forEvent(third, tz.UTC);
+      final later = EventTimes(
+        before.times.start.add(const Duration(hours: 1)),
+        before.times.end.add(const Duration(hours: 1)),
+        allDay: false,
+        utc: true,
+      );
+      await writer().edit(
+        third.source!,
+        EventPatch(
+          before,
+          EventDraft(
+            calendar: before.calendar,
+            title: before.title,
+            location: before.location,
+            rule: before.rule,
+            times: later,
+          ),
+        ),
+        EditScope.only,
+      );
+      final saved = server.live[_href]!.$1;
+      expect(saved, contains('EXDATE:20261202T100000Z'));
+      expect(saved, contains('RECURRENCE-ID:20261203T100000Z'));
+      expect(saved, contains('DTSTART:20261203T110000Z'));
+
+      server.live[_href] = (
+        saved.replaceFirst('COUNT=5', 'COUNT=4'),
+        '"remote"',
+      );
+      await expectLater(
+        writer().edit(fourth.source!, null, EditScope.only),
+        throwsA(isA<ResourceConflict>()),
+      );
+    },
+  );
 
   test(
     'rewritten GET validator uses an authoritative body and ETag pair',

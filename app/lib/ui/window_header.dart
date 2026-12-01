@@ -66,6 +66,7 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
 
   @override
   Widget build(BuildContext context) => _WindowState(
+    window: widget.window,
     maximized: _maximized,
     child: DragToResizeArea(
       resizeEdgeSize: 4,
@@ -76,14 +77,25 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
 }
 
 class _WindowState extends InheritedWidget {
-  const _WindowState({required this.maximized, required super.child});
+  const _WindowState({
+    required this.window,
+    required this.maximized,
+    required super.child,
+  });
 
+  final DesktopWindow window;
   final bool maximized;
 
   @override
   bool updateShouldNotify(_WindowState oldWidget) =>
       maximized != oldWidget.maximized;
 }
+
+Future<T> trackWindowWork<T>(BuildContext context, Future<T> work) =>
+    context.getInheritedWidgetOfExactType<_WindowState>()?.window.trackWrite(
+      work,
+    ) ??
+    work;
 
 bool hasWindowHeader(BuildContext context) =>
     context.dependOnInheritedWidgetOfExactType<_WindowState>() != null;

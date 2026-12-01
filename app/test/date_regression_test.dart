@@ -118,6 +118,69 @@ void main() {
     },
   );
 
+  test(
+    'a one-day event across the autumn clock change reaches the next week',
+    () {
+      final overnight = CalendarResource(
+        calendar: calendar.href,
+        href: calendar.href.resolve('overnight.ics'),
+        etag: '"qa"',
+        raw: [
+          'BEGIN:VCALENDAR',
+          'VERSION:2.0',
+          'BEGIN:VEVENT',
+          'UID:overnight',
+          'DTSTAMP:20261001T000000Z',
+          'SUMMARY:Overnight',
+          'DTSTART;TZID=Europe/Prague:20261018T001500',
+          'DURATION:P1D',
+          'RRULE:FREQ=WEEKLY;COUNT=2',
+          'END:VEVENT',
+          'END:VCALENDAR',
+          '',
+        ].join('\r\n'),
+      );
+      final week = index(
+        [overnight],
+        'Europe/Prague',
+      ).between(DateTime.utc(2026, 10, 26), DateTime.utc(2026, 11, 2));
+      expect(week.single.start.toUtc(), DateTime.utc(2026, 10, 24, 22, 15));
+      expect(week.single.end.toUtc(), DateTime.utc(2026, 10, 25, 23, 15));
+    },
+  );
+
+  test('a new event in the spring-forward gap cannot end before it starts', () {
+    final prague = tz.getLocation('Europe/Prague');
+    EventDraft slot(int startHour, int startMinute) => EventDraft(
+      calendar: calendar.href,
+      title: 'Week slot',
+      times: EventTimes(
+        DateTime.utc(2026, 3, 29, startHour, startMinute),
+        DateTime.utc(2026, 3, 29, 3),
+        allDay: false,
+        tzid: prague.name,
+      ),
+    );
+    expect(
+      () => newCalendarEvent(
+        slot(2, 30),
+        'gap',
+        DateTime.utc(2026, 3, 1),
+        prague,
+      ),
+      throwsA(isA<UnsupportedEventEdit>()),
+    );
+    expect(
+      newCalendarEvent(
+        slot(1, 30),
+        'before',
+        DateTime.utc(2026, 3, 1),
+        prague,
+      ).components('VEVENT').single.property('DTEND')?.rawValue,
+      '20260329T030000',
+    );
+  });
+
   test('TZID headers quote only reserved parameter separators', () {
     final now = DateTime.utc(2026);
     expect(

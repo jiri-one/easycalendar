@@ -13,6 +13,12 @@ class UnsupportedEventEdit implements Exception {
   const UnsupportedEventEdit();
 }
 
+class DetachedOccurrences implements Exception {
+  const DetachedOccurrences(this.count);
+
+  final int count;
+}
+
 IcalDate readEventDate(
   IcalProperty property,
   tz.Location local, [

@@ -58,6 +58,17 @@ Future<void> main() async {
   );
 }
 
+final _navigator = GlobalKey<NavigatorState>();
+
+void _closeTopRoute() {
+  final navigator = _navigator.currentState;
+  if (navigator != null && navigator.canPop()) {
+    unawaited(navigator.maybePop());
+  } else {
+    unawaited(windowManager.close());
+  }
+}
+
 class EasyCalendarApp extends StatelessWidget {
   const EasyCalendarApp({
     super.key,
@@ -107,6 +118,7 @@ class EasyCalendarApp extends StatelessWidget {
     final points = family == null ? desktop.points : preferences.fontPoints;
     final factor = points * (96 / 72) / 14 * desktop.textScale;
     return MaterialApp(
+      navigatorKey: _navigator,
       debugShowCheckedModeBanner: false,
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
       localizationsDelegates: const [
@@ -140,7 +152,7 @@ class EasyCalendarApp extends StatelessWidget {
                       const SingleActivator(
                         LogicalKeyboardKey.keyW,
                         control: true,
-                      ): windowManager.close,
+                      ): _closeTopRoute,
                     },
                     child: child!,
                   ),

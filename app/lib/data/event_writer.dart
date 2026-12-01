@@ -42,6 +42,23 @@ class InvitationWrite {
   final String? serverFailure;
 }
 
+class WriteHistory {
+  final _successors = <(Uri, String), String>{};
+
+  void record(Uri href, String? before, String? after) {
+    if (before != null && after != null) _successors[(href, before)] = after;
+  }
+
+  bool onlyOwnChanges(Uri href, String? from, String? to) {
+    final seen = <String>{};
+    var etag = from;
+    while (etag != null && etag != to && seen.add(etag)) {
+      etag = _successors[(href, etag)];
+    }
+    return etag != null && etag == to;
+  }
+}
+
 class EventWriter {
   EventWriter(
     this.cache,
@@ -49,13 +66,15 @@ class EventWriter {
     this.zone, {
     this.now = DateTime.now,
     this.addresses = const {},
-  });
+    WriteHistory? history,
+  }) : history = history ?? WriteHistory();
 
   final CalendarCache cache;
   final CalDavClient client;
   final tz.Location zone;
   final Set<String> addresses;
   final DateTime Function() now;
+  final WriteHistory history;
 
   Future<void> create(EventDraft draft) async {
     await _writable(draft.calendar);
@@ -201,7 +220,8 @@ class EventWriter {
         } on Exception {
           throw const PartialCalendarWrite();
         }
-        if (actual == null) rethrow;
+        // The unanswered PUT can still be stored after this read.
+        if (actual == null) throw const PartialCalendarWrite();
         await cache.applyWrite(calendar, {href: actual});
         return href;
       }
@@ -388,8 +408,10 @@ class EventWriter {
     for (var attempt = 0; attempt < 2; attempt++) {
       ResourcePrecondition.existing(fresh);
       final latest = EventResource(fresh, source, zone, addresses: addresses);
+      // This app's own writes since the source was read are not conflicts.
       if (!overwrite &&
           fresh.etag != source.resource.etag &&
+          !history.onlyOwnChanges(href, source.resource.etag, fresh.etag) &&
           baseline.conflicts(latest, patch, scope)) {
         throw const ResourceConflict();
       }
@@ -441,6 +463,7 @@ class EventWriter {
         }
         continue;
       }
+      if (original != null) history.record(href, fresh.etag, sourceWrite?.$1);
       try {
         if (original == null) {
           await cache.applyWrite(calendar, {href: null});

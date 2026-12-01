@@ -34,6 +34,7 @@ class CalendarService {
   final CalendarCache cache;
   final PasswordStore passwords;
   final http.Client httpClient;
+  final _history = WriteHistory();
 
   Future<Account> connect({
     required Uri url,
@@ -162,6 +163,7 @@ class CalendarService {
             await _client(account),
             zone,
             addresses: addresses,
+            history: _history,
           ),
         );
       } on UnsupportedEventEdit {

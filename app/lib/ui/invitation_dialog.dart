@@ -11,6 +11,7 @@ import '../l10n/app_localizations.dart';
 import 'event_editor.dart';
 import 'event_reminders.dart';
 import 'presentation.dart';
+import 'window_header.dart';
 
 class InvitationActions {
   const InvitationActions({
@@ -471,7 +472,7 @@ class _ReplyDialogState extends State<ReplyDialog> {
       _failed = false;
     });
     try {
-      final done = await widget.run(_delivery);
+      final done = await trackWindowWork(context, widget.run(_delivery));
       if (mounted && done) {
         final outcome = switch (_delivery) {
           ReplyDelivery.smtp => ReplyOutcome.sent,

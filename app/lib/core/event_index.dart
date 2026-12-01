@@ -446,7 +446,10 @@ class _Series {
       }
     }
     for (final property in master.properties('RRULE')) {
-      final from = query.start(start.allDay).subtract(longest + displacement);
+      // A nominal day lasts 25 hours across a clock change.
+      final from = query
+          .start(start.allDay)
+          .subtract(longest + displacement + const Duration(hours: 2));
       final to = query.end(start.allDay).add(displacement);
       try {
         final rule = EventRule.parse(property.rawValue, start);

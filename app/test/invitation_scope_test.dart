@@ -157,4 +157,44 @@ void main() {
     );
     expect(_occurrences(after).map((event) => event.start.day), [1]);
   });
+  test('accepting a series leaves out an occurrence whose guest list omits the attendee', () {
+    final request = fileInvitations(
+      IcalDocument.parse(
+        vcalendar([
+          'METHOD:REQUEST',
+          ...vevent(_uid, [
+            'DTSTART:20261201T100000Z',
+            'DURATION:PT1H',
+            'RRULE:FREQ=DAILY;COUNT=3',
+            _organizer,
+            'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:attendee@example.invalid',
+            'ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.invalid',
+          ]),
+          ...vevent(_uid, [
+            'RECURRENCE-ID:20261202T100000Z',
+            'DTSTART:20261202T110000Z',
+            'DURATION:PT1H',
+            _organizer,
+            'ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.invalid',
+          ]),
+        ]),
+      ),
+    ).single;
+    final stored = changeInvitation(
+      request,
+      null,
+      InvitationAction.accept,
+      request.invitees(identities).single,
+      tz.UTC,
+      [],
+    )!;
+    final [master, occurrence] = stored.components('VEVENT').toList();
+    expect(
+      master.properties('ATTENDEE').map((item) => item.parameter('PARTSTAT')),
+      ['ACCEPTED', 'ACCEPTED'],
+    );
+    expect(occurrence.properties('ATTENDEE').map((item) => item.rawValue), [
+      'mailto:other@example.invalid',
+    ]);
+  });
 }

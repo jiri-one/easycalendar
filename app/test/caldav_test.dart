@@ -52,6 +52,47 @@ http.Response _response(
   Map<String, String> headers = const {},
 }) => http.Response.bytes(utf8.encode(body), status, headers: headers);
 
+class _OneLargeCalendar extends CalDavClient {
+  _OneLargeCalendar()
+    : super(
+        MockClient((_) async => throw StateError('offline')),
+        _account,
+        _password,
+      );
+
+  static final large = _root.resolve('/large/');
+  static final work = _root.resolve('/work/');
+
+  @override
+  Future<List<CalendarInfo>> discover() async => [
+    CalendarInfo(href: large, name: 'Large'),
+    CalendarInfo(href: work, name: 'Work'),
+  ];
+
+  @override
+  Future<DavChanges> syncCollection(Uri calendar, String? token) async =>
+      DavChanges([
+        DavChange(calendar.resolve('event.ics'), etag: '"1"'),
+      ], 'next');
+
+  @override
+  Future<Map<Uri, CalendarResource?>> multiget(
+    Uri calendar,
+    List<Uri> hrefs,
+  ) async {
+    if (calendar == large) throw const CalendarInputLimit();
+    return {
+      for (final href in hrefs)
+        href: CalendarResource(
+          calendar: calendar,
+          href: href,
+          etag: '"1"',
+          raw: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n',
+        ),
+    };
+  }
+}
+
 class _Passwords implements PasswordStore {
   final values = <String, String>{};
 
@@ -239,6 +280,32 @@ void main() {
     expect(snapshot.calendars.single.syncToken, 'old-token');
     expect(snapshot.resources.single.raw, old.raw);
   });
+
+  test(
+    'a calendar over the input limit does not stop the others from syncing',
+    () async {
+      final cache = await CalendarCache.open(':memory:');
+      addTearDown(cache.close);
+      final client = _OneLargeCalendar();
+      for (var run = 0; run < 2; run++) {
+        await expectLater(
+          CalendarSync(cache, client).run(),
+          throwsA(isA<CalendarInputLimit>()),
+        );
+      }
+      final snapshot = await cache.snapshot();
+      expect(
+        {
+          for (final calendar in snapshot.calendars)
+            calendar.name: calendar.syncToken,
+        },
+        {'Large': null, 'Work': 'next'},
+      );
+      expect(snapshot.resources.map((resource) => resource.calendar), [
+        _OneLargeCalendar.work,
+      ]);
+    },
+  );
 
   test(
     'a missing strong DAV validator stops a write with a specific failure',

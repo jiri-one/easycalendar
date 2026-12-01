@@ -182,6 +182,15 @@
   "discardChanges": "Discard my changes",
   "eventMissing": "Another client removed this event.",
   "unsupportedEdit": "EasyCalendar cannot safely apply this change to this event.",
+  "detachedOccurrences": "{count, plural, one {1 changed occurrence no longer fits the new repeat and will be removed.} other {{count} changed occurrences no longer fit the new repeat and will be removed.}}",
+  "@detachedOccurrences": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "removeAndSave": "Remove and save",
   "previousPage": "Previous page",
   "nextPage": "Next page",
   "calendarUnavailable": "Unavailable",
