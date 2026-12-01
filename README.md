@@ -1,6 +1,8 @@
 # EasyCalendar
 
-EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English interfaces. It is e-ink friendly, with high contrast, outlines and small calendar color markers, but anyone can use it on any screen.
+**English** · [Čeština](README.cs.md)
+
+EasyCalendar is a CalDAV desktop calendar for Linux, in Czech and English. You can do everything from the keyboard alone, without the mouse. Its high-contrast look with outlines and small color markers is made for e-ink monitors and works just as well on any other screen. It shares calendars with your phone and other apps without overwriting their changes, and keeps them readable offline.
 
 ## Features
 

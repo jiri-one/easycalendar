@@ -1,0 +1,119 @@
+# EasyCalendar
+
+[English](README.md) · **Čeština**
+
+EasyCalendar je desktopový kalendář pro Linux se synchronizací přes CalDAV, v češtině a angličtině. Celý se dá ovládat jen z klávesnice, bez myši. Kontrastní vzhled s obrysy a malými barevnými značkami je stavěný pro e-ink monitory, ale stejně dobře poslouží na jakékoli jiné obrazovce. Kalendáře sdílí s telefonem i dalšími aplikacemi, aniž by přepisoval jejich změny, a prohlížet je můžete i offline.
+
+## Funkce
+
+### Zobrazení
+
+- Měsíc, týden a agenda s minikalendářem, přepínáním viditelnosti kalendářů a písmennou značkou každého kalendáře. Barva je jen malý doplněk a při zavřeném postranním panelu vypíše kalendáře legenda.
+- Buňky měsíce řadí události podle důležitosti a zalamují jejich názvy do volných řádků, „+N“ otevře zbytek. Týden má pruh celodenních událostí, hodinovou mřížku s překrývajícími se událostmi vedle sebe a čáru aktuálního času. Agenda seskupuje události po dnech pod připnutou lištou týdne, kterou lze sbalit.
+- Řádky měsíce a hodiny týdne zvětšíte a zmenšíte pomocí Ctrl+kolečka nebo Ctrl++ a Ctrl+−. Přiblížení, postranní panel i lišta agendy se pamatují.
+- Záhlaví slouží zároveň jako titulek okna: tažením okno přesunete, dvojklikem maximalizujete a má vlastní tlačítka okna.
+- Hledání v offline cache nerozlišuje velikost písmen ani diakritiku a otevře vybranou událost. Ctrl+G skočí na zadané datum.
+
+### Události
+
+- Událost vytvoříte klávesami Ctrl+N, Enterem na vybraných dnech nebo půlhodinách, kliknutím na prázdný den či políčko nebo tažením přes dny či půlhodiny. Rychlé přidání chce jen název, plný editor všechno ostatní.
+- Upravit lze název, místo, poznámky, kalendář, celodenní příznak, data a časy, opakování (denně, v pracovní dny, týdně, měsíčně nebo ročně, s počtem nebo koncovým datem) a připomenutí. Změna opakované série platí pro jeden výskyt, pro tento a následující, nebo pro všechny.
+- Událost přesunete přetažením. Smazání a přesuny šest sekund čekají a dají se vrátit, i klávesami Ctrl+Z.
+- Připomenutí nabízejí předvolby i vlastní předstih. Celodenní události mohou připomínat v nastavený čas v den události nebo zadaný počet dní předem. Výchozí připomenutí nových událostí jsou v Nastavení.
+- Narozeniny: nastavte události Typ na Narozeniny a zadejte věk nebo rok narození. Událost se stane celodenní a každoroční a každý výskyt ukáže, kolikáté narozeniny slaví. Typ se ukládá jako kategorie `Birthday`, kterou zobrazí Thunderbird i Evolution, a rok narození jako `X-EASYCALENDAR-BIRTH-YEAR`.
+- Pozvánky na schůzky lze přijmout, přijmout předběžně nebo odmítnout. V Nastavení přidáte aliasy účastníka a zvolíte, jak se odpověď doručí: přes SMTP, jako koncept v systémovém poštovním programu, nebo uložením souboru iTIP. Přihlašovací údaje k SMTP ukládá desktopová služba Secret Service. Pro SMTP servery na loopbacku lze připnout certifikát.
+- Soubory `.ics` otevřete z plochy, importujete z menu nebo přetáhnete do okna. Import zachovává původní UID, a když událost už existuje, nabídne volbu. Událost nebo sérii exportujete z jejích detailů, celý kalendář z menu. F8 vytváří, přejmenovává, přebarvuje a skrývá či zobrazuje kalendáře.
+
+### Synchronizace a data
+
+- Jeden účet CalDAV, nastavený adresou serveru nebo URL kalendáře. Heslo je uložené v desktopové službě Secret Service.
+- Synchronizace při spuštění, každých pět minut a klávesou F5 nebo Ctrl+R. Cache SQLite uchovává každý zdroj iCalendar i s jeho ETagem, takže kalendář jde číst i offline.
+- Úpravy vycházejí z aktuální kopie na serveru a zapisují se podmíněně. Změna provedená mezitím jinde se ohlásí, ale nepřepíše, a vlastnosti, kterým aplikace nerozumí, zůstanou beze změny.
+- Opakování, výjimky a celodenní data počítá aplikace sama, události s časem ukazuje v systémovém časovém pásmu.
+
+### Nastavení
+
+Nastavení (Ctrl+,) nabízí nezávisle na sobě jazyk rozhraní, formát data a času, první den týdne, čísla týdnů a písmo. Systémové výchozí hodnoty berou písmo z nastavení linuxové plochy a jazyk z kategorií LC_MESSAGES a LC_TIME. Týdny začínající pondělím se číslují podle ISO 8601, jiné začátky týdne podle minimálního počtu dní prvního týdne v jazyce data.
+
+## Klávesnice
+
+EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápovědy i hlavní menu a Ctrl+? je vypíše všechny.
+
+| Klávesy | Akce |
+| --- | --- |
+| ← → ↑ ↓ | Výběr dne, v týdnu i půlhodiny |
+| Shift + šipky | Rozšíření výběru dnů nebo půlhodin |
+| Enter | Vytvoření události ve výběru, nebo otevření události s fokusem; další Enter ji upraví |
+| Tab, Shift+Tab | Další nebo předchozí událost zobrazeného měsíce či týdne; v agendě i ↑ ↓ |
+| Delete | Smazání události s fokusem |
+| Esc | Návrat z události na den, nebo zavření dialogu |
+| Ctrl+Z | Vrácení smazání nebo přesunu |
+| Page Up, Page Down, Alt+← → | Předchozí nebo další období |
+| Home, Ctrl+T, Alt+↓ | Dnes |
+| Alt+1, Alt+2, Alt+3 | Měsíc, týden nebo agenda; Ctrl+Page Up a Ctrl+Page Down přepínají zobrazení |
+| Ctrl+N | Nová událost teď |
+| Ctrl+F | Hledání; ↑ ↓ vybírají výsledek a Enter ho otevře |
+| Ctrl+G | Přechod na datum |
+| Ctrl+Enter, Ctrl+S | Uložení v editoru události |
+| Ctrl++, Ctrl+−, Ctrl+0 | Přiblížení měsíce či týdne, nebo jeho obnovení |
+| F5, Ctrl+R | Synchronizace |
+| F8, F9, F10 | Správa kalendářů, postranní panel, hlavní menu |
+| Ctrl+W, Ctrl+Q | Zavření horního dialogu nebo okna; ukončení |
+
+Editor události se zeptá, než jeho změny zahodí Esc, Ctrl+W nebo ukončení aplikace.
+
+## Sestavení a spuštění
+
+Potřebujete Flutter 3.50 nebo novější s podporou linuxového desktopu, překladač C++, CMake, Ninja, vývojové soubory GTK 3, SQLite, vývojové soubory libsecret a běžící Secret Service, například GNOME Keyring.
+
+```sh
+cd app
+flutter pub get
+flutter build linux
+./build/linux/x64/release/bundle/easycalendar
+```
+
+Spustitelný soubor, `data/` a `lib/` nechte pohromadě. Balíček obsahuje desktopový záznam a ikonu v `share/`.
+
+## Linuxový spouštěč
+
+Instalační příkaz spuštěný z kořene repozitáře sestaví EasyCalendar a přidá ho do menu plochy.
+
+```sh
+./scripts/linux_desktop.py --install
+easycalendar --status
+easycalendar --build-only
+easycalendar ./event.ics ./another-event.ics
+```
+
+Desktopový záznam používá absolutní cestu. Pro příkaz `easycalendar` v terminálu přidejte `~/.local/bin` do `PATH`. V nastavení plochy můžete EasyCalendar zvolit jako výchozí aplikaci pro soubory kalendáře.
+
+Spouštěč sestavuje z místního Git `HEAD` a znovu použije hotové vydání, pokud se jeho vstupy ani Flutter SDK nezměnily. Když sestavení selže, oznámí cestu k logu a otevře poslední funkční vydání, pokud nějaké je. EasyCalendar používá jediné okno. Otevřené okno převezme další soubory a zůstane u své verze, dokud ho nezavřete; další spuštění už použije nové vydání. Log a vydání jsou v `.ai/desktop/`, kde zůstávají tři nejnovější vydání, aktivní vydání a každé vydání, které ještě používá otevřené okno.
+
+Spouštěč potřebuje Python 3.10+, Git a závislosti pro sestavení na Linuxu uvedené výše. Pokud je Flutter mimo cesty, kde ho spouštěč hledá, nastavte `EASYCALENDAR_FLUTTER_BIN`. Když v `PATH` chybí CMake nebo Ninja, hledá je v `~/Android/Sdk/cmake`. Pro kontrolu a registraci desktopového záznamu nainstalujte `desktop-file-utils`, pro oznámení o sestavení `libnotify`.
+
+## Testy
+
+Testy spouštěče spustíte z kořene repozitáře příkazem `python3 -B -m unittest discover -s scripts`.
+
+Z adresáře `app/`:
+
+```sh
+flutter analyze
+flutter test
+./integration_test_server/server.sh start
+(cd integration_test_server && flutter test --no-pub --reporter expanded --concurrency=1 .)
+./integration_test_server/server.sh stop
+```
+
+Integrační testy používají rootless Podman a syntetické účty na `127.0.0.1:18142`. Pro implicitní doručování v DAViCalu nastavte `ENABLE_SCHEDULING=true` při startu serveru i při integračních testech. Po startu serveru spusťte `./integration_test_server/server.sh proxy` a nastavte `EASYCALENDAR_CADDY=true`, aby integrační testy zahrnuly i kompresi přes Caddy. Parametr `reset` znovu vytvoří databázi skriptu. Testy SMTP potřebují Python 3 a OpenSSL a poštu zachytávají na loopbacku.
+
+Widget testy běží bez obrazovky s písmem Liberation Sans z `/usr/share/fonts/liberation`. Pokud je písmo nainstalované jinde, nastavte `--dart-define=EASYCALENDAR_FONT_DIR=/cesta/k/pismum`. Pro uložení PNG předejte příkazu `flutter test` parametr `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots`.
+
+## Omezení
+
+Jen pro Linux. Úpravy vyžadují připojení. EasyCalendar ukládá připomenutí do CalDAV. Upozornění na ploše doručují služby jako Evolution Alarm Notify a jiní klienti mohou ignorovat připomenutí, která přijdou až po začátku celodenní události. Evolution 3.62 počítá připomenutí celodenních událostí od půlnoci UTC, takže východně od Greenwiche chodí pozdě, ve střední Evropě o hodinu v zimě a o dvě v létě. Jiní klienti zobrazují narozeniny jako každoroční události bez věku. Servery se zapnutým automatickým plánováním mohou při změně události upozornit účastníky schůzky. Účty vyžadují HTTPS, s výjimkou testování na loopbacku.
+
+Události s IANA TZID používají databázi IANA. Jiné TZID mohou využít vložený VTIMEZONE nebo známý alias z Windows. Pokud je k dispozici linuxový `zdump`, dodá přechody systémového pásma pro nové události s časem až do roku 2150. Aplikace omezuje výpočet opakování a ukáže upozornění, když zobrazené období limit přesáhne. Některé složitější změny sérií vyžadují kompatibilní vzor opakování. Export celého kalendáře vychází z offline cache, a to i u kalendářů, které zjišťování na serveru označí jako nedostupné. Exporty a uložené odpovědi dostávají oprávnění jen pro vlastníka. Vytvoření kalendáře vyžaduje URL serveru nebo principalu. Přejmenování a přebarvení ověří stav na serveru před změnou i po ní. DAViCal Go nechává prostor pro souběžné změny, protože ignoruje podmínky na kolekcích.
+
+GPL-3.0. Viz [LICENSE](LICENSE).
