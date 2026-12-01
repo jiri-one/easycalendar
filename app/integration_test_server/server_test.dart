@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_file.dart';
 import 'package:easycalendar/core/calendar_time.dart';
+import 'package:easycalendar/core/calendar_zones.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
@@ -519,23 +520,23 @@ void main() {
         final stored = await client.getResource(calendar, href);
         if (stored == null) continue;
         final overrides = <DateTime>{};
-        for (final node in stored.parse().calendars.single.components(
-          'VEVENT',
-        )) {
+        final root = stored.parse().calendars.single;
+        final zones = CalendarZones(root);
+        for (final node in root.components('VEVENT')) {
           final id = node.property('RECURRENCE-ID');
           final title = node.property('SUMMARY')?.text ?? '';
           if (id == null || !title.startsWith(prefix)) continue;
-          overrides.add(readEventDate(id, prague).instant()!);
-          final start = readEventDate(node.property('DTSTART')!, prague);
+          overrides.add(zones.date(id, prague).instant()!);
+          final start = zones.date(node.property('DTSTART')!, prague);
           explicit.add((title, start.instant()!, start.allDay));
         }
         // DAViCal Go expands the master and EXDATEs, but ignores explicit overrides.
-        for (final event in IcalDocument.parse(
-          data,
-        ).calendars.single.components('VEVENT')) {
+        final expanded = IcalDocument.parse(data).calendars.single;
+        final expandedZones = CalendarZones(expanded);
+        for (final event in expanded.components('VEVENT')) {
           final title = event.property('SUMMARY')?.text ?? '';
           if (!title.startsWith(prefix)) continue;
-          final start = readEventDate(event.property('DTSTART')!, prague);
+          final start = expandedZones.date(event.property('DTSTART')!, prague);
           if (overrides.contains(start.instant())) continue;
           oracle.add((title, start.instant()!, start.allDay));
         }

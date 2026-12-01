@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
-import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
@@ -994,7 +993,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         setState(() => _operationError = Dates(context).l10n.unsupportedEdit);
         return;
       }
-      start = wallClock(tz.TZDateTime.from(instant, zone));
+      start = wallIn(instant, zone);
     }
     final shift = start.difference(original.start);
     if (shift == Duration.zero) return;

@@ -758,7 +758,7 @@ class _RepeatFields {
           final until = IcalDate.parse(value, zone);
           final wall = until.allDay
               ? until.wall
-              : wallClock(tz.TZDateTime.from(until.instant()!, zone));
+              : wallIn(until.instant()!, zone);
           _until.text = _dates.shortDate(wall);
         } on FormatException {
           _custom = true;

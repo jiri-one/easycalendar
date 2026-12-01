@@ -41,19 +41,62 @@ class CalendarZones {
     return resolveCalendarZone(id);
   });
 
-  IcalDate date(IcalProperty property, tz.Location local, [String? value]) {
-    final id = property.parameter('TZID');
-    return IcalDate.parse(
-      value ?? property.rawValue,
-      local,
-      tzid: id,
-      dateOnly: property.parameter('VALUE')?.toUpperCase() == 'DATE'
-          ? true
-          : null,
-      namedZone: id == null ? null : resolve(id),
+  IcalDate date(IcalProperty property, tz.Location local, [String? value]) =>
+      IcalDate.parse(
+        value ?? property.rawValue,
+        local,
+        tzid: property.parameter('TZID'),
+        dateOnly: property.parameter('VALUE')?.toUpperCase() == 'DATE'
+            ? true
+            : null,
+        zones: this,
+      );
+
+  DateTime? recurrence(IcalComponent event, tz.Location local) {
+    final id = event.property('RECURRENCE-ID');
+    return id == null ? null : date(id, local).instant();
+  }
+
+  String valueAt(IcalProperty format, tz.Location local, DateTime instant) {
+    final value = date(format, local).atInstant(instant);
+    return icalDateValue(
+      value.wall,
+      allDay: value.allDay,
+      utc: format.rawValue.endsWith('Z'),
     );
   }
+
+  // Only RDATE values can be periods.
+  bool lists(
+    Iterable<IcalProperty> properties,
+    DateTime instant,
+    tz.Location local,
+  ) => properties.any(
+    (property) => icalDateList(property).any(
+      (item) =>
+          date(
+            property,
+            local,
+            property.name == 'RDATE' ? item.start : item.value,
+          ).instant() ==
+          instant,
+    ),
+  );
 }
+
+tz.Location? zoneFor(
+  String? tzid, {
+  required tz.Location local,
+  bool utc = false,
+  CalendarZones? zones,
+  CalendarZones? fallback,
+}) => utc
+    ? tz.UTC
+    : tzid == null
+    ? local
+    : zones?.resolve(tzid) ??
+          fallback?.resolve(tzid) ??
+          resolveCalendarZone(tzid);
 
 typedef _Transition = (DateTime, Duration, tz.TimeZone);
 typedef _ObservanceRule = (IcalDate, EventRule, Duration, tz.TimeZone);

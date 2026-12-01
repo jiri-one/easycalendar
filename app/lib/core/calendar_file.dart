@@ -129,14 +129,9 @@ IcalComponent mergeImportedCalendar(
   if (!canUpdateFromImport(current, incoming)) throw const ResourceConflict();
   final zones = CalendarZones(current);
   final updatedZones = CalendarZones(incoming);
-  DateTime? id(IcalComponent event, CalendarZones zones) {
-    final recurrence = event.property('RECURRENCE-ID');
-    return recurrence == null ? null : zones.date(recurrence, local).instant();
-  }
-
   final imported = <DateTime?, IcalComponent>{};
   for (final event in incoming.components('VEVENT')) {
-    final key = id(event, updatedZones);
+    final key = updatedZones.recurrence(event, local);
     if (imported.containsKey(key)) {
       throw const FormatException('Duplicate recurrence ID');
     }
@@ -148,7 +143,7 @@ IcalComponent mergeImportedCalendar(
       children.add(node);
       continue;
     }
-    final update = imported.remove(id(node, zones));
+    final update = imported.remove(zones.recurrence(node, local));
     if (update == null || compareEventRevision(update, node) < 0) {
       children.add(node);
       continue;
@@ -159,17 +154,7 @@ IcalComponent mergeImportedCalendar(
         if (property.name != 'UID' && property.name != 'RECURRENCE-ID')
           property.name,
     });
-    final alarms = node
-        .components('VALARM')
-        .map((alarm) => alarm.serialize())
-        .toSet();
-    children.add(
-      merged.withChildren([
-        ...merged.children,
-        for (final alarm in update.components('VALARM'))
-          if (alarms.add(alarm.serialize())) alarm,
-      ]),
-    );
+    children.add(withNewAlarms(merged, update.components('VALARM')));
   }
   return mergeInvitationZones(
     current.withChildren([...children, ...imported.values]),

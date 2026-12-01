@@ -1,5 +1,7 @@
 import 'package:timezone/timezone.dart' as tz;
 
+import 'calendar_zones.dart';
+
 DateTime dayOf(DateTime value) =>
     DateTime.utc(value.year, value.month, value.day);
 
@@ -11,6 +13,11 @@ DateTime wallClock(DateTime value) => DateTime.utc(
   value.minute,
   value.second,
 );
+
+DateTime wallIn(DateTime instant, tz.Location zone) =>
+    wallClock(tz.TZDateTime.from(instant, zone));
+
+int daysInMonth(int year, int month) => DateTime.utc(year, month + 1, 0).day;
 
 DateTime shiftDays(DateTime day, int days) =>
     DateTime.utc(day.year, day.month, day.day + days);
@@ -93,6 +100,15 @@ const _windowsZones = {
   'new zealand standard time': 'Pacific/Auckland',
 };
 
+String icalDateValue(DateTime date, {bool allDay = false, bool utc = false}) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  final day =
+      '${date.year.toString().padLeft(4, '0')}${two(date.month)}${two(date.day)}';
+  return allDay
+      ? day
+      : '${day}T${two(date.hour)}${two(date.minute)}${two(date.second)}${utc ? 'Z' : ''}';
+}
+
 class IcalDate {
   const IcalDate(this.wall, this.zone, {required this.allDay});
 
@@ -101,7 +117,7 @@ class IcalDate {
     tz.Location local, {
     String? tzid,
     bool? dateOnly,
-    tz.Location? namedZone,
+    CalendarZones? zones,
   }) {
     final date = dateOnly ?? raw.length == 8;
     final match = (date ? _datePattern : _timePattern).firstMatch(raw);
@@ -126,11 +142,14 @@ class IcalDate {
         wall.second != second) {
       throw const FormatException('Invalid iCalendar date');
     }
-    final zone = !date && raw.endsWith('Z')
-        ? tz.UTC
-        : tzid == null
-        ? local
-        : namedZone ?? resolveCalendarZone(tzid) ?? local;
+    final zone =
+        zoneFor(
+          tzid,
+          local: local,
+          utc: !date && raw.endsWith('Z'),
+          zones: zones,
+        ) ??
+        local;
     return IcalDate(wall, zone, allDay: date);
   }
 
@@ -145,6 +164,9 @@ class IcalDate {
 
   IcalDate at(DateTime wall) => IcalDate(wall, zone, allDay: allDay);
 
+  IcalDate atInstant(DateTime instant) =>
+      at(allDay ? instant.toUtc() : wallIn(instant, zone));
+
   DateTime? instant({bool omitGap = false}) {
     if (allDay || zone == tz.UTC) return wall;
     final earlier = zone
@@ -157,7 +179,7 @@ class IcalDate {
       for (final offset in {earlier, later}) wall.subtract(offset),
     ]..sort();
     for (final instant in possibles) {
-      if (wallClock(tz.TZDateTime.from(instant, zone)) == wall) return instant;
+      if (wallIn(instant, zone) == wall) return instant;
     }
     // RFC 5545 uses the pre-transition offset for an explicit time in a gap.
     return omitGap ? null : wall.subtract(earlier);
