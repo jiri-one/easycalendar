@@ -1,6 +1,8 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calendar.dart';
+import '../l10n/app_localizations.dart';
 import 'month_event_text.dart';
 import 'presentation.dart';
 
@@ -60,17 +62,48 @@ class EventDetails extends StatelessWidget {
     super.key,
     this.onEdit,
     this.onExport,
+    this.onDelete,
+    this.keyboard = false,
   });
 
   final CalendarEvent event;
   final DateTime today;
   final ValueChanged<CalendarEvent>? onEdit;
   final ValueChanged<CalendarEvent>? onExport;
+  final ValueChanged<CalendarEvent>? onDelete;
+  // Opened from the keyboard, so Enter goes on to the editor.
+  final bool keyboard;
 
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
     final l10n = dates.l10n;
+    final editable =
+        !event.calendar.readOnly && event.source?.uid != null && onEdit != null;
+    final delete = onDelete;
+    return CallbackShortcuts(
+      bindings: {
+        if (editable && delete != null)
+          const SingleActivator(LogicalKeyboardKey.delete): () {
+            Navigator.pop(context);
+            delete(event);
+          },
+      },
+      // Keeps the focus inside the popover, so its keys work after a click too.
+      child: Focus(
+        autofocus: !(keyboard && editable),
+        skipTraversal: true,
+        child: _content(context, dates, l10n, editable),
+      ),
+    );
+  }
+
+  Widget _content(
+    BuildContext context,
+    Dates dates,
+    AppLocalizations l10n,
+    bool editable,
+  ) {
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(22, 16, 16, 20),
       child: Column(
@@ -125,16 +158,15 @@ class EventDetails extends StatelessWidget {
             const SizedBox(height: 12),
             _Detail(Icons.lock_outline, l10n.calendar, l10n.readOnlyEvent),
           ],
-          if (event.source case final source?) ...[
+          if (event.source != null) ...[
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (!event.calendar.readOnly &&
-                    source.uid != null &&
-                    onEdit != null)
+                if (editable)
                   OutlinedButton.icon(
+                    autofocus: keyboard,
                     onPressed: () {
                       Navigator.pop(context);
                       onEdit!(event);
@@ -187,11 +219,15 @@ class EventRow extends StatelessWidget {
     super.key,
     required this.onPressed,
     this.showEnd = false,
+    this.focusNode,
+    this.autofocus = false,
   });
 
   final CalendarEvent event;
   final VoidCallback onPressed;
   final bool showEnd;
+  final FocusNode? focusNode;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -200,6 +236,8 @@ class EventRow extends StatelessWidget {
     final end = dates.time(event.end);
     return TextButton(
       onPressed: onPressed,
+      focusNode: focusNode,
+      autofocus: autofocus,
       style: TextButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         shape: const RoundedRectangleBorder(),
@@ -251,6 +289,7 @@ class EventChip extends StatelessWidget {
     this.vertical = false,
     this.canDrag = false,
     this.monthLabel,
+    this.focusNode,
   });
 
   final CalendarEvent event;
@@ -260,6 +299,7 @@ class EventChip extends StatelessWidget {
   final bool vertical;
   final bool canDrag;
   final Widget? monthLabel;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -278,105 +318,112 @@ class EventChip extends StatelessWidget {
       excludeSemantics: true,
       button: true,
       onTap: () => onTap(context, event),
-      child: TextButton(
-        onPressed: () => onTap(context, event),
-        style: TextButton.styleFrom(
-          backgroundColor: bar ? wash : Colors.white,
-          side: bar ? const BorderSide(color: ink) : BorderSide.none,
-          minimumSize: Size.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: EdgeInsets.symmetric(
-            horizontal: vertical ? 5 : MonthChipMeasurements.padding,
-            vertical: vertical ? 3 : 0,
-          ),
-          alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
-          textStyle: controlText(context, 13, FontWeight.w600),
-        ),
-        child:
-            monthLabel ??
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final marker =
-                    constraints.maxWidth >=
-                    scaledExtent(
-                      context,
-                      22.0 + 8 * event.calendar.markerText.runes.length,
-                    );
-                final textHeight = MediaQuery.textScalerOf(context).scale(13);
-                if (vertical) {
-                  final twoLines = constraints.maxHeight >= textHeight * 3.1;
-                  final titleLines =
-                      (constraints.maxHeight ~/ (textHeight * 1.3) - 1).clamp(
-                        1,
-                        3,
+      // A chip has almost no padding, so its focus ring goes round the chip, not its text.
+      child: FocusOutlineWhenFocused(
+        child: TextButton(
+          onPressed: () => onTap(context, event),
+          focusNode: focusNode,
+          style:
+              TextButton.styleFrom(
+                backgroundColor: bar ? wash : Colors.white,
+                side: bar ? const BorderSide(color: ink) : BorderSide.none,
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: EdgeInsets.symmetric(
+                  horizontal: vertical ? 5 : MonthChipMeasurements.padding,
+                  vertical: vertical ? 3 : 0,
+                ),
+                alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
+                textStyle: controlText(context, 13, FontWeight.w600),
+              ).copyWith(
+                foregroundBuilder: (_, _, child) => child ?? const SizedBox(),
+              ),
+          child:
+              monthLabel ??
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final marker =
+                      constraints.maxWidth >=
+                      scaledExtent(
+                        context,
+                        22.0 + 8 * event.calendar.markerText.runes.length,
                       );
-                  final firstLine = Row(
+                  final textHeight = MediaQuery.textScalerOf(context).scale(13);
+                  if (vertical) {
+                    final twoLines = constraints.maxHeight >= textHeight * 3.1;
+                    final titleLines =
+                        (constraints.maxHeight ~/ (textHeight * 1.3) - 1).clamp(
+                          1,
+                          3,
+                        );
+                    final firstLine = Row(
+                      children: [
+                        if (marker) ...[
+                          CalendarMarker(event.calendar, size: 7),
+                          const SizedBox(width: 4),
+                        ],
+                        Expanded(
+                          child: Text(
+                            twoLines ? time : title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    );
+                    return twoLines
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              firstLine,
+                              Text(
+                                title,
+                                maxLines: titleLines,
+                                style: const TextStyle(height: 1.22),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          )
+                        : firstLine;
+                  }
+                  final compact =
+                      constraints.maxWidth <
+                      scaledExtent(context, MonthChipMeasurements.compactWidth);
+                  return Row(
                     children: [
                       if (marker) ...[
                         CalendarMarker(event.calendar, size: 7),
-                        const SizedBox(width: 4),
+                        SizedBox(width: compact ? 3 : 5),
                       ],
+                      if (showTime &&
+                          constraints.maxWidth > scaledExtent(context, 120))
+                        Padding(
+                          padding: const EdgeInsets.only(right: 5),
+                          child: Text(
+                            time,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w500,
+                              color: secondaryInk,
+                            ),
+                          ),
+                        ),
                       Expanded(
                         child: Text(
-                          twoLines ? time : title,
+                          title,
                           maxLines: 1,
+                          softWrap: false,
                           overflow: TextOverflow.ellipsis,
+                          style: compact
+                              ? const TextStyle(fontSize: 12, height: 1.12)
+                              : null,
                         ),
                       ),
                     ],
                   );
-                  return twoLines
-                      ? Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            firstLine,
-                            Text(
-                              title,
-                              maxLines: titleLines,
-                              style: const TextStyle(height: 1.22),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        )
-                      : firstLine;
-                }
-                final compact =
-                    constraints.maxWidth <
-                    scaledExtent(context, MonthChipMeasurements.compactWidth);
-                return Row(
-                  children: [
-                    if (marker) ...[
-                      CalendarMarker(event.calendar, size: 7),
-                      SizedBox(width: compact ? 3 : 5),
-                    ],
-                    if (showTime &&
-                        constraints.maxWidth > scaledExtent(context, 120))
-                      Padding(
-                        padding: const EdgeInsets.only(right: 5),
-                        child: Text(
-                          time,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w500,
-                            color: secondaryInk,
-                          ),
-                        ),
-                      ),
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: compact
-                            ? const TextStyle(fontSize: 12, height: 1.12)
-                            : null,
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
+                },
+              ),
+        ),
       ),
     );
     final chip = calendarTooltip(tooltip, announce: false, child: button);

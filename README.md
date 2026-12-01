@@ -16,6 +16,10 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 - Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. Use F8 to create, rename, recolor and show or hide calendars.
 - Accept, tentatively accept or decline meeting invitations. Settings let you add attendee aliases and deliver replies by SMTP, compose a draft in the system mail app, or save an iTIP file. SMTP credentials use the desktop Secret Service. Certificate pins are available for loopback SMTP servers.
 
+## Keyboard
+
+The arrows pick a day, and a half hour in the week view. Shift extends the selection, and Enter creates an event in it. Tab and Shift+Tab move through the events of the shown month or week, and ↑ and ↓ move through the agenda. Enter opens the focused event, and Enter again edits it. Delete deletes it, and Esc returns to the day. Ctrl+F opens the chosen search result, Ctrl+G goes to a date, and Ctrl+Z undoes a deletion or move. Esc closes dialogs and asks before discarding an edited event, and Ctrl+Enter saves it. Ctrl+? lists all shortcuts.
+
 ## Build and run
 
 Use Flutter 3.50 or later with Linux desktop support, a C++ toolchain, CMake, Ninja, GTK 3 development files, SQLite, libsecret development files and a running Secret Service such as GNOME Keyring.

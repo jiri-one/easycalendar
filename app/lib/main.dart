@@ -69,6 +69,20 @@ void _closeTopRoute() {
   }
 }
 
+// Esc reaches no dialog action while nothing in an editing dialog has the focus.
+KeyEventResult _dismissDialog(FocusNode _, KeyEvent event) {
+  final focused = FocusManager.instance.primaryFocus?.context;
+  if (event is! KeyDownEvent ||
+      event.logicalKey != LogicalKeyboardKey.escape ||
+      focused == null) {
+    return KeyEventResult.ignored;
+  }
+  final route = ModalRoute.of(focused);
+  if (route is! PopupRoute || !route.isCurrent) return KeyEventResult.ignored;
+  unawaited(route.navigator!.maybePop());
+  return KeyEventResult.handled;
+}
+
 class EasyCalendarApp extends StatelessWidget {
   const EasyCalendarApp({
     super.key,
@@ -117,7 +131,7 @@ class EasyCalendarApp extends StatelessWidget {
     final family = preferences.fontFamily;
     final points = family == null ? desktop.points : preferences.fontPoints;
     final factor = points * (96 / 72) / 14 * desktop.textScale;
-    return MaterialApp(
+    final app = MaterialApp(
       navigatorKey: _navigator,
       debugShowCheckedModeBanner: false,
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
@@ -160,6 +174,12 @@ class EasyCalendarApp extends StatelessWidget {
         ),
       ),
       home: home,
+    );
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _dismissDialog,
+      child: app,
     );
   }
 }

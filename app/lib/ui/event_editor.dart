@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:timezone/timezone.dart' as tz;
 
@@ -194,6 +197,7 @@ class _EventEditorState extends State<EventEditor> {
   final _endTime = TextEditingController();
   late final _RepeatFields _repeat;
   bool _initialized = false;
+  late final List<String> _initialText;
   late bool _allDay = widget.initial.times.allDay;
   late Uri _calendar = widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
@@ -220,19 +224,75 @@ class _EventEditorState extends State<EventEditor> {
       times.allDay ? DateTime.utc(2000, 1, 1, 10) : times.end,
     );
     _repeat = _RepeatFields(widget.initial.rule, times, widget.zone, _dates);
+    _initialText = [for (final field in _fields) field.text];
+  }
+
+  List<TextEditingController> get _fields => [
+    _title,
+    _location,
+    _notes,
+    _startDate,
+    _endDate,
+    _startTime,
+    _endTime,
+  ];
+
+  // A new event is unsaved as soon as it has a title, even one typed in quick add.
+  bool get _unsaved =>
+      (widget.delete == null && _title.text.trim().isNotEmpty) ||
+      _allDay != widget.initial.times.allDay ||
+      _calendar != widget.initial.calendar ||
+      _alarmsEdited ||
+      _repeat._edited ||
+      [for (final (i, field) in _fields.indexed) field.text != _initialText[i]]
+          .any((changed) => changed);
+
+  void _close() {
+    if (_busy) return;
+    if (!_unsaved) {
+      Navigator.pop(context);
+      return;
+    }
+    unawaited(_confirmDiscard());
+  }
+
+  Future<void> _confirmDiscard() async {
+    final l = AppLocalizations.of(context);
+    final discard = await editDialog<bool>(
+      context,
+      Builder(
+        builder: (dialog) => editorPanel(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                l.discardEdits,
+                style: Theme.of(dialog).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text(l.discardChanges),
+              ),
+              const SizedBox(height: 5),
+              FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(dialog, false),
+                child: Text(l.keepEditing),
+              ),
+            ],
+          ),
+          width: 455,
+        ),
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
   }
 
   @override
   void dispose() {
-    for (final controller in [
-      _title,
-      _location,
-      _notes,
-      _startDate,
-      _endDate,
-      _startTime,
-      _endTime,
-    ]) {
+    for (final controller in _fields) {
       controller.dispose();
     }
     _repeat.dispose();
@@ -373,142 +433,161 @@ class _EventEditorState extends State<EventEditor> {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    // Esc and Ctrl+W ask before unsaved changes are lost; Cancel discards them directly.
     return PopScope(
-      canPop: !_busy,
-      child: editorPanel(
-        Material(
-          color: Colors.white,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.delete == null ? l.newEvent : l.editEvent,
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 3),
-              Flexible(
-                child: SingleChildScrollView(
-                  primary: true,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(1, 12, 12, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (widget.participants) ...[
-                          Text(l.participantsNotice),
-                          const SizedBox(height: 12),
-                        ],
-                        _field(_title, l.eventTitleField, autofocus: true),
-                        const SizedBox(height: 10),
-                        _field(_location, l.location),
-                        const SizedBox(height: 10),
-                        _calendarField(
-                          l,
-                          _calendar,
-                          widget.calendars,
-                          _busy
-                              ? null
-                              : (calendar) =>
-                                    setState(() => _calendar = calendar),
-                        ),
-                        const SizedBox(height: 8),
-                        CalendarToggleTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(l.allDay),
-                          value: _allDay,
-                          onChanged: _busy ? null : _switchAllDay,
-                        ),
-                        _dateRow(
-                          _startDate,
-                          _startTime,
-                          l.startDate,
-                          l.startTime,
-                        ),
-                        const SizedBox(height: 10),
-                        _dateRow(_endDate, _endTime, l.endDate, l.endTime),
-                        if ((widget.initial.times.utc
-                                ? 'UTC'
-                                : widget.initial.times.tzid)
-                            case final zone? when !_allDay) ...[
-                          const SizedBox(height: 6),
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+              unawaited(_save()),
+          const SingleActivator(
+            LogicalKeyboardKey.numpadEnter,
+            control: true,
+          ): () =>
+              unawaited(_save()),
+          const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+              unawaited(_save()),
+        },
+        child: editorPanel(
+          Material(
+            color: Colors.white,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  widget.delete == null ? l.newEvent : l.editEvent,
+                  style: Theme.of(context).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 3),
+                Flexible(
+                  child: SingleChildScrollView(
+                    primary: true,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(1, 12, 12, 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (widget.participants) ...[
+                            Text(l.participantsNotice),
+                            const SizedBox(height: 12),
+                          ],
+                          _field(_title, l.eventTitleField, autofocus: true),
+                          const SizedBox(height: 10),
+                          _field(_location, l.location),
+                          const SizedBox(height: 10),
+                          _calendarField(
+                            l,
+                            _calendar,
+                            widget.calendars,
+                            _busy
+                                ? null
+                                : (calendar) =>
+                                      setState(() => _calendar = calendar),
+                          ),
+                          const SizedBox(height: 8),
+                          CalendarToggleTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(l.allDay),
+                            value: _allDay,
+                            onChanged: _busy ? null : _switchAllDay,
+                          ),
+                          _dateRow(
+                            _startDate,
+                            _startTime,
+                            l.startDate,
+                            l.startTime,
+                          ),
+                          const SizedBox(height: 10),
+                          _dateRow(_endDate, _endTime, l.endDate, l.endTime),
+                          if ((widget.initial.times.utc
+                                  ? 'UTC'
+                                  : widget.initial.times.tzid)
+                              case final zone? when !_allDay) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              zone,
+                              style: const TextStyle(color: secondaryInk),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          _repeat.build(
+                            context,
+                            _busy ? null : () => setState(() {}),
+                          ),
+                          const Divider(height: 26),
                           Text(
-                            zone,
-                            style: const TextStyle(color: secondaryInk),
+                            l.reminders,
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
+                          const SizedBox(height: 6),
+                          IgnorePointer(
+                            ignoring: _busy,
+                            child: ReminderList(
+                              _alarms,
+                              allDay: _allDay,
+                              onChanged: (alarms) => setState(() {
+                                _alarms = alarms;
+                                _alarmsEdited = true;
+                              }),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _field(_notes, l.notes, lines: 3),
+                          const SizedBox(height: 4),
                         ],
-                        const SizedBox(height: 16),
-                        _repeat.build(
-                          context,
-                          _busy ? null : () => setState(() {}),
-                        ),
-                        const Divider(height: 26),
-                        Text(
-                          l.reminders,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 6),
-                        IgnorePointer(
-                          ignoring: _busy,
-                          child: ReminderList(
-                            _alarms,
-                            allDay: _allDay,
-                            onChanged: (alarms) => setState(() {
-                              _alarms = alarms;
-                              _alarmsEdited = true;
-                            }),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        _field(_notes, l.notes, lines: 3),
-                        const SizedBox(height: 4),
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const Divider(height: 1),
-              if (_error case final error?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    error,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                const Divider(height: 1),
+                if (_error case final error?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(
+                      error,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 8,
+                  children: [
+                    if (widget.delete case final delete?)
+                      OutlinedButton.icon(
+                        onPressed: _busy || _needsSync
+                            ? null
+                            : () => _run(delete),
+                        icon: const Icon(Icons.delete_outline),
+                        label: Text(l.deleteEvent),
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => Navigator.pop(context),
+                          child: Text(l.cancel),
+                        ),
+                        FilledButton(
+                          onPressed: _busy || _needsSync ? null : _save,
+                          child: Text(l.done),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                runSpacing: 8,
-                children: [
-                  if (widget.delete case final delete?)
-                    OutlinedButton.icon(
-                      onPressed: _busy || _needsSync
-                          ? null
-                          : () => _run(delete),
-                      icon: const Icon(Icons.delete_outline),
-                      label: Text(l.deleteEvent),
-                    )
-                  else
-                    const SizedBox.shrink(),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: _busy ? null : () => Navigator.pop(context),
-                        child: Text(l.cancel),
-                      ),
-                      FilledButton(
-                        onPressed: _busy || _needsSync ? null : _save,
-                        child: Text(l.done),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -6,12 +6,20 @@ import '../core/event_edit.dart';
 import '../l10n/app_localizations.dart';
 import 'presentation.dart';
 
+// Esc closes it as Cancel does, even from a text field, while a click outside must not.
 Future<T?> editDialog<T>(BuildContext context, Widget child) =>
     showGeneralDialog<T>(
       context: context,
       barrierColor: const Color(0x35000000),
       transitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => child,
+      pageBuilder: (dialog, _, _) => Actions(
+        actions: {
+          DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (_) => Navigator.maybePop(dialog),
+          ),
+        },
+        child: child,
+      ),
     );
 
 Widget editorPanel(Widget child, {double width = 590}) => Center(

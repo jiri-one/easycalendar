@@ -1049,6 +1049,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Servis vozidla').hitTestable().last);
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<EventDetails>(find.byType(EventDetails)).event.title,
+      'Servis vozidla',
+    );
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(EventDetails), findsNothing);
     expect(find.text('Pá 30'), findsOneWidget);
     expect(hourTick('11:00').hitTestable(), findsOneWidget);
   });
@@ -2684,6 +2690,11 @@ void main() {
       await _shot(tester, 'search');
       await tester.tap(result);
       await tester.pumpAndSettle();
+      final details = tester.widget<EventDetails>(find.byType(EventDetails));
+      expect(details.event.title, 'Prohlídka hvězdárny');
+      expect(details.keyboard, isFalse);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(find.byType(EventDetails), findsNothing);
       expect(find.text('Říjen 2026'), findsNWidgets(2));
       await _press(tester, LogicalKeyboardKey.home);
       expect(find.text('Září 2026'), findsNWidgets(2));
@@ -4020,8 +4031,11 @@ void main() {
     await dismiss();
 
     await selectView(tester, LogicalKeyboardKey.digit2);
-    await _press(tester, LogicalKeyboardKey.enter);
-    expect(quickAdd, findsNothing);
+    final slot = await enter();
+    expect(slot.allDay, isFalse);
+    expect(slot.start, DateTime.utc(2026, 11, 30, 14, 30));
+    expect(slot.end, DateTime.utc(2026, 11, 30, 15));
+    await dismiss();
     await selectView(tester, LogicalKeyboardKey.digit1);
 
     await tester.tap(
@@ -4054,6 +4068,478 @@ void main() {
     await _press(tester, LogicalKeyboardKey.enter);
     expect(find.byType(QuickAdd), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  String? focusedEvent() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context?.findAncestorWidgetOfExactType<EventChip>()?.event.title ??
+        context?.findAncestorWidgetOfExactType<EventRow>()?.event.title;
+  }
+
+  bool focusedOn(Finder target) {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context != null &&
+        find
+            .descendant(
+              of: find.byElementPredicate((element) => element == context),
+              matching: target,
+            )
+            .evaluate()
+            .isNotEmpty;
+  }
+
+  String? focusLabel() => FocusManager.instance.primaryFocus?.debugLabel;
+
+  bool buttonFocused(String label) {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context != null &&
+        find
+            .descendant(
+              of: find.ancestor(
+                of: find.text(label),
+                matching: find.byWidgetPredicate(
+                  (widget) => widget is ButtonStyleButton,
+                ),
+              ),
+              matching: find.byElementPredicate(
+                (element) => element == context,
+              ),
+            )
+            .evaluate()
+            .isNotEmpty;
+  }
+
+  Future<void> submit(WidgetTester tester) async {
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> shiftPress(WidgetTester tester, LogicalKeyboardKey key) =>
+      _press(tester, key, modifier: LogicalKeyboardKey.shiftLeft);
+
+  Finder markedMonthCell() => find.descendant(
+    of: find.byType(MonthView),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is DecoratedBox &&
+          widget.decoration is BoxDecoration &&
+          (widget.decoration as BoxDecoration).color == rule,
+    ),
+  );
+
+  List<String?> markedMonthDays(WidgetTester tester) => [
+    for (final text in tester.widgetList<Text>(
+      find.descendant(of: markedMonthCell(), matching: find.byType(Text)),
+    ))
+      text.data,
+  ];
+
+  Future<void> paintFeedback(
+    WidgetTester tester, {
+    CalendarEditing? editing,
+    Size size = const Size(1440, 900),
+    ValueNotifier<CalendarPreferences>? preferences,
+    CalendarSnapshot? sample,
+  }) async {
+    await _size(tester, size);
+    await _paint(
+      tester,
+      screen(
+        sample: sample ?? _monthFeedback(),
+        editing: editing,
+        now: DateTime.utc(2026, 11, 30, 13, 30),
+      ),
+      locale: const Locale('en'),
+      desktop: feedbackDesktop,
+      preferences: preferences,
+    );
+  }
+
+  testWidgets('Tab walks the month events and Enter opens them for editing', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    final details = find.byType(EventDetails);
+
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Tankování');
+    expect(markedMonthDays(tester), ['30']);
+    await _shot(tester, 'keyboard-month-event');
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Kombucha');
+    expect(markedMonthDays(tester), ['6']);
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Skulkyho narozeniny');
+    await shiftPress(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Kombucha');
+    expect(markedMonthDays(tester), ['6']);
+
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(tester.widget<EventDetails>(details).event.title, 'Kombucha');
+    expect(tester.widget<EventDetails>(details).keyboard, isTrue);
+    expect(buttonFocused('Edit event'), isTrue);
+    await _shot(tester, 'keyboard-month-details');
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(find.byType(EventEditor), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(EventEditor), findsNothing);
+    expect(focusedEvent(), 'Kombucha');
+
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(focusedEvent(), isNull);
+    expect(focusLabel(), 'calendar');
+    expect(markedMonthDays(tester), ['6']);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(markedMonthDays(tester), ['7']);
+    await shiftPress(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Kombucha');
+    expect(markedMonthDays(tester), ['6']);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(focusLabel(), 'calendar');
+    expect(markedMonthDays(tester), ['13']);
+
+    await tester.tap(chip('Tankování'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<EventDetails>(details).keyboard, isFalse);
+    expect(buttonFocused('Edit event'), isFalse);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(details, findsNothing);
+  });
+
+  testWidgets('Shift and the arrows select month days for a new event', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    final quickAdd = find.byType(QuickAdd);
+    await shiftPress(tester, LogicalKeyboardKey.arrowLeft);
+    await shiftPress(tester, LogicalKeyboardKey.arrowLeft);
+    expect(markedMonthDays(tester), unorderedEquals(['28', '29', '30']));
+    await _shot(tester, 'keyboard-month-range');
+    await _press(tester, LogicalKeyboardKey.enter);
+    final times = tester.widget<QuickAdd>(quickAdd).draft.times;
+    expect(times.allDay, isTrue);
+    expect(times.start, DateTime.utc(2026, 11, 28));
+    expect(times.end, DateTime.utc(2026, 12, 1));
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(quickAdd, findsNothing);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(markedMonthDays(tester), ['28']);
+    await shiftPress(tester, LogicalKeyboardKey.arrowUp);
+    expect(markedMonthDays(tester), hasLength(8));
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(markedMonthDays(tester), ['28']);
+  });
+
+  testWidgets('Tab never stops on grid days or mini calendar days', (
+    tester,
+  ) async {
+    await paintFeedback(
+      tester,
+      sample: CalendarSnapshot(_monthFeedback().calendars, const []),
+    );
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusLabel(), isNot('calendar'));
+    await _shot(tester, 'keyboard-header-focus');
+    final visited = <Element>[];
+    for (var i = 0; i < 40; i++) {
+      final context = FocusManager.instance.primaryFocus!.context! as Element;
+      expect(
+        context.findAncestorWidgetOfExactType<ExcludeFocusTraversal>(),
+        isNull,
+      );
+      expect(
+        find.ancestor(
+          of: find.byElementPredicate((element) => element == context),
+          matching: find.byType(MonthView),
+        ),
+        findsNothing,
+      );
+      visited.add(context);
+      await _press(tester, LogicalKeyboardKey.tab);
+    }
+    expect(visited.toSet().length, lessThan(25));
+  });
+
+  testWidgets('Delete stages the focused event and Ctrl+Z restores it', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    await control(tester, LogicalKeyboardKey.keyG);
+    await tester.enterText(find.byType(TextField), '2026-11-12');
+    await submit(tester);
+    expect(markedMonthDays(tester), ['12']);
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Skulkyho narozeniny');
+
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(find.text('Event deleted'), findsOneWidget);
+    expect(chip('Skulkyho narozeniny'), findsNothing);
+    expect(focusLabel(), 'calendar');
+    await control(tester, LogicalKeyboardKey.keyZ);
+    expect(find.text('Event deleted'), findsNothing);
+    expect(chip('Skulkyho narozeniny'), findsOneWidget);
+
+    await _press(tester, LogicalKeyboardKey.tab);
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Kombucha');
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(find.text('Delete multiple events?'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.text('Delete multiple events?'), findsNothing);
+    expect(find.text('Event deleted'), findsNothing);
+    expect(focusedEvent(), 'Kombucha');
+
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(find.byType(EventDetails), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(find.byType(EventDetails), findsNothing);
+    await tester.tap(find.text('Only this event'));
+    await tester.pumpAndSettle();
+    expect(find.text('Event deleted'), findsOneWidget);
+    await control(tester, LogicalKeyboardKey.keyZ);
+    expect(find.text('Event deleted'), findsNothing);
+  });
+
+  testWidgets('Tab reaches hidden month events through +N', (tester) async {
+    final prefs = ValueNotifier(const CalendarPreferences({'monthZoom': '1'}));
+    addTearDown(prefs.dispose);
+    await paintFeedback(
+      tester,
+      size: const Size(1000, 620),
+      preferences: prefs,
+      sample: _phase6bSample(crowdedToday: true),
+    );
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Tankování');
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedOn(find.text('+2')), isTrue);
+    await _shot(tester, 'keyboard-month-more');
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(focusedEvent(), 'Tankování');
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    final hidden = focusedEvent();
+    expect(hidden, isIn(['Porada', 'Oběd']));
+    await _press(tester, LogicalKeyboardKey.enter);
+    final details = tester.widget<EventDetails>(find.byType(EventDetails).last);
+    expect(details.event.title, hidden);
+    expect(details.keyboard, isTrue);
+  });
+
+  testWidgets('week arrows pick half hours, Shift extends them and Tab walks', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    final quickAdd = find.byType(QuickAdd);
+    Future<(DateTime, DateTime)> create() async {
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(quickAdd, findsOneWidget);
+      final times = tester.widget<QuickAdd>(quickAdd).draft.times;
+      expect(times.allDay, isFalse);
+      return (times.start, times.end);
+    }
+
+    Future<void> dismiss() async {
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(quickAdd, findsNothing);
+    }
+
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await shiftPress(tester, LogicalKeyboardKey.arrowDown);
+    await shiftPress(tester, LogicalKeyboardKey.arrowDown);
+    final selection = find.descendant(
+      of: find.byType(WeekView),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ColoredBox && widget.color == rule,
+      ),
+    );
+    expect(selection, findsOneWidget);
+    expect(
+      tester.getRect(selection).top,
+      closeTo(tester.getTopLeft(hourTick('15:00')).dy, 2),
+    );
+    expect(
+      tester.getRect(selection).height,
+      closeTo(
+        1.5 *
+            (tester.getTopLeft(hourTick('16:00')).dy -
+                tester.getTopLeft(hourTick('15:00')).dy),
+        2,
+      ),
+    );
+    await _shot(tester, 'keyboard-week-selection');
+    expect(await create(), (
+      DateTime.utc(2026, 11, 30, 15),
+      DateTime.utc(2026, 11, 30, 16, 30),
+    ));
+    await dismiss();
+
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(await create(), (
+      DateTime.utc(2026, 12, 1, 16),
+      DateTime.utc(2026, 12, 1, 16, 30),
+    ));
+    await dismiss();
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Kombucha');
+    expect(selection, findsNothing);
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Tankování');
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(focusLabel(), 'calendar');
+    expect(await create(), (
+      DateTime.utc(2026, 11, 30, 13, 30),
+      DateTime.utc(2026, 11, 30, 14),
+    ));
+    await dismiss();
+  });
+
+  testWidgets('agenda arrows move through events and Enter opens one', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    await selectView(tester, LogicalKeyboardKey.digit3);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(focusedEvent(), 'Tankování');
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(focusedEvent(), 'Kombucha');
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focusedEvent(), 'Prosincová schůzka');
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(focusedEvent(), 'Kombucha');
+    await _shot(tester, 'keyboard-agenda-event');
+    await _press(tester, LogicalKeyboardKey.enter);
+    final details = tester.widget<EventDetails>(find.byType(EventDetails));
+    expect(details.event.title, 'Kombucha');
+    expect(details.keyboard, isTrue);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(focusedEvent(), 'Kombucha');
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(focusLabel(), 'calendar');
+  });
+
+  testWidgets('search arrows choose a result and Enter opens its details', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    await control(tester, LogicalKeyboardKey.keyF);
+    await tester.enterText(find.byType(TextField), 'ov');
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const Key('calendar-search-panel'));
+    final rows = find.descendant(of: panel, matching: find.byType(TextButton));
+    expect(rows, findsNWidgets(3));
+    String title(int i) => tester
+        .widget<Text>(
+          find.descendant(
+            of: rows.at(i),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Text &&
+                  widget.style?.fontWeight == FontWeight.w800 &&
+                  widget.style?.height == null,
+            ),
+          ),
+        )
+        .data!;
+    bool active(int i) => tester
+        .widget<FocusOutline>(
+          find.ancestor(of: rows.at(i), matching: find.byType(FocusOutline)),
+        )
+        .enabled;
+    expect([for (var i = 0; i < 3; i++) active(i)], [true, false, false]);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect([for (var i = 0; i < 3; i++) active(i)], [false, true, false]);
+    await _shot(tester, 'keyboard-search');
+    final chosen = title(1);
+    await submit(tester);
+    expect(panel, findsNothing);
+    final details = tester.widget<EventDetails>(find.byType(EventDetails));
+    expect(details.event.title, chosen);
+    expect(details.keyboard, isTrue);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(EventDetails), findsNothing);
+    expect(focusedEvent(), chosen);
+  });
+
+  testWidgets('Ctrl+G jumps to a typed date and rejects an invalid one', (
+    tester,
+  ) async {
+    await paintFeedback(tester);
+    await control(tester, LogicalKeyboardKey.keyG);
+    final field = find.byType(TextField);
+    await tester.enterText(field, '31. 2. 2027');
+    await submit(tester);
+    expect(find.text('Enter a valid date'), findsOneWidget);
+    await tester.enterText(field, '14. 3. 2027');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid date'), findsNothing);
+    await submit(tester);
+    expect(field, findsNothing);
+    expect(tester.widget<Text>(periodTitle).data, startsWith('Březen'));
+    expect(markedMonthDays(tester), ['14']);
+    expect(focusLabel(), 'calendar');
+    await control(tester, LogicalKeyboardKey.keyG);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(field, findsNothing);
+  });
+
+  testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (
+    tester,
+  ) async {
+    final created = <EventDraft>[];
+    await paintFeedback(
+      tester,
+      editing: CalendarEditing(
+        create: (draft) async => created.add(draft),
+        update: (_, _, _, _) async {},
+        saveDefaults: (_, _) async {},
+      ),
+    );
+    final editor = find.byType(EventEditor);
+    final question = find.text('Discard your changes to this event?');
+    await control(tester, LogicalKeyboardKey.keyN);
+    await tester.tap(find.text('Edit Details'));
+    await tester.pumpAndSettle();
+    expect(editor, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(editor, findsNothing);
+
+    await control(tester, LogicalKeyboardKey.keyN);
+    await tester.enterText(find.byType(TextField), 'Dentist');
+    await tester.tap(find.text('Edit Details'));
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(question, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(question, findsNothing);
+    expect(editor, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(question, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(question, findsNothing);
+    expect(editor, findsOneWidget);
+    await _press(
+      tester,
+      LogicalKeyboardKey.enter,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    expect(editor, findsNothing);
+    expect(created.single.title, 'Dentist');
+
+    await control(tester, LogicalKeyboardKey.keyN);
+    await tester.enterText(find.byType(TextField), 'Gym');
+    await tester.tap(find.text('Edit Details'));
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.escape);
+    await tester.tap(find.text('Discard my changes'));
+    await tester.pumpAndSettle();
+    expect(editor, findsNothing);
+    expect(created, hasLength(1));
   });
 
   for (final (width, points) in [
@@ -4089,7 +4575,7 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 36);
+      expect(count, 52);
       expect(
         find.descendant(of: table, matching: find.byType(TextButton)),
         findsNothing,
@@ -4118,6 +4604,20 @@ void main() {
         'shortcuts-$tag',
         crop: find.byType(OutlinedPanel).last,
       );
+      final list = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(OutlinedPanel).last,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      if (list.maxScrollExtent > 0) {
+        await _press(tester, LogicalKeyboardKey.pageDown);
+        expect(list.pixels, greaterThan(0));
+      }
     });
   }
 }

@@ -133,7 +133,12 @@ class CalendarScreenState extends State<CalendarScreen> {
   Future<void> _preferenceWrites = Future.value();
   final _agenda = GlobalKey<AgendaViewState>();
   final _month = GlobalKey<MonthViewState>();
+  final _week = GlobalKey<WeekViewState>();
   final _calendarFocus = FocusNode(debugLabel: 'calendar');
+  final _eventFocus = FocusNode(debugLabel: 'event');
+  EventCursor? _cursor;
+  DateTime? _anchor;
+  List<CalendarEvent> _shown = const [];
   bool _agendaSaving = false;
   bool _usingFiles = false;
   Timer? _clock;
@@ -159,6 +164,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   @override
   void dispose() {
     _calendarFocus.dispose();
+    _eventFocus.dispose();
     _clock?.cancel();
     for (final pending in _pendingChanges) {
       pending.timer.cancel();
@@ -166,20 +172,70 @@ class CalendarScreenState extends State<CalendarScreen> {
     super.dispose();
   }
 
-  void _select(DateTime date, {DateTime? time, bool pick = false}) {
+  void _select(
+    DateTime date, {
+    DateTime? time,
+    bool pick = false,
+    DateTime? anchor,
+  }) {
+    final onEvent = _eventFocus.hasFocus;
     setState(() {
       _selected = date;
       _selectedTime = time;
       if (pick) _picked = date;
+      _anchor = anchor;
+      _cursor = null;
       _navigation++;
     });
     // A picked day takes the keyboard back from a focused button, so Enter creates on it.
-    if (pick) _calendarFocus.requestFocus();
+    if (pick || onEvent) _calendarFocus.requestFocus();
   }
 
   void _pick(DateTime date) => _select(date, pick: true);
 
   void _goToToday() => _select(_today);
+
+  DateTime get _slot {
+    if (_selectedTime case final time? when dayOf(time) == _selected) {
+      return _selected.add(
+        Duration(minutes: (time.hour * 60 + time.minute) ~/ 30 * 30),
+      );
+    }
+    final now = _now;
+    return _selected.add(
+      Duration(
+        minutes: _selected == _today
+            ? (now.hour * 60 + now.minute) ~/ 30 * 30
+            : 9 * 60,
+      ),
+    );
+  }
+
+  DateTime get _rangeEnd => _view == CalendarView.week ? _slot : _selected;
+
+  (DateTime, DateTime)? get _range {
+    if (_picked != _selected || _cursor != null) return null;
+    final anchor = _anchor;
+    if (_view == CalendarView.month) {
+      return anchor == null ? null : (anchor, _selected);
+    }
+    if (_view != CalendarView.week || _selectedTime == null) return null;
+    final slot = _slot;
+    final first = anchor == null || slot.isBefore(anchor) ? slot : anchor;
+    final last = anchor == null || anchor.isBefore(slot) ? slot : anchor;
+    return (first, last.add(const Duration(minutes: 30)));
+  }
+
+  void _stepSlot(int slots, {bool extend = false}) {
+    final slot = _slot;
+    final next = slot.add(Duration(minutes: 30 * slots));
+    _select(
+      _selected,
+      time: dayOf(next) == _selected ? next : slot,
+      pick: true,
+      anchor: extend ? _anchor ?? slot : null,
+    );
+  }
 
   GridZoom? get _activeZoom => switch (_view) {
     CalendarView.month => GridZoom.month,
@@ -237,7 +293,15 @@ class CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
-  void _setView(CalendarView view) => setState(() => _view = view);
+  void _setView(CalendarView view) {
+    if (_eventFocus.hasFocus) _calendarFocus.requestFocus();
+    setState(() {
+      _view = view;
+      _cursor = null;
+      _anchor = null;
+    });
+  }
+
   bool _sidebarFits(BuildContext context) =>
       MediaQuery.sizeOf(context).width >= scaledExtent(context, 820);
 
@@ -274,60 +338,230 @@ class CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
-  void _stepDay(int offset) {
-    if (_view == CalendarView.month) _pick(shiftDays(_selected, offset));
+  void _stepDay(int offset, {bool extend = false}) {
+    final anchor = extend ? _anchor ?? _rangeEnd : null;
+    switch (_view) {
+      case CalendarView.month:
+        _select(shiftDays(_selected, offset), pick: true, anchor: anchor);
+      case CalendarView.week:
+        _select(
+          shiftDays(_selected, offset),
+          time: _slot.add(Duration(days: offset)),
+          pick: true,
+          anchor: anchor,
+        );
+      case CalendarView.agenda:
+    }
+  }
+
+  List<EventCursor> get _stops =>
+      switch (_view) {
+        CalendarView.month => _month.currentState?.stops,
+        CalendarView.week => _week.currentState?.stops,
+        CalendarView.agenda => _agenda.currentState?.stops,
+      } ??
+      const [];
+
+  CalendarEvent? _eventAt(EventCursor? cursor) => cursor == null
+      ? null
+      : _shown.where((event) => eventKey(event) == cursor.key).firstOrNull;
+
+  // Tab wraps around, so it never leaves the grid; Esc returns to the day.
+  bool _moveCursor(int delta) {
+    final stops = _stops;
+    final onEvent = _eventFocus.hasPrimaryFocus;
+    if (stops.isEmpty) {
+      if (onEvent) _leaveEvent();
+      return onEvent;
+    }
+    final cursor = _cursor;
+    var index = onEvent && cursor != null ? stops.indexOf(cursor) : -1;
+    if (index >= 0) {
+      index = (index + delta) % stops.length;
+    } else {
+      final from = onEvent ? cursor?.day ?? _selected : _selected;
+      index = delta > 0
+          ? stops.indexWhere((stop) => !stop.day.isBefore(from))
+          : stops.lastIndexWhere((stop) => stop.day.isBefore(from));
+      if (index < 0) index = delta > 0 ? 0 : stops.length - 1;
+    }
+    _focusStop(stops[index]);
+    return true;
+  }
+
+  void _focusStop(EventCursor stop) {
+    final event = _eventAt(stop);
+    // A button that hands the node on keeps its focus ring, so the focus leaves it first.
+    _calendarFocus.requestFocus();
+    setState(() {
+      _cursor = stop;
+      _anchor = null;
+      // The agenda lists weeks from the selected day, so it keeps that day while the cursor moves.
+      if (_view != CalendarView.agenda) {
+        _selected = stop.day;
+        _picked = stop.day;
+      }
+      if (_view == CalendarView.week) _selectedTime = _slotOf(stop, event);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _cursor != stop) return;
+      if (_eventFocus.parent == null) {
+        _leaveEvent();
+        return;
+      }
+      _eventFocus.requestFocus();
+      if (_eventFocus.context case final chip? when chip.mounted) {
+        revealFocus(chip);
+      }
+    });
+  }
+
+  // The week slot follows the event, so the arrows go on from its start.
+  DateTime _slotOf(EventCursor stop, CalendarEvent? event) {
+    final from = event == null || event.allDay ? _slot : event.start;
+    if (dayOf(from) != stop.day && from != _slot) return stop.day;
+    return stop.day.add(
+      Duration(minutes: (from.hour * 60 + from.minute) ~/ 30 * 30),
+    );
+  }
+
+  void _leaveEvent() {
+    setState(() => _cursor = null);
+    if (ModalRoute.of(context)?.isCurrent ?? true) {
+      _calendarFocus.requestFocus();
+    }
   }
 
   // A focused button keeps Enter for itself, so the calendar only takes it when it has the focus.
   KeyEventResult _onCalendarKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent ||
-        !node.hasPrimaryFocus ||
-        (event.logicalKey != LogicalKeyboardKey.enter &&
-            event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
-        _view != CalendarView.month ||
+    final onDay = node.hasPrimaryFocus;
+    final onEvent = _eventFocus.hasPrimaryFocus;
+    final keyboard = HardwareKeyboard.instance;
+    if (event is KeyUpEvent ||
+        !onDay && !onEvent ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.tab) {
+      return _moveCursor(keyboard.isShiftPressed ? -1 : 1)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.escape && (onEvent || _anchor != null)) {
+      if (onEvent) {
+        _leaveEvent();
+      } else {
+        setState(() => _anchor = null);
+      }
+      return KeyEventResult.handled;
+    }
+    if (onEvent && key == LogicalKeyboardKey.delete) {
+      if (_eventAt(_cursor) case final focused?) unawaited(_delete(focused));
+      return KeyEventResult.handled;
+    }
+    if (!onDay ||
+        (key != LogicalKeyboardKey.enter &&
+            key != LogicalKeyboardKey.numpadEnter) ||
         widget.editing == null ||
         _writable.isEmpty) {
       return KeyEventResult.ignored;
     }
-    unawaited(_createOnSelected());
+    switch (_view) {
+      case CalendarView.month:
+        unawaited(_createOnSelected());
+      case CalendarView.week:
+        unawaited(_createOnSlot());
+      case CalendarView.agenda:
+        return KeyEventResult.ignored;
+    }
     return KeyEventResult.handled;
   }
 
   Future<void> _createOnSelected() async {
     final day = _selected;
-    _pick(day);
+    final end = _anchor ?? day;
+    _select(day, pick: true, anchor: _anchor);
     // Picking may scroll the grid in a post-frame callback, so the cell settles one frame later.
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
-    if (mounted && _selected == day) _month.currentState?.createOn(day);
+    if (mounted && _selected == day) _month.currentState?.createOn(day, end);
   }
 
-  void _openEvent(BuildContext anchor, CalendarEvent event) {
+  Future<void> _createOnSlot() async {
+    final slot = _slot;
+    _select(_selected, time: slot, pick: true, anchor: _anchor);
+    final (start, end) = _range!;
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted && _selectedTime == slot) {
+      _week.currentState?.createAt(start, end);
+    }
+  }
+
+  void _undoLast() {
+    final pending = _pendingChanges
+        .where((change) => !change.saving)
+        .lastOrNull;
+    if (pending != null) _undo(pending);
+  }
+
+  // Only the keyboard moves the focus into an event, so a click leaves the popover unfocused.
+  static bool _focusedWithin(BuildContext anchor) {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (focused == null || !anchor.mounted) return false;
+    var within = focused == anchor;
+    if (!within) {
+      focused.visitAncestorElements((element) {
+        within = element == anchor;
+        return !within;
+      });
+    }
+    return within;
+  }
+
+  Future<void> _openEvent(
+    BuildContext anchor,
+    CalendarEvent event, {
+    bool? keyboard,
+    Offset? location,
+  }) {
     final actions = widget.invitations;
     final invitation = actions == null || event.cancelled
         ? null
         : MeetingInvitation.fromEvent(event, actions.addresses);
     if (invitation == null) {
-      unawaited(
-        calendarPopover(
-          anchor,
-          EventDetails(
-            event,
-            _today,
-            onEdit: widget.editing == null ? null : _edit,
-            onExport: widget.exportCalendar == null ? null : _exportEvent,
-          ),
+      return calendarPopover<void>(
+        anchor,
+        EventDetails(
+          event,
+          _today,
+          onEdit: widget.editing == null ? null : _edit,
+          onExport: widget.exportCalendar == null ? null : _exportEvent,
+          onDelete: widget.editing == null
+              ? null
+              : (event) => unawaited(_delete(event)),
+          keyboard: keyboard ?? _focusedWithin(anchor),
         ),
+        location: location,
       );
-      return;
     }
-    unawaited(_openInvitation(invitation, anchor: anchor, event: event));
+    return _openInvitation(
+      invitation,
+      anchor: anchor,
+      event: event,
+      location: location,
+    );
   }
 
   Future<void> _openInvitation(
     MeetingInvitation message, {
     BuildContext? anchor,
     CalendarEvent? event,
+    Offset? location,
   }) async {
     final lookup = widget.invitations?.find;
     if (lookup == null) return;
@@ -358,7 +592,12 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
     final result = anchor == null
         ? await editDialog<InvitationWrite>(context, view)
-        : await calendarPopover<InvitationWrite>(anchor, view, width: 550);
+        : await calendarPopover<InvitationWrite>(
+            anchor,
+            view,
+            width: 550,
+            location: location,
+          );
     if (!mounted || result == null) return;
     await _offerReply(message, actions, result);
   }
@@ -692,14 +931,26 @@ class CalendarScreenState extends State<CalendarScreen> {
             }
             return true;
           },
-          delete: () async {
-            final scope = await _editScope(source, deleting: true);
-            if (scope == null || !mounted) return false;
-            return _stageEventDeletion(event, source, scope, editing);
-          },
+          delete: () => _delete(event),
         ),
       ),
     );
+  }
+
+  Future<bool> _delete(CalendarEvent event) async {
+    final source = event.source;
+    final editing = widget.editing;
+    if (event.calendar.readOnly ||
+        source == null ||
+        source.uid == null ||
+        editing == null) {
+      return false;
+    }
+    final scope = await _editScope(source, deleting: true);
+    if (scope == null || !mounted) return false;
+    final staged = await _stageEventDeletion(event, source, scope, editing);
+    if (staged && mounted && _cursor?.key == eventKey(event)) _leaveEvent();
+    return staged;
   }
 
   void _move(CalendarEvent event, DateTime when, {required bool dateOnly}) {
@@ -993,7 +1244,63 @@ class CalendarScreenState extends State<CalendarScreen> {
   }
 
   Future<void> _search() async {
-    final result = await showGeneralDialog<CalendarEvent>(
+    final chosen =
+        await showGeneralDialog<({CalendarEvent event, bool keyboard})>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: MaterialLocalizations.of(context)
+              .modalBarrierDismissLabel,
+          barrierColor: Colors.transparent,
+          transitionDuration: Duration.zero,
+          pageBuilder: (_, _, _) => Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 75, 18, 18),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 590,
+                  maxHeight: 520,
+                ),
+                child: OutlinedPanel(
+                  child: _Search(
+                    key: const Key('calendar-search-panel'),
+                    index: widget.index,
+                    today: _today,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+    if (!mounted || chosen == null) return;
+    final result = chosen.event;
+    final day = dayOf(result.start);
+    _select(day, time: result.allDay ? null : result.start, pick: true);
+    final stop = (day: day, key: eventKey(result));
+    setState(() => _cursor = stop);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    // A large calendar loads the period in the background, so the chip may come later.
+    final chip = _eventFocus.parent == null ? null : _eventFocus.context;
+    if (chip != null) _eventFocus.requestFocus();
+    await _openEvent(
+      chip ?? context,
+      result,
+      keyboard: chosen.keyboard,
+      location: chip == null
+          ? Offset((MediaQuery.sizeOf(context).width - 380) / 2, 71)
+          : null,
+    );
+    if (mounted &&
+        _cursor == stop &&
+        _eventFocus.parent != null &&
+        (ModalRoute.of(context)?.isCurrent ?? false)) {
+      _eventFocus.requestFocus();
+    }
+  }
+
+  Future<void> _goToDate() async {
+    final date = await showGeneralDialog<DateTime>(
       context: context,
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
@@ -1004,25 +1311,13 @@ class CalendarScreenState extends State<CalendarScreen> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 75, 18, 18),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 590, maxHeight: 520),
-            child: OutlinedPanel(
-              child: _Search(
-                key: const Key('calendar-search-panel'),
-                index: widget.index,
-                today: _today,
-              ),
-            ),
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: const OutlinedPanel(child: _DateJump()),
           ),
         ),
       ),
     );
-    if (mounted && result != null) {
-      _select(
-        dayOf(result.start),
-        time: result.allDay ? null : result.start,
-        pick: true,
-      );
-    }
+    if (mounted && date != null) _pick(date);
   }
 
   void _dialog(String title, Widget content) =>
@@ -1078,23 +1373,32 @@ class CalendarScreenState extends State<CalendarScreen> {
 
   void _showShortcuts(Dates dates) {
     final l = dates.l10n;
+    final editing = widget.editing != null;
     final entries = [
       (l.settings, 'Ctrl+,'),
       (l.menu, 'F10'),
       (l.sidebar, 'F9'),
       if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
       (l.sync, 'F5 / Ctrl+R'),
-      if (widget.editing != null) (l.newEvent, 'Ctrl+N'),
+      if (editing) (l.newEvent, 'Ctrl+N'),
       (l.close, 'Ctrl+Q / Ctrl+W'),
       (l.search, 'Ctrl+F'),
+      (l.goToDate, 'Ctrl+G'),
       (l.shortcuts, 'Ctrl+?'),
       (l.previous, 'Alt+← / Page Up'),
       (l.next, 'Alt+→ / Page Down'),
       (l.today, 'Alt+↓ / Ctrl+T / Home'),
       (l.changeViews, 'Ctrl+Page Up / Ctrl+Page Down'),
       ('${l.month} / ${l.week} / ${l.agenda}', 'Alt+1 / Alt+2 / Alt+3'),
-      (l.changeDays, '↑ ↓ ← →'),
-      if (widget.editing != null) (l.newEventOnDay, 'Enter'),
+      (l.changeDays, '← → ↑ ↓'),
+      (l.extendSelection, 'Shift+← → ↑ ↓'),
+      if (editing) (l.newEventOnDay, 'Enter'),
+      (l.nextEvent, 'Tab / Shift+Tab'),
+      (l.agendaEvents, '↑ ↓'),
+      (l.openEvent, 'Enter'),
+      if (editing) (l.deleteEvent, 'Delete'),
+      if (editing) (l.undoChange, 'Ctrl+Z'),
+      (l.leaveEvent, 'Esc'),
       (l.zoomCalendar, 'Ctrl+Scroll / Ctrl++ / Ctrl+−'),
       (l.resetCalendarZoom, 'Ctrl+0'),
     ];
@@ -1210,8 +1514,10 @@ class CalendarScreenState extends State<CalendarScreen> {
                 ),
               )
               .toList();
+    _shown = displayed;
     final editing = widget.editing != null;
     final canCreateOnGrid = editing && _writable.isNotEmpty;
+    final selection = _range;
     final view = switch (_view) {
       CalendarView.month => MonthView(
         key: _month,
@@ -1227,8 +1533,12 @@ class CalendarScreenState extends State<CalendarScreen> {
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
         onMove: editing ? _move : null,
+        cursor: _cursor,
+        cursorNode: _eventFocus,
+        range: selection,
       ),
       CalendarView.week => WeekView(
+        key: _week,
         first: first,
         selected: _selected,
         now: _now,
@@ -1240,6 +1550,9 @@ class CalendarScreenState extends State<CalendarScreen> {
         onEvent: _openEvent,
         onCreate: canCreateOnGrid ? _createOnGrid : null,
         onMove: editing ? _move : null,
+        cursor: _cursor,
+        cursorNode: _eventFocus,
+        selection: selection,
       ),
       CalendarView.agenda => AgendaView(
         key: _agenda,
@@ -1253,6 +1566,8 @@ class CalendarScreenState extends State<CalendarScreen> {
         onSelect: _select,
         events: displayed,
         onEvent: _openEvent,
+        cursor: _cursor,
+        cursorNode: _eventFocus,
       ),
     };
     final sidebarOpen = _sidebarOpen(context);
@@ -1292,6 +1607,11 @@ class CalendarScreenState extends State<CalendarScreen> {
         const SingleActivator(LogicalKeyboardKey.keyR, control: true):
             widget.sync,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _search,
+        const SingleActivator(LogicalKeyboardKey.keyG, control: true):
+            _goToDate,
+        if (editing)
+          const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+              _undoLast,
         const SingleActivator(
           LogicalKeyboardKey.slash,
           control: true,
@@ -1348,16 +1668,25 @@ class CalendarScreenState extends State<CalendarScreen> {
               _stepPeriod(-1),
           const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
               _stepPeriod(1),
-        },
-        if (_view == CalendarView.month) ...{
-          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-              _stepDay(-1),
-          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-              _stepDay(1),
-          const SingleActivator(LogicalKeyboardKey.arrowUp): () => _stepDay(-7),
+          const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+              _moveCursor(-1),
           const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-              _stepDay(7),
-        },
+              _moveCursor(1),
+        } else
+          for (final extend in [false, true]) ...{
+            SingleActivator(LogicalKeyboardKey.arrowLeft, shift: extend): () =>
+                _stepDay(-1, extend: extend),
+            SingleActivator(LogicalKeyboardKey.arrowRight, shift: extend): () =>
+                _stepDay(1, extend: extend),
+            SingleActivator(LogicalKeyboardKey.arrowUp, shift: extend): () =>
+                _view == CalendarView.week
+                ? _stepSlot(-1, extend: extend)
+                : _stepDay(-7, extend: extend),
+            SingleActivator(LogicalKeyboardKey.arrowDown, shift: extend): () =>
+                _view == CalendarView.week
+                ? _stepSlot(1, extend: extend)
+                : _stepDay(7, extend: extend),
+          },
       },
       child: Focus(
         focusNode: _calendarFocus,
@@ -2013,25 +2342,32 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 4),
-            for (var row = 0; row < 6; row++)
-              Row(
+            // The arrows pick days in the calendar itself, so these stay out of the Tab order.
+            ExcludeFocusTraversal(
+              child: Column(
                 children: [
-                  if (dates.weekNumbers)
-                    Expanded(
-                      child: WeekNumber(
-                        dates.weekNumber(shiftDays(first, row * 7)),
-                      ),
-                    ),
-                  for (var column = 0; column < 7; column++)
-                    Expanded(
-                      child: _miniDay(
-                        context,
-                        shiftDays(first, row * 7 + column),
-                        dates,
-                      ),
+                  for (var row = 0; row < 6; row++)
+                    Row(
+                      children: [
+                        if (dates.weekNumbers)
+                          Expanded(
+                            child: WeekNumber(
+                              dates.weekNumber(shiftDays(first, row * 7)),
+                            ),
+                          ),
+                        for (var column = 0; column < 7; column++)
+                          Expanded(
+                            child: _miniDay(
+                              context,
+                              shiftDays(first, row * 7 + column),
+                              dates,
+                            ),
+                          ),
+                      ],
                     ),
                 ],
               ),
+            ),
             const SizedBox(height: 13),
             const Divider(color: ink),
             const SizedBox(height: 10),
@@ -2150,6 +2486,18 @@ class _SearchState extends State<_Search> {
   String _term = '';
   int _searchGeneration = 0;
   bool _searching = false;
+  int _active = 0;
+  final _activeRow = GlobalKey();
+
+  void _moveActive(int delta) {
+    if (_hits.isEmpty) return;
+    setState(() => _active = (_active + delta).clamp(0, _hits.length - 1));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_activeRow.currentContext case final row? when row.mounted) {
+        revealFocus(row);
+      }
+    });
+  }
 
   Future<void> _search(String input) async {
     final generation = ++_searchGeneration;
@@ -2159,6 +2507,7 @@ class _SearchState extends State<_Search> {
       _term = input.trim();
       _searching = worker;
       _hits = worker ? [] : index.search(input, widget.today);
+      _active = 0;
     });
     if (!worker) return;
     final hits = await index.searchInWorker(input, widget.today);
@@ -2166,6 +2515,7 @@ class _SearchState extends State<_Search> {
     setState(() {
       _hits = hits;
       _searching = false;
+      _active = 0;
     });
   }
 
@@ -2181,17 +2531,34 @@ class _SearchState extends State<_Search> {
           child: Row(
             children: [
               Expanded(
-                child: TextField(
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: l.search,
-                    hintText: l.searchHint,
-                    prefixIcon: const Icon(Icons.search),
-                  ),
-                  onChanged: _search,
-                  onSubmitted: (_) {
-                    if (_hits.isNotEmpty) Navigator.pop(context, _hits.first);
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                        _moveActive(1),
+                    const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                        _moveActive(-1),
+                    const SingleActivator(LogicalKeyboardKey.pageDown): () =>
+                        _moveActive(5),
+                    const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+                        _moveActive(-5),
                   },
+                  child: TextField(
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: l.search,
+                      hintText: l.searchHint,
+                      prefixIcon: const Icon(Icons.search),
+                    ),
+                    onChanged: _search,
+                    onSubmitted: (_) {
+                      if (_hits.isNotEmpty) {
+                        Navigator.pop(context, (
+                          event: _hits[_active],
+                          keyboard: true,
+                        ));
+                      }
+                    },
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -2216,42 +2583,100 @@ class _SearchState extends State<_Search> {
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (_, i) {
                 final event = _hits[i];
-                return TextButton(
-                  onPressed: () => Navigator.pop(context, event),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      CalendarMarker(event.calendar),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              eventTitle(event, l),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Text(
-                              dates.range(event, widget.today),
-                              style: const TextStyle(color: secondaryInk),
-                            ),
-                          ],
-                        ),
+                return FocusOutline(
+                  key: i == _active ? _activeRow : null,
+                  enabled: i == _active,
+                  child: TextButton(
+                    onPressed: () =>
+                        Navigator.pop(context, (event: event, keyboard: false)),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
                       ),
-                    ],
+                    ),
+                    child: Row(
+                      children: [
+                        CalendarMarker(event.calendar),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                eventTitle(event, l),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                dates.range(event, widget.today),
+                                style: const TextStyle(color: secondaryInk),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },
             ),
           ),
       ],
+    );
+  }
+}
+
+class _DateJump extends StatefulWidget {
+  const _DateJump();
+
+  @override
+  State<_DateJump> createState() => _DateJumpState();
+}
+
+class _DateJumpState extends State<_DateJump> {
+  bool _invalid = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final dates = Dates(context);
+    final l = dates.l10n;
+    return Padding(
+      padding: const EdgeInsets.all(13),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: TextField(
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: l.goToDate,
+                hintText: dates.shortDate(DateTime.utc(2026, 11, 30)),
+                errorText: _invalid ? l.invalidDate : null,
+                prefixIcon: const Icon(Icons.event_outlined),
+              ),
+              onChanged: (_) {
+                if (_invalid) setState(() => _invalid = false);
+              },
+              onSubmitted: (input) {
+                final date = parseDateInput(input, dates);
+                if (date == null) {
+                  setState(() => _invalid = true);
+                } else {
+                  Navigator.pop(context, date);
+                }
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: l.close,
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2295,32 +2720,35 @@ class _EditChoices<T> extends StatelessWidget {
   final bool cancel;
 
   @override
-  Widget build(BuildContext context) => editorPanel(
-    SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 12),
-          for (final (label, value) in choices)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: OutlinedButton(
-                onPressed: value == null
-                    ? null
-                    : () => Navigator.pop(context, value),
-                child: Text(label),
+  Widget build(BuildContext context) => PopScope(
+    canPop: cancel,
+    child: editorPanel(
+      SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 12),
+            for (final (label, value) in choices)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 5),
+                child: OutlinedButton(
+                  onPressed: value == null
+                      ? null
+                      : () => Navigator.pop(context, value),
+                  child: Text(label),
+                ),
               ),
-            ),
-          if (cancel)
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(Dates(context).l10n.cancel),
-            ),
-        ],
+            if (cancel)
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(Dates(context).l10n.cancel),
+              ),
+          ],
+        ),
       ),
+      width: 455,
     ),
-    width: 455,
   );
 }

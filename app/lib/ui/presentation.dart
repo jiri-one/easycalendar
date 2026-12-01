@@ -17,17 +17,24 @@ Widget _focusLayer(
   Set<WidgetState> states,
   Widget? child,
 ) => states.contains(WidgetState.focused)
-    ? FocusOutline(child: child ?? const SizedBox.shrink())
+    ? FocusOutline(around: true, child: child ?? const SizedBox.shrink())
     : child ?? const SizedBox.shrink();
 
 class FocusOutline extends StatelessWidget {
-  const FocusOutline({super.key, required this.child, this.enabled = true});
+  const FocusOutline({
+    super.key,
+    required this.child,
+    this.enabled = true,
+    this.around = false,
+  });
   final Widget child;
   final bool enabled;
+  // A button's label fills its foreground, so the ring goes outside it, into the padding.
+  final bool around;
 
   @override
   Widget build(BuildContext context) => CustomPaint(
-    foregroundPainter: enabled ? const _FocusPainter() : null,
+    foregroundPainter: enabled ? _FocusPainter(around: around) : null,
     child: child,
   );
 }
@@ -54,27 +61,35 @@ class _FocusOutlineWhenFocusedState extends State<FocusOutlineWhenFocused> {
 }
 
 class _FocusPainter extends CustomPainter {
-  const _FocusPainter();
+  const _FocusPainter({this.around = false});
+
+  final bool around;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.width <= 6 || size.height <= 6) return;
+    if (!around && (size.width <= 6 || size.height <= 6)) return;
     final box = Offset.zero & size;
     final brush = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
     canvas.drawRRect(
-      RRect.fromRectAndRadius(box.deflate(3), const Radius.circular(3)),
+      RRect.fromRectAndRadius(
+        around ? box.inflate(2) : box.deflate(3),
+        const Radius.circular(3),
+      ),
       brush..color = Colors.white,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(box.deflate(1), const Radius.circular(4)),
+      RRect.fromRectAndRadius(
+        around ? box.inflate(4) : box.deflate(1),
+        const Radius.circular(4),
+      ),
       brush..color = Colors.black,
     );
   }
 
   @override
-  bool shouldRepaint(_FocusPainter oldDelegate) => false;
+  bool shouldRepaint(_FocusPainter oldDelegate) => around != oldDelegate.around;
 }
 
 ThemeData calendarTheme(String? font, {double controlScale = 1}) {
