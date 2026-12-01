@@ -42,6 +42,7 @@ class CalendarPreferences {
       FirstWeekday.system;
   bool get weekNumbers => values['weekNumbers'] == 'true';
   bool get agendaCollapsed => values['agendaCollapsed'] == 'true';
+  bool get sidebar => values['sidebar'] != 'false';
   int zoom(GridZoom grid) =>
       (int.tryParse(values[grid.key] ?? '') ?? grid.initial).clamp(
         grid.min,

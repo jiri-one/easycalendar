@@ -802,13 +802,7 @@ class _DayBackground extends StatelessWidget {
     final background = DecoratedBox(
       key: highlight ? const Key('month-today-cell') : null,
       decoration: BoxDecoration(
-        color: dragging
-            ? rule
-            : onSelect == null || current
-            ? Colors.white
-            : marked
-            ? rule
-            : Colors.white,
+        color: dragging || (marked && onSelect != null) ? rule : Colors.white,
         border: highlight
             ? Border.all(color: ink, width: 3)
             : const Border(

@@ -126,10 +126,11 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _menu = MenuController();
   CalendarView _view = CalendarView.month;
   bool? _sidebar;
+  bool _overlaySidebar = false;
   int _navigation = 0;
   DateTime? _selectedTime;
   final _zoomLevels = <GridZoom, int>{};
-  Future<void> _zoomWrites = Future.value();
+  Future<void> _preferenceWrites = Future.value();
   final _agenda = GlobalKey<AgendaViewState>();
   final _month = GlobalKey<MonthViewState>();
   final _calendarFocus = FocusNode(debugLabel: 'calendar');
@@ -200,19 +201,22 @@ class CalendarScreenState extends State<CalendarScreen> {
         : (current + delta).clamp(grid.min, grid.max);
     if (next == current) return false;
     setState(() => _zoomLevels[grid] = next);
-    final save = CalendarDisplay.of(context)?.save;
-    if (save != null) {
-      _zoomWrites = _zoomWrites.then((_) async {
-        try {
-          await save({grid.key: '$next'});
-        } on Exception {
-          if (mounted) {
-            setState(() => _operationError = Dates(context).l10n.storageError);
-          }
-        }
-      });
-    }
+    _savePreferences({grid.key: '$next'});
     return true;
+  }
+
+  void _savePreferences(Map<String, String> changes) {
+    final save = CalendarDisplay.of(context)?.save;
+    if (save == null) return;
+    _preferenceWrites = _preferenceWrites.then((_) async {
+      try {
+        await save(changes);
+      } on Exception {
+        if (mounted) {
+          setState(() => _operationError = Dates(context).l10n.storageError);
+        }
+      }
+    });
   }
 
   Future<void> _toggleAgenda() async {
@@ -237,8 +241,21 @@ class CalendarScreenState extends State<CalendarScreen> {
   bool _sidebarFits(BuildContext context) =>
       MediaQuery.sizeOf(context).width >= scaledExtent(context, 820);
 
-  void _toggleSidebar() =>
-      setState(() => _sidebar = !(_sidebar ?? _sidebarFits(context)));
+  // Only the docked sidebar is saved, so a narrow window never starts with the calendar covered.
+  bool _sidebarOpen(BuildContext context) => _sidebarFits(context)
+      ? _sidebar ?? CalendarDisplay.of(context)?.preferences.sidebar ?? true
+      : _overlaySidebar;
+
+  void _toggleSidebar() {
+    final open = !_sidebarOpen(context);
+    if (!_sidebarFits(context)) {
+      setState(() => _overlaySidebar = open);
+      return;
+    }
+    setState(() => _sidebar = open);
+    _savePreferences({'sidebar': '$open'});
+  }
+
   void _toggleMenu() => _menu.isOpen ? _menu.close() : _menu.open();
 
   void _stepView(int offset) => _setView(
@@ -1216,7 +1233,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         onEvent: _openEvent,
       ),
     };
-    final sidebarOpen = _sidebar ?? _sidebarFits(context);
+    final sidebarOpen = _sidebarOpen(context);
     final legend = [
       if (!sidebarOpen && _view != CalendarView.agenda)
         for (final calendar in widget.calendars)
@@ -2010,26 +2027,40 @@ class _Sidebar extends StatelessWidget {
     );
   }
 
-  Widget _miniDay(BuildContext context, DateTime day, Dates dates) =>
-      TextButton(
-        onPressed: () => onSelect(day),
-        style: TextButton.styleFrom(
-          foregroundColor: day == today
-              ? Colors.white
-              : day.month == selected.month
-              ? ink
-              : secondaryInk,
-          backgroundColor: day == today ? ink : null,
-          side: markSelected && day == selected && day != today
-              ? const BorderSide(color: ink)
-              : BorderSide.none,
-          minimumSize: Size(0, scaledExtent(context, 29)),
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          textStyle: controlText(context, 13),
-        ),
-        child: Text('${day.day}', semanticsLabel: dates.fullDay(day)),
-      );
+  Widget _miniDay(BuildContext context, DateTime day, Dates dates) {
+    final current = day == today;
+    final picked = markSelected && day == selected;
+    // Today is already filled with ink, so picking it draws a ring around it.
+    final ring = current && picked ? 3.0 : 0.0;
+    final button = TextButton(
+      onPressed: () => onSelect(day),
+      style: TextButton.styleFrom(
+        foregroundColor: current
+            ? Colors.white
+            : day.month == selected.month
+            ? ink
+            : secondaryInk,
+        backgroundColor: current ? ink : null,
+        side: picked && !current
+            ? const BorderSide(color: ink)
+            : BorderSide.none,
+        minimumSize: Size(0, scaledExtent(context, 29) - 2 * ring),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: controlText(context, 13),
+      ),
+      child: Text('${day.day}', semanticsLabel: dates.fullDay(day)),
+    );
+    if (ring == 0) return button;
+    return DecoratedBox(
+      key: const Key('mini-picked-today'),
+      decoration: BoxDecoration(
+        border: Border.all(color: ink),
+        borderRadius: BorderRadius.circular(4 + ring),
+      ),
+      child: Padding(padding: EdgeInsets.all(ring), child: button),
+    );
+  }
 
   Widget _calendarRow(
     CalendarInfo calendar,

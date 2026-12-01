@@ -3360,6 +3360,94 @@ void main() {
       tester.getRect(todayCell).bottom,
       lessThanOrEqualTo(viewport.bottom + 0.01),
     );
+
+    final pickedToday = find.descendant(
+      of: sidebar,
+      matching: find.byKey(const Key('mini-picked-today')),
+    );
+    expect(pickedToday, findsNothing);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(markedDays(), ['1']);
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    expect(markedDays(), ['30']);
+    expect(tester.getRect(markedCell), tester.getRect(todayCell));
+    markedVisible();
+    expect(
+      find.descendant(of: pickedToday, matching: find.text('30')),
+      findsOneWidget,
+    );
+    expect(
+      tester.getSize(pickedToday).height,
+      tester
+          .getSize(
+            find
+                .ancestor(
+                  of: sidebarThirtieth.first,
+                  matching: find.byType(TextButton),
+                )
+                .first,
+          )
+          .height,
+    );
+    await _shot(tester, 'selection-today');
+  });
+
+  testWidgets('remembers a closed sidebar but not an overlay', (tester) async {
+    await _size(tester, const Size(1440, 900));
+    final prefs = ValueNotifier(const CalendarPreferences());
+    addTearDown(prefs.dispose);
+    final saved = <Map<String, String>>[];
+    Future<void> open() async {
+      await tester.pumpWidget(const SizedBox());
+      await _paint(
+        tester,
+        screen(
+          sample: _monthFeedback(),
+          now: DateTime.utc(2026, 11, 30, 13, 30),
+        ),
+        locale: const Locale('en'),
+        desktop: feedbackDesktop,
+        preferences: prefs,
+        savePreferences: (changes) async {
+          saved.add(changes);
+          prefs.value = CalendarPreferences({
+            ...prefs.value.values,
+            ...changes,
+          });
+        },
+      );
+    }
+
+    final sidebar = find.byKey(const Key('calendar-sidebar'));
+    await open();
+    expect(sidebar, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(sidebar, findsNothing);
+    expect(saved, [
+      {'sidebar': 'false'},
+    ]);
+
+    await open();
+    expect(sidebar, findsNothing);
+    expect(legend, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(sidebar, findsOneWidget);
+    expect(prefs.value.sidebar, isTrue);
+
+    await open();
+    expect(sidebar, findsOneWidget);
+    tester.view.physicalSize = const Size(640, 900);
+    await tester.pumpAndSettle();
+    expect(sidebar, findsNothing);
+    saved.clear();
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(sidebar, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.f9);
+    expect(sidebar, findsNothing);
+    expect(saved, isEmpty);
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpAndSettle();
+    expect(sidebar, findsOneWidget);
   });
 
   testWidgets('Enter opens quick add on the selected month day', (
