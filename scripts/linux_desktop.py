@@ -36,6 +36,7 @@ BUNDLE_FILES = (
     'data/flutter_assets/AssetManifest.bin', DESKTOP, ICON,
 )
 LAUNCH_ERRORS = (OSError, RuntimeError, ValueError, subprocess.CalledProcessError)
+FLUTTER_FLAGS = ('--no-version-check', '--suppress-analytics')
 
 
 def notify(message, error=False):
@@ -96,8 +97,7 @@ def find_sdk(root, env):
         executable = shutil.which(str(candidate), path=search_path) if candidate else None
         if executable:
             output = subprocess.check_output(
-                [executable, '--no-version-check', '--suppress-analytics',
-                 '--version', '--machine'], env=env, text=True,
+                [executable, *FLUTTER_FLAGS, '--version', '--machine'], env=env, text=True,
             )
             info = json.loads(output)
             if not info.get('flutterRoot') or not info.get('frameworkVersion'):
@@ -175,7 +175,7 @@ def build_snapshot(state, files, flutter, env):
                 ['build', 'linux', '--release', '--no-pub'],
             ):
                 subprocess.run(
-                    [str(flutter), '--no-version-check', '--suppress-analytics', *args],
+                    [str(flutter), *FLUTTER_FLAGS, *args],
                     cwd=source / 'app', env=env, stdout=log, stderr=subprocess.STDOUT,
                     check=True,
                 )
@@ -183,13 +183,16 @@ def build_snapshot(state, files, flutter, env):
             if len(bundles) != 1:
                 raise RuntimeError('Expected one Linux release bundle.')
             bundle = bundles[0]
-            for name in BUNDLE_FILES:
-                if not (bundle / name).is_file():
-                    raise RuntimeError(f'Incomplete Linux release bundle. Missing {name}.')
+            if missing := missing_bundle_file(bundle):
+                raise RuntimeError(f'Incomplete Linux release bundle. Missing {missing}.')
         except LAUNCH_ERRORS as error:
             print(error, file=log)
             raise RuntimeError(f'Build failed. {error}\nBuild log: {log_path}') from error
     return bundle
+
+
+def missing_bundle_file(directory):
+    return next((name for name in BUNDLE_FILES if not (directory / name).is_file()), None)
 
 
 def release_ready(release):
@@ -197,7 +200,7 @@ def release_ready(release):
         not release.is_symlink()
         and (release / 'ready.json').is_file()
         and os.access(release / BINARY, os.X_OK)
-        and all((release / name).is_file() for name in BUNDLE_FILES)
+        and missing_bundle_file(release) is None
     )
 
 

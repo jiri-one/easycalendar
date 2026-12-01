@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
-import 'invitation_test.dart' show sample, identities;
+import 'support/invitations.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);

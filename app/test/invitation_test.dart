@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_edit.dart';
@@ -9,16 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
-MeetingInvitation sample(String name) {
-  final path = 'test/fixtures/invitations/$name.ics';
-  final file = File(path).existsSync() ? File(path) : File('../$path');
-  return fileInvitations(
-    IcalDocument.parse(decodeIcalendar(file.readAsBytesSync())),
-  ).single;
-}
-
-const identities = {'attendee@example.invalid'};
-final now = DateTime.utc(2026, 11, 30, 14);
+import 'support/invitations.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);

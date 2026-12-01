@@ -20,13 +20,21 @@ run_admin() {
     --entrypoint /davical-admin "$image" -dsn "$dsn" "$@"
 }
 
+sql() {
+  podman exec "$db" psql -U postgres -d davical -Atc "$1"
+}
+
 wait_for() {
-  for ((attempt=0; attempt<60; attempt++)); do
+  for ((attempt=0; attempt<300; attempt++)); do
     if "$@" >/dev/null 2>&1; then return; fi
-    sleep 1
+    sleep 0.2
   done
   printf 'Timed out waiting for %s\n' "$1" >&2
   return 1
+}
+
+wait_dav() {
+  wait_for curl --noproxy '*' -fsS -u "$1" -X PROPFIND -H 'Depth: 0' "$2"
 }
 
 start() {
@@ -39,25 +47,25 @@ start() {
       -e POSTGRES_PASSWORD=easycalendar-test-db -e POSTGRES_DB=davical "$postgres" >/dev/null
   fi
   wait_for podman exec "$db" pg_isready -h 127.0.0.1 -U postgres -d davical
-  if [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT to_regclass('public.caldav_data')")" == "" ]]; then
+  if [[ "$(sql "SELECT to_regclass('public.caldav_data')")" == "" ]]; then
     run_admin db init
   fi
-  if [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM usr WHERE username='easycalendar'")" == "" ]]; then
+  if [[ "$(sql "SELECT 1 FROM usr WHERE username='easycalendar'")" == "" ]]; then
     run_admin user create easycalendar -password easycalendar-local -home-calendar=false -email attendee@example.invalid
-  else
+  elif [[ "$(sql "SELECT 1 FROM usr WHERE username='easycalendar' AND email='attendee@example.invalid'")" == "" ]]; then
     run_admin user modify easycalendar -email attendee@example.invalid >/dev/null
   fi
   for name in personal work; do
-    if [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM collection WHERE dav_name='/easycalendar/$name/'")" == "" ]]; then
+    if [[ "$(sql "SELECT 1 FROM collection WHERE dav_name='/easycalendar/$name/'")" == "" ]]; then
       run_admin collection create easycalendar "$name" -displayname "${name^}"
     fi
   done
   if [[ "$scheduling" == true ]] &&
-     [[ "$(podman exec "$db" psql -U postgres -d davical -Atc "SELECT 1 FROM usr WHERE username='easycalendar-organizer'")" == "" ]]; then
+     [[ "$(sql "SELECT 1 FROM usr WHERE username='easycalendar-organizer'")" == "" ]]; then
     run_admin user create easycalendar-organizer -password easycalendar-organizer-local -email organizer@example.invalid
   fi
   if podman container exists "$dav" &&
-     [[ "$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dav" | rg '^ENABLE_SCHEDULING=')" != "ENABLE_SCHEDULING=$scheduling" ]]; then
+     [[ "$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dav" | grep '^ENABLE_SCHEDULING=')" != "ENABLE_SCHEDULING=$scheduling" ]]; then
     podman stop -t 5 "$dav" >/dev/null
     podman rm "$dav" >/dev/null
   fi
@@ -68,10 +76,9 @@ start() {
       -e "DATABASE=$dsn" -e TZ=Europe/Prague -e "ENABLE_SCHEDULING=$scheduling" \
       -e "BASE_URL=$url" "$image" >/dev/null
   fi
-  wait_for curl --noproxy '*' -fsS -u easycalendar:easycalendar-local -X PROPFIND -H 'Depth: 0' "$url/easycalendar/"
+  wait_dav easycalendar:easycalendar-local "$url/easycalendar/"
   if [[ "$scheduling" == true ]]; then
-    wait_for curl --noproxy '*' -fsS -u easycalendar-organizer:easycalendar-organizer-local \
-      -X PROPFIND -H 'Depth: 0' "$url/easycalendar-organizer/"
+    wait_dav easycalendar-organizer:easycalendar-organizer-local "$url/easycalendar-organizer/"
     run_admin grant add -collection /easycalendar-organizer/.in/ easycalendar schedule-deliver-reply >/dev/null
   fi
   printf '%s\n' "$url"
@@ -87,8 +94,7 @@ start_proxy() {
       -p 127.0.0.1:18143:8080 -v "$config:/etc/caddy/Caddyfile:ro" \
       docker.io/library/caddy:2 >/dev/null
   fi
-  wait_for curl --noproxy '*' -fsS -u easycalendar:easycalendar-local -X PROPFIND \
-    -H 'Depth: 0' "$proxy_url/easycalendar/"
+  wait_dav easycalendar:easycalendar-local "$proxy_url/easycalendar/"
   printf '%s\n' "$proxy_url"
 }
 

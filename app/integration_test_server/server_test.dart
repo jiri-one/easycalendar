@@ -19,12 +19,10 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:xml/xml.dart';
 
 import '../test/support/ical_fixtures.dart';
+import 'fixtures.dart';
 
-final endpoint = Uri.parse('http://127.0.0.1:18142');
 final personal = endpoint.resolve('/easycalendar/personal/');
 final work = endpoint.resolve('/easycalendar/work/');
-const _user = 'easycalendar';
-const _password = 'easycalendar-local';
 
 class FixtureClient {
   final http.Client _http = http.Client();
@@ -41,8 +39,7 @@ class FixtureClient {
     }
     final request = http.Request(method, uri)
       ..followRedirects = false
-      ..headers['Authorization'] =
-          'Basic ${base64Encode(utf8.encode('$_user:$_password'))}';
+      ..headers['Authorization'] = basicAuthorization();
     request.headers.addAll(headers);
     if (body != null) {
       request.headers['Content-Type'] = method == 'PUT'
@@ -92,11 +89,7 @@ void main() {
   setUp(() async {
     fixture = FixtureClient();
     httpClient = http.Client();
-    client = CalDavClient(
-      httpClient,
-      Account(secretKey: 'fixture', url: endpoint, username: _user),
-      _password,
-    );
+    client = connect(httpClient);
     cache = await CalendarCache.open(':memory:');
     sync = CalendarSync(cache, client);
   });
@@ -112,10 +105,10 @@ void main() {
       final created = await client.createCalendar('Before');
       fixture.written.add(created.href);
       final methods = <String>[];
-      final tracked = _InterceptedClient(httpClient, (request) async {
+      final tracked = InterceptedClient(httpClient, (request) async {
         methods.add(request.method);
       });
-      final managed = CalDavClient(tracked, client.account, _password);
+      final managed = connect(tracked);
       final renamed = await managed.updateCalendar(
         created,
         'After private',
@@ -219,14 +212,14 @@ void main() {
   test('creates an empty calendar with MKCALENDAR and discovers it', () async {
     const name = 'Nový pracovní kalendář';
     final methods = <String>[];
-    final tracked = _InterceptedClient(httpClient, (request) async {
+    final tracked = InterceptedClient(httpClient, (request) async {
       methods.add(request.method);
       if (request.method == 'MKCALENDAR') {
         expect(request.headers['If-None-Match'], '*');
         fixture.written.add(request.url);
       }
     });
-    final managed = CalDavClient(tracked, client.account, _password);
+    final managed = connect(tracked);
     final calendar = await managed.createCalendar(name);
     expect(calendar.name, name);
     expect(calendar.readOnly, isFalse);
@@ -263,11 +256,7 @@ void main() {
     );
     expect(found.map((calendar) => calendar.readOnly), everyElement(false));
     for (final address in [endpoint.resolve('/.well-known/caldav'), personal]) {
-      final other = CalDavClient(
-        httpClient,
-        Account(secretKey: 'fixture', url: address, username: _user),
-        _password,
-      );
+      final other = connect(httpClient, url: address);
       expect(
         (await other.discover()).map((calendar) => calendar.href),
         unorderedEquals(address == personal ? [personal] : [personal, work]),
@@ -715,7 +704,7 @@ void main() {
       final before = EventDraft.forEvent(pivot, prague);
       final requests = <(String, Uri)>[];
       var sourcePuts = 0;
-      final intercepted = _InterceptedClient(httpClient, (request) async {
+      final intercepted = InterceptedClient(httpClient, (request) async {
         if (request.method == 'PUT' || request.method == 'DELETE') {
           requests.add((request.method, request.url));
           if (request.url != href) fixture.written.add(request.url);
@@ -734,11 +723,7 @@ void main() {
           expect(result.statusCode, 204, reason: result.body);
         }
       });
-      final racing = EventWriter(
-        cache,
-        CalDavClient(intercepted, client.account, _password),
-        prague,
-      );
+      final racing = EventWriter(cache, connect(intercepted), prague);
       await racing.edit(
         pivot.source!,
         EventPatch(before, changed(before, title: 'Phase 2 split race future')),
@@ -781,7 +766,7 @@ void main() {
         'Phase 2 delete race',
       ).single;
       var deletes = 0;
-      final intercepted = _InterceptedClient(httpClient, (request) async {
+      final intercepted = InterceptedClient(httpClient, (request) async {
         if (request.method != 'DELETE') return;
         expect(request.headers['If-Match'], matches(r'^"[^"]+"$'));
         expect(request.headers['Schedule-Reply'], 'F');
@@ -793,11 +778,7 @@ void main() {
         );
         expect(result.statusCode, 204, reason: result.body);
       });
-      final racing = EventWriter(
-        cache,
-        CalDavClient(intercepted, client.account, _password),
-        prague,
-      );
+      final racing = EventWriter(cache, connect(intercepted), prague);
       await expectLater(
         racing.edit(event.source!, null, EditScope.all),
         throwsA(isA<ResourceConflict>()),
@@ -849,7 +830,7 @@ void main() {
       ]),
     ]);
     final methods = <String>[];
-    final tracked = _InterceptedClient(httpClient, (request) async {
+    final tracked = InterceptedClient(httpClient, (request) async {
       if (request.method == 'PUT') {
         expect(request.headers['If-None-Match'], '*');
         expect(request.headers['If-Match'], isNull);
@@ -858,11 +839,7 @@ void main() {
       }
       methods.add(request.method);
     });
-    final writer = EventWriter(
-      cache,
-      CalDavClient(tracked, client.account, _password),
-      prague,
-    );
+    final writer = EventWriter(cache, connect(tracked), prague);
     expect(
       await writer.importFile(
         personal,
@@ -942,7 +919,7 @@ void main() {
     final event = occurrences(await cache.snapshot(), prefix).first;
     final draft = EventDraft.forEvent(event, prague);
     final operations = <String>[];
-    final tracked = _InterceptedClient(httpClient, (request) async {
+    final tracked = InterceptedClient(httpClient, (request) async {
       if (request.method == 'PUT' || request.method == 'DELETE') {
         expect(request.url, href);
         expect(request.headers['If-Match'], isNotEmpty);
@@ -950,11 +927,7 @@ void main() {
         operations.add(request.method);
       }
     });
-    final writer = EventWriter(
-      cache,
-      CalDavClient(tracked, client.account, _password),
-      prague,
-    );
+    final writer = EventWriter(cache, connect(tracked), prague);
     await writer.edit(
       event.source!,
       EventPatch(draft, changed(draft, move: const Duration(days: 1))),
@@ -1102,17 +1075,20 @@ void main() {
         final original = calendarObject('Phase 2 conflict');
         final href = await fixture.put(personal, 'phase2-conflict', original);
         await sync.run();
-        final index = EventIndex(await cache.snapshot(), prague);
-        final event = index
-            .between(DateTime.utc(2026, 6, 1), DateTime.utc(2026, 6, 3))
-            .singleWhere((event) => event.source!.resource.href == href);
+        final event = await eventOn(
+          cache,
+          DateTime.utc(2026, 6, 1),
+          (event) => event.source!.resource.href == href,
+          zone: prague,
+          days: 2,
+        );
         final originalDraft = EventDraft.forEvent(event, prague);
         final patch = EventPatch(
           originalDraft,
           changed(originalDraft, title: 'Phase 2 local change'),
         );
         var puts = 0;
-        final intercepted = _InterceptedClient(httpClient, (request) async {
+        final intercepted = InterceptedClient(httpClient, (request) async {
           if (request.method != 'PUT') return;
           expect(request.url, href);
           expect(request.headers['If-Match'], matches(r'^"[^"]+"$'));
@@ -1129,7 +1105,7 @@ void main() {
           final result = await fixture.request('PUT', href, body: remote);
           expect(result.statusCode, 204, reason: result.body);
         });
-        final racing = CalDavClient(intercepted, client.account, _password);
+        final racing = connect(intercepted);
         final writer = EventWriter(cache, racing, prague);
         if (sameProperty) {
           await expectLater(
@@ -1161,17 +1137,5 @@ void main() {
         );
       },
     );
-  }
-}
-
-class _InterceptedClient extends http.BaseClient {
-  _InterceptedClient(this.base, this.beforeSend);
-  final http.Client base;
-  final Future<void> Function(http.BaseRequest) beforeSend;
-
-  @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    await beforeSend(request);
-    return base.send(request);
   }
 }

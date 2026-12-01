@@ -7,7 +7,7 @@ import 'package:easycalendar/core/invitation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/timezone.dart' as tz;
 
-import 'invitation_test.dart' show identities, now;
+import 'support/invitations.dart' show identities, now;
 import 'support/ical_fixtures.dart';
 
 final _calendar = CalendarInfo(
