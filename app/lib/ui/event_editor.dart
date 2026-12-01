@@ -635,13 +635,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     String timeLabel,
   ) => Row(
     children: [
-      Expanded(
-        child: _field(
-          date,
-          dateLabel,
-          hint: _dates.shortDate(DateTime.utc(2026, 11, 30)),
-        ),
-      ),
+      Expanded(child: _field(date, dateLabel, hint: _dates.dateHint)),
       if (!_allDay) ...[
         const SizedBox(width: 10),
         Expanded(

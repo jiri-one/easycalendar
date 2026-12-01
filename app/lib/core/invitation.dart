@@ -107,7 +107,7 @@ class MeetingInvitation {
   static MeetingInvitation? fromEvent(
     CalendarEvent occurrence,
     Set<String> addresses, {
-    tz.Location? local,
+    required tz.Location local,
     bool includeAnswered = false,
   }) {
     final source = occurrence.source;
@@ -131,14 +131,7 @@ class MeetingInvitation {
               )) {
         return null;
       }
-      if (invitation.isRange) {
-        final zone =
-            local ??
-            (occurrence.start is tz.TZDateTime
-                ? (occurrence.start as tz.TZDateTime).location
-                : tz.UTC);
-        return invitation.atOccurrence(occurrence, zone);
-      }
+      if (invitation.isRange) return invitation.atOccurrence(occurrence, local);
       return invitation;
     } on FormatException {
       return null;

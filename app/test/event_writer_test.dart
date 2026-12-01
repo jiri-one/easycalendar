@@ -525,7 +525,7 @@ void main() {
       final selected = _event(raw, DateTime.utc(2026, 12, 2));
       final message = MeetingInvitation.fromEvent(selected, {
         'me@example.invalid',
-      })!.atOccurrence(selected, tz.UTC);
+      }, local: tz.UTC)!.atOccurrence(selected, tz.UTC);
       final attendee = message.invitees({'me@example.invalid'}).single;
       const organizer =
           'ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.invalid';

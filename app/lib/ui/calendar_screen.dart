@@ -593,7 +593,11 @@ class CalendarScreenState extends State<CalendarScreen> {
     final actions = widget.invitations;
     final invitation = actions == null || event.cancelled
         ? null
-        : MeetingInvitation.fromEvent(event, actions.addresses);
+        : MeetingInvitation.fromEvent(
+            event,
+            actions.addresses,
+            local: widget.index.zone,
+          );
     if (invitation == null) {
       return calendarPopover<void>(
         anchor,
@@ -676,9 +680,8 @@ class CalendarScreenState extends State<CalendarScreen> {
       );
       return;
     }
-    final preferences = CalendarDisplay.of(context)?.preferences.values ?? {};
     final delivery =
-        ReplyDelivery.values.asNameMap()[preferences['replyDelivery']] ??
+        CalendarDisplay.of(context)?.preferences.replyDelivery ??
         ReplyDelivery.ask;
     final title =
         message.event.property('SUMMARY')?.text ?? l.meetingInvitation;

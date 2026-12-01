@@ -88,20 +88,10 @@ class _CalendarManagementState extends State<CalendarManagement>
       child: dialogPanel(
         context,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  l.manageCalendars,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              IconButton(
-                tooltip: withKeys(l.close, 'Esc'),
-                icon: const Icon(Icons.close),
-                onPressed: busy ? null : () => Navigator.pop(context),
-              ),
-            ],
+          DialogHeader(
+            l.manageCalendars,
+            style: Theme.of(context).textTheme.titleLarge,
+            enabled: !busy,
           ),
           for (final calendar in _calendars)
             Row(

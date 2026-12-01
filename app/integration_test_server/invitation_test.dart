@@ -204,6 +204,7 @@ void main() {
       another,
       identities,
       includeAnswered: true,
+      local: tz.UTC,
     )!.atOccurrence(another, tz.UTC);
     final occurrenceDeclined = await writer.respond(
       occurrence,
@@ -232,6 +233,7 @@ void main() {
       cached,
       identities,
       includeAnswered: true,
+      local: tz.UTC,
     )!;
     final acceptedAttendee = acceptedMeeting.invitees(identities).single;
     expect(acceptedAttendee.parameter('PARTSTAT'), 'ACCEPTED');

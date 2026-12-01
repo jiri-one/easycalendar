@@ -560,30 +560,32 @@ Future<T?> showInstantDialog<T>(
 );
 
 class CloseDialogButton extends StatelessWidget {
-  const CloseDialogButton({super.key, this.visualDensity});
+  const CloseDialogButton({super.key, this.visualDensity, this.enabled = true});
 
   final VisualDensity? visualDensity;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) => IconButton(
     tooltip: withKeys(AppLocalizations.of(context).close, 'Esc'),
-    onPressed: () => Navigator.pop(context),
+    onPressed: enabled ? () => Navigator.pop(context) : null,
     visualDensity: visualDensity,
     icon: const Icon(Icons.close),
   );
 }
 
 class DialogHeader extends StatelessWidget {
-  const DialogHeader(this.title, {super.key, this.style});
+  const DialogHeader(this.title, {super.key, this.style, this.enabled = true});
 
   final String title;
   final TextStyle? style;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) => Row(
     children: [
       Expanded(child: Text(title, style: style)),
-      const CloseDialogButton(),
+      CloseDialogButton(enabled: enabled),
     ],
   );
 }

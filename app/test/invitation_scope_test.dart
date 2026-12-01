@@ -92,7 +92,11 @@ void main() {
         invitationMaster(before),
       ).invitees(identities).single;
       final selected = _occurrences(before)[1];
-      final decline = MeetingInvitation.fromEvent(selected, identities)!;
+      final decline = MeetingInvitation.fromEvent(
+        selected,
+        identities,
+        local: tz.UTC,
+      )!;
       final declined = changeInvitation(
         decline,
         before,
@@ -160,7 +164,11 @@ void main() {
       final before = _series(range: true);
       final selected = _occurrences(before)
           .singleWhere((event) => event.start.day == 4);
-      final message = MeetingInvitation.fromEvent(selected, identities)!;
+      final message = MeetingInvitation.fromEvent(
+        selected,
+        identities,
+        local: tz.UTC,
+      )!;
       final reply = message.reply(
         message.invitees(identities).single,
         InvitationAction.accept,
