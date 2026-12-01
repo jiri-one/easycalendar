@@ -134,6 +134,10 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
     menuButtonTheme: const MenuButtonThemeData(
       style: ButtonStyle(foregroundBuilder: _focusLayer),
     ),
+    // Passing the mouse over the header should not redraw the e-ink panel.
+    tooltipTheme: const TooltipThemeData(
+      waitDuration: Duration(milliseconds: 500),
+    ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         animationDuration: Duration.zero,
@@ -158,8 +162,12 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
     ),
   );
   final text = theme.textTheme;
+  // Material's largest sizes crowd the header and popovers at large desktop font sizes.
   return theme.copyWith(
     textTheme: text.copyWith(
+      headlineMedium: text.headlineMedium?.copyWith(fontSize: 24),
+      headlineSmall: text.headlineSmall?.copyWith(fontSize: 20),
+      titleLarge: text.titleLarge?.copyWith(fontSize: 19),
       bodyMedium: text.bodyMedium?.copyWith(fontSize: 15),
       bodyLarge: text.bodyLarge?.copyWith(fontSize: 17),
       labelLarge: text.labelLarge?.copyWith(fontSize: 15),
@@ -345,6 +353,9 @@ class WeekNumber extends StatelessWidget {
     ),
   );
 }
+
+// Key names stay in English, as in the shortcut list.
+String withKeys(String label, String keys) => '$label ($keys)';
 
 String eventTitle(CalendarEvent event, AppLocalizations l10n) {
   final title = event.title.trim().isEmpty ? l10n.untitled : event.title;

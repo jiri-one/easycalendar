@@ -88,6 +88,7 @@
   "noEvents": "No upcoming events in this period",
   "search": "Search events",
   "searchHint": "Title, location, or notes",
+  "searchKeys": "↑ ↓ choose a result, Enter opens it",
   "noResults": "No matching events",
   "untitled": "Untitled event",
   "location": "Location",

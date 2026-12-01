@@ -105,9 +105,12 @@ class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: _busy ? null : () => Navigator.pop(context),
-                    child: Text(l.cancel),
+                  Tooltip(
+                    message: 'Esc',
+                    child: TextButton(
+                      onPressed: _busy ? null : () => Navigator.pop(context),
+                      child: Text(l.cancel),
+                    ),
                   ),
                   FilledButton(
                     onPressed: _busy ? null : _run,

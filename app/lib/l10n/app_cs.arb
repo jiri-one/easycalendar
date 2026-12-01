@@ -88,6 +88,7 @@
   "noEvents": "V tomto období nejsou žádné nadcházející události",
   "search": "Hledat události",
   "searchHint": "Název, místo nebo poznámky",
+  "searchKeys": "↑ ↓ vybere výsledek, Enter ho otevře",
   "noResults": "Žádné odpovídající události",
   "untitled": "Událost bez názvu",
   "location": "Místo",

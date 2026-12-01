@@ -121,7 +121,7 @@ class _CalendarManagementState extends State<CalendarManagement> {
                     ),
                   ),
                   IconButton(
-                    tooltip: l.close,
+                    tooltip: withKeys(l.close, 'Esc'),
                     icon: const Icon(Icons.close),
                     onPressed: _busy ? null : () => Navigator.pop(context),
                   ),
@@ -307,9 +307,12 @@ class _CalendarPropertiesState extends State<_CalendarProperties> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: _busy ? null : () => Navigator.pop(context),
-                    child: Text(l.cancel),
+                  Tooltip(
+                    message: 'Esc',
+                    child: TextButton(
+                      onPressed: _busy ? null : () => Navigator.pop(context),
+                      child: Text(l.cancel),
+                    ),
                   ),
                   FilledButton(
                     onPressed: _busy ? null : _save,

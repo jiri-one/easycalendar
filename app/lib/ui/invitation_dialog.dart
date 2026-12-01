@@ -130,9 +130,12 @@ class _InvitationDialogState extends State<InvitationDialog> {
                 alignment: WrapAlignment.end,
                 spacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: Text(l.cancel),
+                  Tooltip(
+                    message: 'Esc',
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: Text(l.cancel),
+                    ),
                   ),
                   FilledButton(
                     onPressed: () => Navigator.pop(context, true),
@@ -320,9 +323,12 @@ class _InvitationDialogState extends State<InvitationDialog> {
             runSpacing: 8,
             alignment: WrapAlignment.end,
             children: [
-              TextButton(
-                onPressed: _busy ? null : () => Navigator.pop(context),
-                child: Text(l.close),
+              Tooltip(
+                message: 'Esc',
+                child: TextButton(
+                  onPressed: _busy ? null : () => Navigator.pop(context),
+                  child: Text(l.close),
+                ),
               ),
               if (message.cancellation && current != null) ...[
                 OutlinedButton(

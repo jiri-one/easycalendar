@@ -639,20 +639,20 @@ void main() {
             expect(minimize.right, lessThan(maximize.left));
             expect(maximize.right, lessThan(close.left));
             expect(
-              tester.getRect(find.byTooltip('Close window')).right,
+              tester.getRect(find.byTooltip('Close window (Ctrl+Q)')).right,
               closeTo(headerBounds.right - 12, 0.1),
             );
             for (final label in [
               'Minimize window',
               'Maximize window',
-              'Close window',
+              'Close window (Ctrl+Q)',
             ]) {
               expect(tester.getSemantics(find.byTooltip(label)).tooltip, label);
             }
             await _shot(tester, 'phase7-${view.name}-$tag');
           } else {
             expect(find.byType(DragToMoveArea), findsNothing);
-            expect(find.byTooltip('Close window'), findsNothing);
+            expect(find.byTooltip('Close window (Ctrl+Q)'), findsNothing);
           }
           final title = tester.getRect(periodTitle);
           final titleWidget = tester.widget<Text>(periodTitle);
@@ -764,7 +764,7 @@ void main() {
       await tester.tap(overflow);
       await tester.pumpAndSettle();
       expect(find.text('Porada').hitTestable(), findsOneWidget);
-      await tester.tap(find.byTooltip('Close'));
+      await tester.tap(find.byTooltip('Close (Esc)'));
       await tester.pumpAndSettle();
       await tester.tap(event);
       await tester.pumpAndSettle();
@@ -1226,7 +1226,7 @@ void main() {
         ]);
         expect(listed, fridayOrder);
         if (shown.length > 1) partial.add(shown.length);
-        await tester.tap(find.byTooltip('Zavřít'));
+        await tester.tap(find.byTooltip('Zavřít (Esc)'));
         await tester.pumpAndSettle();
       }
       expect(partial, isNotEmpty);
@@ -2617,7 +2617,7 @@ void main() {
     expect(find.byType(EventRow), findsWidgets);
     expect(find.text('Školení v Brně'), findsOneWidget);
     await _shot(tester, 'overflow');
-    await tester.tap(find.byTooltip('Zavřít'));
+    await tester.tap(find.byTooltip('Zavřít (Esc)'));
     await tester.pumpAndSettle();
     await tester.tap(chip('Konzultace k rozpočtu'));
     await tester.pumpAndSettle();
@@ -2625,7 +2625,7 @@ void main() {
     expect(find.text('Zítra, 14:00–15:00'), findsOneWidget);
     expect(find.text('Zasedací místnost B'), findsOneWidget);
     await _shot(tester, 'event-popover');
-    await tester.tap(find.byTooltip('Zavřít'));
+    await tester.tap(find.byTooltip('Zavřít (Esc)'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Rodina'));
     expect(visibility, (_local.resolve('family/'), false));
@@ -2717,7 +2717,7 @@ void main() {
       find.text('Dnes'),
       find.text('Měsíc'),
       find.descendant(of: header, matching: find.byIcon(Icons.chevron_right)),
-      find.byTooltip('Zavřít okno'),
+      find.byTooltip('Zavřít okno (Ctrl+Q)'),
     ]) {
       expect(control.hitTestable(), findsOneWidget);
       expect(find.ancestor(of: control, matching: dragAreas), findsNothing);
@@ -2952,7 +2952,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.byTooltip('Nová událost'));
+      await tester.tap(find.byTooltip('Nová událost (Ctrl+N)'));
       await tester.pumpAndSettle();
       await enterField(tester, 'Název', 'Čaj s Terezou');
       await tapText(tester, 'Upravit podrobnosti');
@@ -3030,7 +3030,7 @@ void main() {
 
       unawaited(window.trackWrite(active.future));
       if (key == null) {
-        await tester.tap(find.byTooltip('Zavřít okno'));
+        await tester.tap(find.byTooltip('Zavřít okno (Ctrl+Q)'));
       } else {
         await control(tester, key);
       }
@@ -4204,6 +4204,12 @@ void main() {
     expect(buttonFocused('Edit event'), isFalse);
     await _press(tester, LogicalKeyboardKey.escape);
     expect(details, findsNothing);
+    await tester.tap(chip('Tankování'));
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(details, findsNothing);
+    expect(find.byType(EventEditor), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
   });
 
   testWidgets('Shift and the arrows select month days for a new event', (
@@ -4273,6 +4279,7 @@ void main() {
 
     await _press(tester, LogicalKeyboardKey.delete);
     expect(find.text('Event deleted'), findsOneWidget);
+    expect(find.text('Ctrl+Z'), findsOneWidget);
     expect(chip('Skulkyho narozeniny'), findsNothing);
     expect(focusLabel(), 'calendar');
     await control(tester, LogicalKeyboardKey.keyZ);
@@ -4449,6 +4456,7 @@ void main() {
         )
         .enabled;
     expect([for (var i = 0; i < 3; i++) active(i)], [true, false, false]);
+    expect(find.text('↑ ↓ choose a result, Enter opens it'), findsOneWidget);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.arrowDown);
@@ -4486,6 +4494,62 @@ void main() {
     await control(tester, LogicalKeyboardKey.keyG);
     await _press(tester, LogicalKeyboardKey.escape);
     expect(field, findsNothing);
+  });
+
+  testWidgets('menus and tooltips teach the keys without large headings', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    expect(tester.widget<Text>(periodTitle).style?.fontSize, 20);
+    for (final hint in [
+      'Toggle sidebar (F9)',
+      'New event (Ctrl+N)',
+      'Today (Home)',
+      'Previous period (Page Up)',
+      'Next period (Page Down)',
+      'Month (Alt+1)',
+      'Week (Alt+2)',
+      'Agenda (Alt+3)',
+      'Synced (F5)',
+      'Search events (Ctrl+F)',
+      'Main menu (F10)',
+    ]) {
+      expect(find.byTooltip(hint), findsOneWidget, reason: hint);
+    }
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.text('Today')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Today (Home)'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Today (Home)'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+
+    await _press(tester, LogicalKeyboardKey.f10);
+    for (final key in ['F5', 'Ctrl+G', 'Ctrl+,', 'Ctrl+?']) {
+      expect(find.text(key), findsOneWidget, reason: key);
+    }
+    await _shot(tester, 'keyboard-menu');
+    await tester.tap(find.text('Go to date'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Go to date'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    await tester.tap(chip('Tankování'));
+    await tester.pumpAndSettle();
+    final title = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(EventDetails),
+        matching: find.text('Tankování'),
+      ),
+    );
+    expect(title.style?.fontSize, 19);
+    expect(find.byTooltip('Close (Esc)'), findsOneWidget);
+    expect(find.byTooltip('Enter'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
   });
 
   testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (

@@ -52,6 +52,11 @@ enum SyncStatus { idle, busy, done, error }
 enum CalendarView { month, week, agenda }
 
 const _headerLabelPadding = EdgeInsets.symmetric(horizontal: 12);
+const _viewKeys = [
+  LogicalKeyboardKey.digit1,
+  LogicalKeyboardKey.digit2,
+  LogicalKeyboardKey.digit3,
+];
 const _headerMenuStyle = MenuStyle(
   backgroundColor: WidgetStatePropertyAll(Colors.white),
   elevation: WidgetStatePropertyAll(0),
@@ -1353,7 +1358,10 @@ class CalendarScreenState extends State<CalendarScreen> {
                               ),
                             ),
                             IconButton(
-                              tooltip: Dates(context).l10n.close,
+                              tooltip: withKeys(
+                                Dates(context).l10n.close,
+                                'Esc',
+                              ),
                               icon: const Icon(Icons.close),
                               onPressed: () => Navigator.pop(context),
                             ),
@@ -1766,6 +1774,11 @@ class CalendarScreenState extends State<CalendarScreen> {
                           onPressed: () => _undo(pending),
                           child: Text(l.undo),
                         ),
+                        if (editing)
+                          const Text(
+                            'Ctrl+Z',
+                            style: TextStyle(color: Colors.white),
+                          ),
                       ],
                     ),
                   ),
@@ -1793,7 +1806,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         builder: (context, constraints) {
           final control = scaledExtent(context, headerControlExtent);
           final headingStyle = Theme.of(context).textTheme.headlineSmall!
-              .copyWith(fontSize: 24, fontWeight: FontWeight.w800);
+              .copyWith(fontWeight: FontWeight.w800);
           final todayStyle = controlText(context, 15);
           final viewStyle = controlText(context, 14, FontWeight.w700);
 
@@ -1868,7 +1881,7 @@ class CalendarScreenState extends State<CalendarScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _icon(
-                l.sidebar,
+                withKeys(l.sidebar, 'F9'),
                 Icons.view_sidebar_outlined,
                 _toggleSidebar,
                 buttonSize,
@@ -1877,30 +1890,38 @@ class CalendarScreenState extends State<CalendarScreen> {
               if (widget.editing != null)
                 KeyedSubtree(
                   key: _createButton,
-                  child: _icon(l.newEvent, Icons.add, _createToday, buttonSize),
+                  child: _icon(
+                    withKeys(l.newEvent, 'Ctrl+N'),
+                    Icons.add,
+                    _createToday,
+                    buttonSize,
+                  ),
                 ),
               const SizedBox(width: 4),
-              SizedBox(
-                width: todayWidth,
-                height: control,
-                child: OutlinedButton(
-                  onPressed: _goToToday,
-                  style: OutlinedButton.styleFrom(
-                    padding: _headerLabelPadding,
-                    textStyle: todayStyle,
+              Tooltip(
+                message: withKeys(l.today, 'Home'),
+                child: SizedBox(
+                  width: todayWidth,
+                  height: control,
+                  child: OutlinedButton(
+                    onPressed: _goToToday,
+                    style: OutlinedButton.styleFrom(
+                      padding: _headerLabelPadding,
+                      textStyle: todayStyle,
+                    ),
+                    child: Text(l.today),
                   ),
-                  child: Text(l.today),
                 ),
               ),
               const SizedBox(width: 4),
               _icon(
-                l.previous,
+                withKeys(l.previous, 'Page Up'),
                 Icons.chevron_left,
                 () => _stepPeriod(-1),
                 buttonSize,
               ),
               _icon(
-                l.next,
+                withKeys(l.next, 'Page Down'),
                 Icons.chevron_right,
                 () => _stepPeriod(1),
                 buttonSize,
@@ -1911,9 +1932,10 @@ class CalendarScreenState extends State<CalendarScreen> {
               ? MenuAnchor(
                   style: _headerMenuStyle,
                   menuChildren: [
-                    for (final entry in views.entries)
+                    for (final (i, entry) in views.entries.indexed)
                       MenuItemButton(
                         onPressed: () => _setView(entry.key),
+                        shortcut: SingleActivator(_viewKeys[i], alt: true),
                         leadingIcon: Icon(
                           Icons.check,
                           color: entry.key == _view ? ink : Colors.transparent,
@@ -1950,7 +1972,12 @@ class CalendarScreenState extends State<CalendarScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _syncIndicator(dates, buttonSize),
-              _icon(l.search, Icons.search, _search, buttonSize),
+              _icon(
+                withKeys(l.search, 'Ctrl+F'),
+                Icons.search,
+                _search,
+                buttonSize,
+              ),
               _mainMenu(dates, buttonSize),
             ],
           );
@@ -2016,7 +2043,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       liveRegion: true,
       // A disabled icon fades below e-ink contrast, so busy stays enabled but inert.
       child: _icon(
-        label,
+        withKeys(label, 'F5'),
         icon,
         widget.status == SyncStatus.busy ? () {} : widget.sync,
         buttonSize,
@@ -2032,17 +2059,32 @@ class CalendarScreenState extends State<CalendarScreen> {
       menuChildren: [
         MenuItemButton(
           onPressed: widget.sync,
+          shortcut: const SingleActivator(LogicalKeyboardKey.f5),
           leadingIcon: const Icon(Icons.sync),
           child: Text(l.sync),
         ),
         MenuItemButton(
+          onPressed: _goToDate,
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.keyG,
+            control: true,
+          ),
+          leadingIcon: const Icon(Icons.event_outlined),
+          child: Text(l.goToDate),
+        ),
+        MenuItemButton(
           onPressed: _openSettings,
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.comma,
+            control: true,
+          ),
           leadingIcon: const Icon(Icons.settings_outlined),
           child: Text(l.settings),
         ),
         if (widget.createCalendar != null)
           MenuItemButton(
             onPressed: _manageCalendars,
+            shortcut: const SingleActivator(LogicalKeyboardKey.f8),
             leadingIcon: const Icon(Icons.calendar_month_outlined),
             child: Text(l.manageCalendars),
           ),
@@ -2065,6 +2107,10 @@ class CalendarScreenState extends State<CalendarScreen> {
         ),
         MenuItemButton(
           onPressed: () => _showShortcuts(dates),
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.question,
+            control: true,
+          ),
           leadingIcon: const Icon(Icons.keyboard_outlined),
           child: Text(l.shortcuts),
         ),
@@ -2074,7 +2120,8 @@ class CalendarScreenState extends State<CalendarScreen> {
           child: Text(l.about),
         ),
       ],
-      builder: (_, _, _) => _icon(l.menu, Icons.menu, _toggleMenu, buttonSize),
+      builder: (_, _, _) =>
+          _icon(withKeys(l.menu, 'F10'), Icons.menu, _toggleMenu, buttonSize),
     );
   }
 
@@ -2239,20 +2286,23 @@ class _ViewSwitcher extends StatelessWidget {
           SizedBox(
             width: widths[i],
             height: height - 2,
-            child: Semantics(
-              selected: entry.key == current,
-              child: TextButton(
-                onPressed: () => onSelect(entry.key),
-                style: TextButton.styleFrom(
-                  shape: const RoundedRectangleBorder(),
-                  backgroundColor: entry.key == current ? ink : Colors.white,
-                  foregroundColor: entry.key == current ? Colors.white : ink,
-                  minimumSize: Size.zero,
-                  padding: _headerLabelPadding,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: style,
+            child: Tooltip(
+              message: withKeys(entry.value, 'Alt+${i + 1}'),
+              child: Semantics(
+                selected: entry.key == current,
+                child: TextButton(
+                  onPressed: () => onSelect(entry.key),
+                  style: TextButton.styleFrom(
+                    shape: const RoundedRectangleBorder(),
+                    backgroundColor: entry.key == current ? ink : Colors.white,
+                    foregroundColor: entry.key == current ? Colors.white : ink,
+                    minimumSize: Size.zero,
+                    padding: _headerLabelPadding,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: style,
+                  ),
+                  child: Text(entry.value),
                 ),
-                child: Text(entry.value),
               ),
             ),
           ),
@@ -2547,6 +2597,7 @@ class _SearchState extends State<_Search> {
                     decoration: InputDecoration(
                       labelText: l.search,
                       hintText: l.searchHint,
+                      helperText: _hits.length > 1 ? l.searchKeys : null,
                       prefixIcon: const Icon(Icons.search),
                     ),
                     onChanged: _search,
@@ -2563,7 +2614,7 @@ class _SearchState extends State<_Search> {
               ),
               const SizedBox(width: 8),
               IconButton(
-                tooltip: l.close,
+                tooltip: withKeys(l.close, 'Esc'),
                 onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.close),
               ),
@@ -2671,7 +2722,7 @@ class _DateJumpState extends State<_DateJump> {
           ),
           const SizedBox(width: 8),
           IconButton(
-            tooltip: l.close,
+            tooltip: withKeys(l.close, 'Esc'),
             onPressed: () => Navigator.pop(context),
             icon: const Icon(Icons.close),
           ),
@@ -2741,9 +2792,12 @@ class _EditChoices<T> extends StatelessWidget {
                 ),
               ),
             if (cancel)
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(Dates(context).l10n.cancel),
+              Tooltip(
+                message: 'Esc',
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(Dates(context).l10n.cancel),
+                ),
               ),
           ],
         ),

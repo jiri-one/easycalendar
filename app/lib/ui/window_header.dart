@@ -125,7 +125,12 @@ class WindowControls extends StatelessWidget {
           window.maximized ? windowManager.unmaximize : windowManager.maximize,
           size,
         ),
-        _button(Icons.close, l.closeWindow, windowManager.close, size),
+        _button(
+          Icons.close,
+          withKeys(l.closeWindow, 'Ctrl+Q'),
+          windowManager.close,
+          size,
+        ),
       ],
     );
   }

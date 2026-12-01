@@ -93,6 +93,18 @@ class EventDetails extends StatelessWidget {
       child: Focus(
         autofocus: !(keyboard && editable),
         skipTraversal: true,
+        onKeyEvent: (node, key) {
+          if (!editable ||
+              !node.hasPrimaryFocus ||
+              key is! KeyDownEvent ||
+              (key.logicalKey != LogicalKeyboardKey.enter &&
+                  key.logicalKey != LogicalKeyboardKey.numpadEnter)) {
+            return KeyEventResult.ignored;
+          }
+          Navigator.pop(context);
+          onEdit!(event);
+          return KeyEventResult.handled;
+        },
         child: _content(context, dates, l10n, editable),
       ),
     );
@@ -123,7 +135,7 @@ class EventDetails extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: l10n.close,
+                tooltip: withKeys(l10n.close, 'Esc'),
                 onPressed: () => Navigator.pop(context),
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.close),
@@ -165,14 +177,17 @@ class EventDetails extends StatelessWidget {
               runSpacing: 8,
               children: [
                 if (editable)
-                  OutlinedButton.icon(
-                    autofocus: keyboard,
-                    onPressed: () {
-                      Navigator.pop(context);
-                      onEdit!(event);
-                    },
-                    icon: const Icon(Icons.edit_outlined),
-                    label: Text(l10n.editEvent),
+                  Tooltip(
+                    message: 'Enter',
+                    child: OutlinedButton.icon(
+                      autofocus: keyboard,
+                      onPressed: () {
+                        Navigator.pop(context);
+                        onEdit!(event);
+                      },
+                      icon: const Icon(Icons.edit_outlined),
+                      label: Text(l10n.editEvent),
+                    ),
                   ),
                 if (onExport != null)
                   OutlinedButton.icon(

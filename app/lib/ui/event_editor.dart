@@ -146,11 +146,15 @@ class _QuickAddState extends State<QuickAdd> {
                         : () => Navigator.pop(context, _draft),
                     child: Text(l.editDetails),
                   ),
-                  FilledButton(
-                    onPressed: _busy || _needsSync || _title.text.trim().isEmpty
-                        ? null
-                        : _save,
-                    child: Text(l.saveEvent),
+                  Tooltip(
+                    message: 'Enter',
+                    child: FilledButton(
+                      onPressed:
+                          _busy || _needsSync || _title.text.trim().isEmpty
+                          ? null
+                          : _save,
+                      child: Text(l.saveEvent),
+                    ),
                   ),
                 ],
               ),
@@ -276,10 +280,13 @@ class _EventEditorState extends State<EventEditor> {
                 child: Text(l.discardChanges),
               ),
               const SizedBox(height: 5),
-              FilledButton(
-                autofocus: true,
-                onPressed: () => Navigator.pop(dialog, false),
-                child: Text(l.keepEditing),
+              Tooltip(
+                message: 'Esc',
+                child: FilledButton(
+                  autofocus: true,
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: Text(l.keepEditing),
+                ),
               ),
             ],
           ),
@@ -572,15 +579,21 @@ class _EventEditorState extends State<EventEditor> {
                     Wrap(
                       spacing: 8,
                       children: [
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () => Navigator.pop(context),
-                          child: Text(l.cancel),
+                        Tooltip(
+                          message: 'Esc',
+                          child: TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => Navigator.pop(context),
+                            child: Text(l.cancel),
+                          ),
                         ),
-                        FilledButton(
-                          onPressed: _busy || _needsSync ? null : _save,
-                          child: Text(l.done),
+                        Tooltip(
+                          message: 'Ctrl+Enter',
+                          child: FilledButton(
+                            onPressed: _busy || _needsSync ? null : _save,
+                            child: Text(l.done),
+                          ),
                         ),
                       ],
                     ),
@@ -876,9 +889,12 @@ class _DefaultRemindersDialogState extends State<DefaultRemindersDialog> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  TextButton(
-                    onPressed: _busy ? null : () => Navigator.pop(context),
-                    child: Text(l.cancel),
+                  Tooltip(
+                    message: 'Esc',
+                    child: TextButton(
+                      onPressed: _busy ? null : () => Navigator.pop(context),
+                      child: Text(l.cancel),
+                    ),
                   ),
                   const SizedBox(width: 8),
                   FilledButton(

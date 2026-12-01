@@ -18,7 +18,7 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 
 ## Keyboard
 
-The arrows pick a day, and a half hour in the week view. Shift extends the selection, and Enter creates an event in it. Tab and Shift+Tab move through the events of the shown month or week, and ↑ and ↓ move through the agenda. Enter opens the focused event, and Enter again edits it. Delete deletes it, and Esc returns to the day. Ctrl+F opens the chosen search result, Ctrl+G goes to a date, and Ctrl+Z undoes a deletion or move. Esc closes dialogs and asks before discarding an edited event, and Ctrl+Enter saves it. Ctrl+? lists all shortcuts.
+The arrows pick a day, and a half hour in the week view. Shift extends the selection, and Enter creates an event in it. Tab and Shift+Tab move through the events of the shown month or week, and ↑ and ↓ move through the agenda. Enter opens the focused event, and Enter again edits it. Delete deletes it, and Esc returns to the day. Ctrl+F opens the chosen search result, Ctrl+G goes to a date, and Ctrl+Z undoes a deletion or move. Esc closes dialogs and asks before discarding an edited event, and Ctrl+Enter saves it. Tooltips and the main menu name the keys, and Ctrl+? lists all shortcuts.
 
 ## Build and run
 

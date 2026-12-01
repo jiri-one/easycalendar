@@ -1038,7 +1038,7 @@ class _DayEventsState extends State<_DayEvents> {
                   ),
                 ),
                 IconButton(
-                  tooltip: dates.l10n.close,
+                  tooltip: withKeys(dates.l10n.close, 'Esc'),
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close),
                 ),
@@ -1849,12 +1849,12 @@ class AgendaViewState extends State<AgendaView> {
           child: Row(
             children: [
               IconButton(
-                tooltip: l.previousWeek,
+                tooltip: withKeys(l.previousWeek, '←'),
                 onPressed: () => stepWeek(-1),
                 icon: const Icon(Icons.chevron_left),
               ),
               IconButton(
-                tooltip: l.nextWeek,
+                tooltip: withKeys(l.nextWeek, '→'),
                 onPressed: () => stepWeek(1),
                 icon: const Icon(Icons.chevron_right),
               ),

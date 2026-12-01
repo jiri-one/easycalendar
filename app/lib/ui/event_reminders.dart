@@ -326,9 +326,12 @@ class _ReminderPickerState extends State<_ReminderPicker> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(l.cancel),
+                Tooltip(
+                  message: 'Esc',
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(l.cancel),
+                  ),
                 ),
                 FilledButton(
                   onPressed: offset == null
