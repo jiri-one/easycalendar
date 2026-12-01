@@ -76,14 +76,10 @@ class InvitationDialog extends StatefulWidget {
   State<InvitationDialog> createState() => _InvitationDialogState();
 }
 
-class _InvitationDialogState extends State<InvitationDialog> {
+class _InvitationDialogState extends State<InvitationDialog> with BusyAction {
   var _identity = 0;
-  late var _calendar = widget.calendars
-      .indexWhere((c) => c.href == widget.selected)
-      .clamp(0, widget.calendars.isEmpty ? 0 : widget.calendars.length - 1);
+  late var _calendar = preferredCalendar(widget.calendars, widget.selected);
   late var _thisInstance = widget.message.fromRange;
-  var _busy = false;
-  Object? _error;
   bool get _canPickInstance =>
       widget.occurrence?.source?.recurring == true &&
       (widget.message.recurrenceId == null || widget.message.fromRange);
@@ -119,55 +115,34 @@ class _InvitationDialogState extends State<InvitationDialog> {
             action == InvitationAction.remove)) {
       final confirmed = await editDialog<bool>(
         context,
-        editorPanel(
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(l.confirmInvitationRemoval),
-              const SizedBox(height: 16),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                children: [
-                  Tooltip(
-                    message: 'Esc',
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: Text(l.cancel),
-                    ),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: Text(l.removeInvitation),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        dialogPanel(
+          context,
+          children: [
+            Text(l.confirmInvitationRemoval),
+            const SizedBox(height: 16),
+          ],
+          actions: [
+            escButton(l.cancel, () => Navigator.pop(context, false)),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.removeInvitation),
+            ),
+          ],
         ),
       );
       if (!mounted || confirmed != true) return;
     }
     final identities = _identities(message);
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
+    await runBusy(() async {
       final result = await widget.actions.respond(
         message,
         action,
         identities.elementAtOrNull(_identity),
-        widget.calendars.elementAtOrNull(_calendar)?.href,
+        _calendar?.href,
         _stored,
       );
       if (mounted) Navigator.pop(context, result);
-    } catch (error) {
-      if (mounted) setState(() => _error = error);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    });
   }
 
   @override
@@ -197,7 +172,7 @@ class _InvitationDialogState extends State<InvitationDialog> {
     final organizer = message.organizer;
     final location = message.event.property('LOCATION')?.text;
     final notes = message.event.property('DESCRIPTION')?.text;
-    final available = !_busy && identities.isNotEmpty;
+    final available = !busy && identities.isNotEmpty;
     final detail = SingleChildScrollView(
       padding: EdgeInsets.all(widget.popover ? 18 : 2),
       child: Column(
@@ -244,7 +219,7 @@ class _InvitationDialogState extends State<InvitationDialog> {
               l.invitationScope,
               _thisInstance ? 1 : 0,
               [l.invitationEntireSeries, l.invitationOneOccurrence],
-              _busy
+              busy
                   ? null
                   : (index) => setState(() => _thisInstance = index == 1),
             ),
@@ -255,16 +230,16 @@ class _InvitationDialogState extends State<InvitationDialog> {
               l.replySender,
               _identity,
               identities.map(_person).toList(),
-              _busy ? null : (index) => setState(() => _identity = index),
+              busy ? null : (index) => setState(() => _identity = index),
             ),
           ],
           if (current == null && writable && !message.cancellation) ...[
             const SizedBox(height: 14),
-            selectField(
-              l.calendar,
-              _calendar,
-              widget.calendars.map((calendar) => calendar.name).toList(),
-              _busy ? null : (index) => setState(() => _calendar = index),
+            calendarField(
+              l,
+              _calendar?.href,
+              widget.calendars,
+              busy ? null : (calendar) => setState(() => _calendar = calendar),
             ),
           ],
           if (identities.isEmpty)
@@ -284,7 +259,7 @@ class _InvitationDialogState extends State<InvitationDialog> {
               padding: const EdgeInsets.only(top: 10),
               child: Text(l.invitationNotFound),
             ),
-          if (_error case final error?)
+          if (error case final error?)
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: Text(eventWriteError(l, error)),
@@ -296,7 +271,7 @@ class _InvitationDialogState extends State<InvitationDialog> {
               children: [
                 if (widget.onEdit case final edit?)
                   TextButton(
-                    onPressed: _busy
+                    onPressed: busy
                         ? null
                         : () {
                             Navigator.pop(context);
@@ -306,7 +281,7 @@ class _InvitationDialogState extends State<InvitationDialog> {
                   ),
                 if (widget.onExport case final export?)
                   TextButton(
-                    onPressed: _busy
+                    onPressed: busy
                         ? null
                         : () {
                             Navigator.pop(context);
@@ -318,66 +293,55 @@ class _InvitationDialogState extends State<InvitationDialog> {
             ),
           ],
           const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.end,
-            children: [
-              Tooltip(
-                message: 'Esc',
-                child: TextButton(
-                  onPressed: _busy ? null : () => Navigator.pop(context),
-                  child: Text(l.close),
-                ),
+          dialogActions([
+            escButton(l.close, busy ? null : () => Navigator.pop(context)),
+            if (message.cancellation && current != null) ...[
+              OutlinedButton(
+                onPressed: available && writable
+                    ? () => _apply(InvitationAction.keepCancelled)
+                    : null,
+                child: Text(l.keepCancelled),
               ),
-              if (message.cancellation && current != null) ...[
-                OutlinedButton(
-                  onPressed: available && writable
-                      ? () => _apply(InvitationAction.keepCancelled)
-                      : null,
-                  child: Text(l.keepCancelled),
-                ),
-                FilledButton(
-                  onPressed: available && writable
-                      ? () => _apply(InvitationAction.remove)
-                      : null,
-                  child: Text(l.removeInvitation),
-                ),
-              ],
-              if (!message.cancellation) ...[
-                if (canUpdate)
-                  OutlinedButton(
-                    onPressed: available && writable
-                        ? () => _apply(InvitationAction.update)
-                        : null,
-                    child: Text(l.applyInvitationUpdate),
-                  ),
-                OutlinedButton(
-                  onPressed: available && (current == null || writable)
-                      ? () => _apply(InvitationAction.decline)
-                      : null,
-                  child: Text(l.declineInvitation),
-                ),
-                OutlinedButton(
-                  onPressed: available && writable
-                      ? () => _apply(InvitationAction.tentative)
-                      : null,
-                  child: Text(l.tentativeInvitation),
-                ),
-                FilledButton(
-                  onPressed: available && writable
-                      ? () => _apply(InvitationAction.accept)
-                      : null,
-                  child: Text(l.acceptInvitation),
-                ),
-              ],
+              FilledButton(
+                onPressed: available && writable
+                    ? () => _apply(InvitationAction.remove)
+                    : null,
+                child: Text(l.removeInvitation),
+              ),
             ],
-          ),
+            if (!message.cancellation) ...[
+              if (canUpdate)
+                OutlinedButton(
+                  onPressed: available && writable
+                      ? () => _apply(InvitationAction.update)
+                      : null,
+                  child: Text(l.applyInvitationUpdate),
+                ),
+              OutlinedButton(
+                onPressed: available && (current == null || writable)
+                    ? () => _apply(InvitationAction.decline)
+                    : null,
+                child: Text(l.declineInvitation),
+              ),
+              OutlinedButton(
+                onPressed: available && writable
+                    ? () => _apply(InvitationAction.tentative)
+                    : null,
+                child: Text(l.tentativeInvitation),
+              ),
+              FilledButton(
+                onPressed: available && writable
+                    ? () => _apply(InvitationAction.accept)
+                    : null,
+                child: Text(l.acceptInvitation),
+              ),
+            ],
+          ]),
         ],
       ),
     );
     return PopScope(
-      canPop: !_busy,
+      canPop: !busy,
       child: widget.popover ? detail : editorPanel(detail, width: 680),
     );
   }
@@ -466,18 +430,13 @@ class ReplyDialog extends StatefulWidget {
   State<ReplyDialog> createState() => _ReplyDialogState();
 }
 
-class _ReplyDialogState extends State<ReplyDialog> {
+class _ReplyDialogState extends State<ReplyDialog> with BusyAction {
   late ReplyDelivery _delivery = widget.initial;
-  bool _busy = false;
+  // Kept through a later run that does not fail, as the SMTP reply may have gone out.
   bool _uncertain = false;
-  bool _failed = false;
 
   Future<void> _run() async {
-    setState(() {
-      _busy = true;
-      _failed = false;
-    });
-    try {
+    await runBusy(() async {
       final done = await trackWindowWork(context, widget.run(_delivery));
       if (mounted && done) {
         final outcome = switch (_delivery) {
@@ -488,14 +447,9 @@ class _ReplyDialogState extends State<ReplyDialog> {
         };
         Navigator.pop(context, outcome);
       }
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _uncertain = error is SmtpFailure && error.uncertain;
-        _failed = true;
-      });
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    });
+    if (error case final failure? when mounted) {
+      setState(() => _uncertain = failure is SmtpFailure && failure.uncertain);
     }
   }
 
@@ -503,76 +457,60 @@ class _ReplyDialogState extends State<ReplyDialog> {
   Widget build(BuildContext context) {
     final l = Dates(context).l10n;
     return PopScope(
-      canPop: !_busy && !_uncertain,
-      child: editorPanel(
-        SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                l.invitationReply,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              Text('${l.replyRecipient} · ${widget.recipient}'),
-              if (widget.serverFailure case final status?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(l.replyServerFailure(status)),
-                ),
-              const SizedBox(height: 14),
-              selectField(
-                l.replyMethod,
-                _delivery.index,
-                ReplyDelivery.values
-                    .map((type) => deliveryName(l, type))
-                    .toList(),
-                _busy
-                    ? null
-                    : (index) => setState(
-                        () => _delivery = ReplyDelivery.values[index],
-                      ),
-              ),
-              if (_delivery == ReplyDelivery.thunderbird)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(l.replyAttachmentWarning),
-                ),
-              if (_failed)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(_uncertain ? l.replyUncertain : l.replyFailed),
-                ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => Navigator.pop(
-                            context,
-                            _uncertain ? ReplyOutcome.uncertain : null,
-                          ),
-                    child: Text(l.close),
-                  ),
-                  FilledButton(
-                    onPressed:
-                        _busy ||
-                            _delivery == ReplyDelivery.ask ||
-                            _uncertain && _delivery == ReplyDelivery.smtp
-                        ? null
-                        : _run,
-                    child: Text(deliveryName(l, _delivery)),
-                  ),
-                ],
-              ),
-            ],
+      canPop: !busy && !_uncertain,
+      child: dialogPanel(
+        context,
+        title: l.invitationReply,
+        children: [
+          const SizedBox(height: 12),
+          Text('${l.replyRecipient} · ${widget.recipient}'),
+          if (widget.serverFailure case final status?)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(l.replyServerFailure(status)),
+            ),
+          const SizedBox(height: 14),
+          selectField(
+            l.replyMethod,
+            _delivery.index,
+            ReplyDelivery.values.map((type) => deliveryName(l, type)).toList(),
+            busy
+                ? null
+                : (index) =>
+                      setState(() => _delivery = ReplyDelivery.values[index]),
           ),
-        ),
+          if (_delivery == ReplyDelivery.thunderbird)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(l.replyAttachmentWarning),
+            ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(_uncertain ? l.replyUncertain : l.replyFailed),
+            ),
+          const SizedBox(height: 14),
+        ],
+        actions: [
+          escButton(
+            l.close,
+            busy
+                ? null
+                : () => Navigator.pop(
+                    context,
+                    _uncertain ? ReplyOutcome.uncertain : null,
+                  ),
+          ),
+          FilledButton(
+            onPressed:
+                busy ||
+                    _delivery == ReplyDelivery.ask ||
+                    _uncertain && _delivery == ReplyDelivery.smtp
+                ? null
+                : _run,
+            child: Text(deliveryName(l, _delivery)),
+          ),
+        ],
         width: 550,
       ),
     );

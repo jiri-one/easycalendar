@@ -4,6 +4,7 @@ import '../core/calendar.dart';
 import '../data/account_service.dart';
 import '../data/caldav.dart';
 import '../l10n/app_localizations.dart';
+import 'event_reminders.dart';
 import 'presentation.dart';
 import 'window_header.dart';
 
@@ -46,13 +47,11 @@ class AccountScreen extends StatefulWidget {
   State<AccountScreen> createState() => _AccountScreenState();
 }
 
-class _AccountScreenState extends State<AccountScreen> {
+class _AccountScreenState extends State<AccountScreen> with BusyAction {
   final _form = GlobalKey<FormState>();
   late final _url = TextEditingController(text: widget.account?.url.toString());
   late final _username = TextEditingController(text: widget.account?.username);
   final _password = TextEditingController();
-  bool _busy = false;
-  CalendarError? _error;
 
   @override
   void dispose() {
@@ -63,24 +62,18 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Future<void> _submit() async {
-    if (_busy || !_form.currentState!.validate()) return;
-    setState(() {
-      _busy = true;
-      _error = null;
+    if (busy || !_form.currentState!.validate()) return;
+    await runBusy<CalendarError>(() async {
+      try {
+        await widget.connect(
+          accountUri(_url.text),
+          _username.text.trim(),
+          _password.text,
+        );
+      } on Exception {
+        throw CalendarError.storage;
+      }
     });
-    try {
-      await widget.connect(
-        accountUri(_url.text),
-        _username.text.trim(),
-        _password.text,
-      );
-    } on CalendarError catch (error) {
-      if (mounted) setState(() => _error = error);
-    } on Exception {
-      if (mounted) setState(() => _error = CalendarError.storage);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   @override
@@ -126,7 +119,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       const SizedBox(height: 21),
                       TextFormField(
                         controller: _url,
-                        enabled: !_busy,
+                        enabled: !busy,
                         autofocus: widget.account == null,
                         decoration: InputDecoration(
                           labelText: l.url,
@@ -147,7 +140,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       const SizedBox(height: 14),
                       TextFormField(
                         controller: _username,
-                        enabled: !_busy,
+                        enabled: !busy,
                         decoration: InputDecoration(labelText: l.username),
                         autofillHints: const [AutofillHints.username],
                         textInputAction: TextInputAction.next,
@@ -162,7 +155,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       const SizedBox(height: 14),
                       TextFormField(
                         controller: _password,
-                        enabled: !_busy,
+                        enabled: !busy,
                         decoration: InputDecoration(labelText: l.password),
                         autofillHints: const [AutofillHints.password],
                         obscureText: true,
@@ -173,7 +166,7 @@ class _AccountScreenState extends State<AccountScreen> {
                             ? l.passwordRequired
                             : null,
                       ),
-                      if (_error case final CalendarError error) ...[
+                      if (error case final CalendarError error) ...[
                         const SizedBox(height: 14),
                         Text(
                           calendarErrorText(l, error),
@@ -186,15 +179,15 @@ class _AccountScreenState extends State<AccountScreen> {
                         children: [
                           if (widget.cancel != null) ...[
                             TextButton(
-                              onPressed: _busy ? null : widget.cancel,
+                              onPressed: busy ? null : widget.cancel,
                               child: Text(l.cancel),
                             ),
                             const SizedBox(width: 8),
                           ],
                           FilledButton(
-                            onPressed: _busy ? null : _submit,
+                            onPressed: busy ? null : _submit,
                             child: Text(
-                              _busy
+                              busy
                                   ? l.connecting
                                   : widget.account == null
                                   ? l.connect

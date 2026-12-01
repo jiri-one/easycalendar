@@ -893,11 +893,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       _dialog(l.newEvent, Text(l.noWritableCalendar));
       return;
     }
-    final calendar =
-        calendars
-            .where((item) => item.href == editing.lastCalendar)
-            .firstOrNull ??
-        calendars.first;
+    final calendar = preferredCalendar(calendars, editing.lastCalendar)!;
     final times = EventTimes(
       selected.start,
       selected.end,
@@ -922,10 +918,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         calendars: calendars,
         caption: caption,
         defaultAlarms: editing.alarmsFor(times.allDay),
-        save: (draft) async {
-          await editing.create(draft);
-          return true;
-        },
+        save: editing.create,
       ),
       width: 410,
       location: location,
@@ -2720,35 +2713,24 @@ class _EditChoices<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: cancel,
-    child: editorPanel(
-      SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            for (final (label, value) in choices)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 5),
-                child: OutlinedButton(
-                  onPressed: value == null
-                      ? null
-                      : () => Navigator.pop(context, value),
-                  child: Text(label),
-                ),
-              ),
-            if (cancel)
-              Tooltip(
-                message: 'Esc',
-                child: TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(Dates(context).l10n.cancel),
-                ),
-              ),
-          ],
-        ),
-      ),
+    child: dialogPanel(
+      context,
+      title: title,
+      children: [
+        const SizedBox(height: 12),
+        for (final (label, value) in choices)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5),
+            child: OutlinedButton(
+              onPressed: value == null
+                  ? null
+                  : () => Navigator.pop(context, value),
+              child: Text(label),
+            ),
+          ),
+        if (cancel)
+          escButton(Dates(context).l10n.cancel, () => Navigator.pop(context)),
+      ],
       width: 455,
     ),
   );
