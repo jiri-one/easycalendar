@@ -109,11 +109,7 @@ class _CalendarManagementState extends State<CalendarManagement>
                 Expanded(
                   child: CalendarToggleTile(
                     checkbox: true,
-                    title: Text(
-                      calendar.available
-                          ? calendar.name
-                          : '${calendar.name} · ${l.calendarUnavailable}',
-                    ),
+                    title: Text(calendarLabel(calendar, l)),
                     leading: CalendarMarker(calendar),
                     value: _visible[calendar.href] ?? false,
                     onChanged: busy || !calendar.available

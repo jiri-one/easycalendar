@@ -102,13 +102,13 @@ class _QuickAddState extends State<QuickAdd> with BusyAction {
                 decoration: InputDecoration(labelText: l.eventTitleField),
               ),
               const SizedBox(height: 12),
-              _calendarField(
+              calendarField(
                 l,
                 _calendar,
                 widget.calendars,
                 busy
                     ? null
-                    : (calendar) => setState(() => _calendar = calendar),
+                    : (calendar) => setState(() => _calendar = calendar.href),
               ),
               if (error case final error?)
                 Padding(
@@ -485,14 +485,14 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                         const SizedBox(height: 10),
                         _field(_location, l.location),
                         const SizedBox(height: 10),
-                        _calendarField(
+                        calendarField(
                           l,
                           _calendar,
                           widget.calendars,
                           busy
                               ? null
                               : (calendar) =>
-                                    setState(() => _calendar = calendar),
+                                    setState(() => _calendar = calendar.href),
                         ),
                         const SizedBox(height: 8),
                         CalendarToggleTile(
@@ -656,16 +656,25 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   );
 }
 
-Widget _calendarField(
+String calendarLabel(CalendarInfo calendar, AppLocalizations l) =>
+    calendar.available
+    ? calendar.name
+    : '${calendar.name} · ${l.calendarUnavailable}';
+
+CalendarInfo? preferredCalendar(List<CalendarInfo> calendars, Uri? href) =>
+    calendars.where((calendar) => calendar.href == href).firstOrNull ??
+    calendars.firstOrNull;
+
+Widget calendarField(
   AppLocalizations l,
-  Uri current,
+  Uri? current,
   List<CalendarInfo> calendars,
-  ValueChanged<Uri>? change,
+  ValueChanged<CalendarInfo>? change,
 ) {
   final index = calendars.indexWhere((candidate) => candidate.href == current);
   return selectField(l.calendar, index < 0 ? 0 : index, [
-    for (final calendar in calendars) calendar.name,
-  ], change == null ? null : (index) => change(calendars[index].href));
+    for (final calendar in calendars) calendarLabel(calendar, l),
+  ], change == null ? null : (index) => change(calendars[index]));
 }
 
 class _RepeatFields {

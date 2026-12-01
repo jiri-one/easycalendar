@@ -842,11 +842,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       _dialog(l.newEvent, Text(l.noWritableCalendar));
       return;
     }
-    final calendar =
-        calendars
-            .where((item) => item.href == editing.lastCalendar)
-            .firstOrNull ??
-        calendars.first;
+    final calendar = preferredCalendar(calendars, editing.lastCalendar)!;
     final times = EventTimes(
       selected.start,
       selected.end,

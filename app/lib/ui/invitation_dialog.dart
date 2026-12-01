@@ -78,9 +78,7 @@ class InvitationDialog extends StatefulWidget {
 
 class _InvitationDialogState extends State<InvitationDialog> with BusyAction {
   var _identity = 0;
-  late var _calendar = widget.calendars
-      .indexWhere((c) => c.href == widget.selected)
-      .clamp(0, widget.calendars.isEmpty ? 0 : widget.calendars.length - 1);
+  late var _calendar = preferredCalendar(widget.calendars, widget.selected);
   late var _thisInstance = widget.message.fromRange;
   bool get _canPickInstance =>
       widget.occurrence?.source?.recurring == true &&
@@ -140,7 +138,7 @@ class _InvitationDialogState extends State<InvitationDialog> with BusyAction {
         message,
         action,
         identities.elementAtOrNull(_identity),
-        widget.calendars.elementAtOrNull(_calendar)?.href,
+        _calendar?.href,
         _stored,
       );
       if (mounted) Navigator.pop(context, result);
@@ -237,11 +235,11 @@ class _InvitationDialogState extends State<InvitationDialog> with BusyAction {
           ],
           if (current == null && writable && !message.cancellation) ...[
             const SizedBox(height: 14),
-            selectField(
-              l.calendar,
-              _calendar,
-              widget.calendars.map((calendar) => calendar.name).toList(),
-              busy ? null : (index) => setState(() => _calendar = index),
+            calendarField(
+              l,
+              _calendar?.href,
+              widget.calendars,
+              busy ? null : (calendar) => setState(() => _calendar = calendar),
             ),
           ],
           if (identities.isEmpty)

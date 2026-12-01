@@ -32,17 +32,14 @@ class CalendarFileDialog<T> extends StatefulWidget {
 
 class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>>
     with BusyAction {
-  late int _calendar = widget.calendars
-      .indexWhere((item) => item.href == widget.selected)
-      .clamp(0, widget.calendars.length - 1);
+  late var _calendar = preferredCalendar(widget.calendars, widget.selected)!;
   bool _dropParticipants = true;
 
   Future<void> _run() => runBusy(() async {
-    final calendar = widget.calendars[_calendar];
     final import = widget.withParticipants;
     final result = await (import == null
-        ? widget.run(calendar)
-        : import(calendar, _dropParticipants));
+        ? widget.run(_calendar)
+        : import(_calendar, _dropParticipants));
     if (result != null && mounted) Navigator.pop(context, result);
   });
 
@@ -61,12 +58,12 @@ class _CalendarFileDialogState<T> extends State<CalendarFileDialog<T>>
               child: Text(filename, overflow: TextOverflow.ellipsis),
             ),
           const SizedBox(height: 18),
-          selectField(l.calendar, _calendar, [
-            for (final calendar in widget.calendars)
-              calendar.available
-                  ? calendar.name
-                  : '${calendar.name} · ${l.calendarUnavailable}',
-          ], busy ? null : (index) => setState(() => _calendar = index)),
+          calendarField(
+            l,
+            _calendar.href,
+            widget.calendars,
+            busy ? null : (calendar) => setState(() => _calendar = calendar),
+          ),
           if (widget.withParticipants != null) ...[
             const SizedBox(height: 14),
             Text(l.importParticipantsNotice),
