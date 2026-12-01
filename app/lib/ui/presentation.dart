@@ -202,6 +202,12 @@ class _InstantPageTransition extends PageTransitionsBuilder {
   ) => child;
 }
 
+final _formats = <(String, String), DateFormat>{};
+
+// Each chip formats dates on every build, and building a DateFormat parses its pattern.
+DateFormat _cachedFormat(String pattern, String locale) =>
+    _formats[(pattern, locale)] ??= DateFormat(pattern, locale);
+
 class Dates {
   factory Dates(BuildContext context) {
     final display = CalendarDisplay.of(context);
@@ -212,12 +218,12 @@ class Dates {
     final useSystemFormats =
         preferences.formats == CalendarFormats.system && system != null;
     final locale = useSystemFormats ? system : ui;
-    final symbols = DateFormat.yMd(locale).dateSymbols;
+    final symbols = _cachedFormat('yMd', locale).dateSymbols;
     final systemWeekday = system == null ? null : desktop?.firstWeekday;
     final firstWeekday =
         preferences.firstWeekday.day ??
         systemWeekday ??
-        DateFormat.yMd(system ?? ui).dateSymbols.FIRSTDAYOFWEEK + 1;
+        _cachedFormat('yMd', system ?? ui).dateSymbols.FIRSTDAYOFWEEK + 1;
     final minimumDays = useSystemFormats ? desktop?.minimumDays : null;
     return Dates._(
       AppLocalizations.of(context),
@@ -232,7 +238,7 @@ class Dates {
     );
   }
 
-  const Dates._(
+  Dates._(
     this.l10n,
     this.locale,
     this.firstWeekday,
@@ -247,23 +253,30 @@ class Dates {
   final bool weekNumbers;
 
   String _format(String pattern, DateTime date) =>
-      DateFormat(pattern, locale).format(date);
+      _cachedFormat(pattern, locale).format(date);
 
-  DateFormat get dateFormat => DateFormat.yMd(locale);
-  DateFormat get clockFormat {
-    final format = DateFormat.jm(locale);
-    return format.pattern!.contains('a') ? format : DateFormat('HH:mm', locale);
-  }
+  late final DateFormat dateFormat = _cachedFormat('yMd', locale);
+  late final bool twelveHour = _cachedFormat(
+    'jm',
+    locale,
+  ).pattern!.contains('a');
+  late final DateFormat clockFormat = _cachedFormat(
+    twelveHour ? 'jm' : 'HH:mm',
+    locale,
+  );
 
   String time(DateTime date) => clockFormat.format(date);
   String shortDate(DateTime date) => dateFormat.format(date);
+  String get dateHint => shortDate(DateTime.utc(2026, 11, 30));
   String month(DateTime date) => _format('LLLL', date);
   String monthYear(DateTime date) => _format('LLLL yyyy', date);
   String weekday(DateTime date) => _format('EEE', date);
-  String fullDay(DateTime date) => DateFormat.MMMMEEEEd(locale).format(date);
-  String shortDay(DateTime date) => DateFormat.MMMd(locale).format(date);
+  String fullDay(DateTime date) => _format('MMMMEEEEd', date);
+  String shortDay(DateTime date) => _format('MMMd', date);
   int weekNumber(DateTime date) =>
       calendarWeekNumber(date, firstWeekday, minimumDays);
+  DateTime monthGridStart(DateTime date) =>
+      weekOf(DateTime.utc(date.year, date.month), firstWeekday);
 
   String period(DateTime first, DateTime last, {bool includeYear = true}) {
     if (first.year != last.year) {
@@ -272,11 +285,15 @@ class Dates {
     if (Intl.shortLocale(locale) == 'cs') {
       return '${_format('d. M.', first)} – ${_format(includeYear ? 'd. M. y' : 'd. M.', last)}';
     }
-    final end = includeYear
-        ? DateFormat.yMMMd(locale).format(last)
-        : shortDay(last);
+    final end = includeYear ? _format('yMMMd', last) : shortDay(last);
     return '${shortDay(first)} – $end';
   }
+
+  String weekTitle(DateTime first, DateTime last, {bool includeYear = true}) =>
+      [
+        if (weekNumbers) l10n.weekNumberLabel(weekNumber(first)),
+        period(first, last, includeYear: includeYear),
+      ].join(' · ');
 
   String capitalized(String value) =>
       value.isEmpty ? value : value[0].toUpperCase() + value.substring(1);
@@ -299,9 +316,7 @@ class Dates {
           : '$from–${time(event.end)}';
     }
     final first = dayOf(event.start);
-    final last = event.allDay && event.end.isAfter(event.start)
-        ? shiftDays(dayOf(event.end), -1)
-        : dayOf(event.end);
+    final last = lastDay(event);
     if (!event.allDay) {
       return '${shortDay(first)} ${time(event.start)} – '
           '${shortDay(last)} ${time(event.end)}';
@@ -313,9 +328,7 @@ class Dates {
 
   String range(CalendarEvent event, DateTime today) {
     final start = dayOf(event.start);
-    final end = event.allDay && event.end.isAfter(event.start)
-        ? shiftDays(dayOf(event.end), -1)
-        : dayOf(event.end);
+    final end = lastDay(event);
     final first = relative(start, today);
     if (event.allDay) {
       return start == end ? first : '$first – ${relative(end, today)}';
@@ -476,7 +489,8 @@ class CalendarMarker extends StatelessWidget {
         ? int.parse(raw.substring(1, 7), radix: 16)
         : null;
     return calendarTooltip(
-      Dates(context).l10n.calendarTooltip(calendar.markerText, calendar.name),
+      AppLocalizations.of(context)
+          .calendarTooltip(calendar.markerText, calendar.name),
       announce: announce,
       child: ExcludeSemantics(
         child: Container(
@@ -533,6 +547,94 @@ Widget calendarTooltip(
   child: child,
 );
 
+Future<T?> showInstantDialog<T>(
+  BuildContext context,
+  WidgetBuilder builder, {
+  Color barrierColor = Colors.transparent,
+}) => showGeneralDialog<T>(
+  context: context,
+  barrierDismissible: true,
+  barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+  barrierColor: barrierColor,
+  transitionDuration: Duration.zero,
+  pageBuilder: (context, _, _) => builder(context),
+);
+
+class CloseDialogButton extends StatelessWidget {
+  const CloseDialogButton({super.key, this.visualDensity});
+
+  final VisualDensity? visualDensity;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: withKeys(AppLocalizations.of(context).close, 'Esc'),
+    onPressed: () => Navigator.pop(context),
+    visualDensity: visualDensity,
+    icon: const Icon(Icons.close),
+  );
+}
+
+class DialogHeader extends StatelessWidget {
+  const DialogHeader(this.title, {super.key, this.style});
+
+  final String title;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(child: Text(title, style: style)),
+      const CloseDialogButton(),
+    ],
+  );
+}
+
+class DayNumberButton extends StatelessWidget {
+  const DayNumberButton(
+    this.day, {
+    super.key,
+    required this.label,
+    required this.today,
+    required this.marked,
+    required this.muted,
+    required this.onPressed,
+    required this.minimumSize,
+    required this.padding,
+    required this.fontSize,
+    this.fontWeight,
+  });
+
+  final DateTime day;
+  final String label;
+  final bool today;
+  final bool marked;
+  final bool muted;
+  final VoidCallback onPressed;
+  final Size minimumSize;
+  final EdgeInsetsGeometry padding;
+  final double fontSize;
+  final FontWeight? fontWeight;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: onPressed,
+    style: TextButton.styleFrom(
+      foregroundColor: today
+          ? Colors.white
+          : muted
+          ? secondaryInk
+          : ink,
+      backgroundColor: today ? ink : null,
+      side: marked && !today ? const BorderSide(color: ink) : BorderSide.none,
+      minimumSize: minimumSize,
+      padding: padding,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: controlText(context, fontSize, fontWeight),
+    ),
+    child: Text('${day.day}', semanticsLabel: label),
+  );
+}
+
 class OutlinedPanel extends StatelessWidget {
   const OutlinedPanel({super.key, required this.child});
 
@@ -564,3 +666,13 @@ bool onDay(CalendarEvent event, DateTime day) {
 
 bool spansDays(CalendarEvent event) =>
     event.allDay || onDay(event, shiftDays(dayOf(event.start), 1));
+
+DateTime lastDay(CalendarEvent event) =>
+    event.allDay && event.end.isAfter(event.start)
+    ? shiftDays(dayOf(event.end), -1)
+    : dayOf(event.end);
+
+extension EventAccess on CalendarEvent {
+  // Edits find the stored event by its UID, so an event without one stays read-only.
+  bool get editable => !calendar.readOnly && source?.uid != null;
+}

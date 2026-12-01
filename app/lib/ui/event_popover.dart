@@ -18,41 +18,34 @@ Future<T?> calendarPopover<T>(
   final box = anchor.findRenderObject()! as RenderBox;
   final point = location ?? box.localToGlobal(Offset.zero);
   final height = anchorHeight ?? (location == null ? box.size.height : 0.0);
-  return showGeneralDialog<T>(
-    context: anchor,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(anchor).modalBarrierDismissLabel,
-    barrierColor: Colors.transparent,
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) {
-      final screen = MediaQuery.sizeOf(context);
-      final panelWidth = width.clamp(1.0, screen.width - 24);
-      final left = point.dx.clamp(12.0, screen.width - panelWidth - 12);
-      final below = screen.height - point.dy - height - 12;
-      final above = point.dy - 12;
-      final openBelow = below >= 340 || below >= above;
-      final maxHeight = (openBelow ? below : above).clamp(
-        70.0,
-        screen.height - 24,
-      );
-      return Stack(
-        children: [
-          Positioned(
-            top: openBelow ? point.dy + height + 4 : null,
-            bottom: openBelow ? null : screen.height - point.dy + 4,
-            left: left,
-            width: panelWidth,
-            child: OutlinedPanel(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxHeight),
-                child: child,
-              ),
+  return showInstantDialog<T>(anchor, (context) {
+    final screen = MediaQuery.sizeOf(context);
+    final panelWidth = width.clamp(1.0, screen.width - 24);
+    final left = point.dx.clamp(12.0, screen.width - panelWidth - 12);
+    final below = screen.height - point.dy - height - 12;
+    final above = point.dy - 12;
+    final openBelow = below >= 340 || below >= above;
+    final maxHeight = (openBelow ? below : above).clamp(
+      70.0,
+      screen.height - 24,
+    );
+    return Stack(
+      children: [
+        Positioned(
+          top: openBelow ? point.dy + height + 4 : null,
+          bottom: openBelow ? null : screen.height - point.dy + 4,
+          left: left,
+          width: panelWidth,
+          child: OutlinedPanel(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: child,
             ),
           ),
-        ],
-      );
-    },
-  );
+        ),
+      ],
+    );
+  });
 }
 
 class EventDetails extends StatelessWidget {
@@ -78,8 +71,7 @@ class EventDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final dates = Dates(context);
     final l10n = dates.l10n;
-    final editable =
-        !event.calendar.readOnly && event.source?.uid != null && onEdit != null;
+    final editable = event.editable && onEdit != null;
     final delete = onDelete;
     return CallbackShortcuts(
       bindings: {
@@ -134,12 +126,7 @@ class EventDetails extends StatelessWidget {
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: withKeys(l10n.close, 'Esc'),
-                onPressed: () => Navigator.pop(context),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close),
-              ),
+              const CloseDialogButton(visualDensity: VisualDensity.compact),
             ],
           ),
           Text(
@@ -273,9 +260,7 @@ class EventRow extends StatelessWidget {
           SizedBox(
             width: scaledExtent(
               context,
-              dates.clockFormat.pattern!.contains('a')
-                  ? (showEnd ? 162 : 92)
-                  : (showEnd ? 112 : 76),
+              dates.twelveHour ? (showEnd ? 162 : 92) : (showEnd ? 112 : 76),
             ),
             child: Text(
               event.allDay
@@ -451,9 +436,7 @@ class EventChip extends StatelessWidget {
       ),
     );
     final chip = calendarTooltip(tooltip, announce: false, child: button);
-    if (!canDrag || event.calendar.readOnly || event.source?.uid == null) {
-      return chip;
-    }
+    if (!canDrag || !event.editable) return chip;
     return Draggable<CalendarEvent>(
       data: event,
       dragAnchorStrategy: pointerDragAnchorStrategy,
