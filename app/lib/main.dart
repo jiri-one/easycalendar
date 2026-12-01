@@ -527,20 +527,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
     }
   }
 
-  List<EventAlarm> _defaults(String key) {
-    final encoded = _preferences[key];
-    if (encoded == null) return [];
-    try {
-      final values = jsonDecode(encoded);
-      if (values is! List) return [];
-      return [
-        for (final seconds in values.whereType<int>())
-          if (seconds >= 0) EventAlarm.before(Duration(seconds: seconds)),
-      ];
-    } on FormatException {
-      return [];
-    }
-  }
+  List<EventAlarm> _defaults(String key) =>
+      decodeDefaultAlarms(_preferences[key], allDay: key == 'allDayReminders');
 
   Future<void> _saveDefaults(
     List<EventAlarm> timed,

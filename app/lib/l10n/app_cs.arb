@@ -167,6 +167,8 @@
   "atStart": "Na začátku události",
   "customReminder": "Vlastní předstih",
   "allDayReminder": "Počet dní předem v určitý čas",
+  "onDayReminder": "V den události v určitý čas",
+  "reminderOnDay": "V den události v {time}",
   "dayOffset": "Dní předem",
   "reminderTime": "Čas připomenutí",
   "amount": "Počet",

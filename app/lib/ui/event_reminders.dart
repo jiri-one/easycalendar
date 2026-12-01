@@ -126,9 +126,13 @@ String alarmLabel(BuildContext context, EventAlarm alarm, bool allDay) {
       final end = trigger.parameter('RELATED')?.toUpperCase() == 'END';
       if (alarm.action?.toUpperCase() == 'DISPLAY' &&
           !end &&
-          alarm.original?.property('REPEAT') == null &&
-          (raw.startsWith('-') || length == Duration.zero)) {
-        return _beforeLabel(context, length, allDay);
+          alarm.original?.property('REPEAT') == null) {
+        if (raw.startsWith('-') || length == Duration.zero) {
+          return _beforeLabel(context, length, allDay);
+        }
+        if (allDay && length < const Duration(days: 1)) {
+          return _beforeLabel(context, Duration.zero - length, allDay);
+        }
       }
       final edge = end ? l.relativeEnd : l.relativeStart;
       final offset = raw.startsWith('-')
@@ -158,12 +162,20 @@ String alarmLabel(BuildContext context, EventAlarm alarm, bool allDay) {
 String _beforeLabel(BuildContext context, Duration before, bool allDay) {
   final l = AppLocalizations.of(context);
   if (before == Duration.zero) return l.atStart;
-  if (allDay && before.inSeconds % 86400 != 0 && before.inSeconds % 60 == 0) {
+  if (allDay &&
+      before.inSeconds % 86400 != 0 &&
+      before.inSeconds % 60 == 0 &&
+      before > const Duration(days: -1)) {
     final days = (before.inMinutes + 1439) ~/ 1440;
-    final time = DateTime.utc(2000).add(Duration(days: days) - before);
-    return l.reminderAtTime(l.dayOffsetLabel(days), Dates(context).time(time));
+    final time = Dates(context)
+        .time(DateTime.utc(2000).add(Duration(days: days) - before));
+    return days == 0
+        ? l.reminderOnDay(time)
+        : l.reminderAtTime(l.dayOffsetLabel(days), time);
   }
-  return l.reminderBefore(_offsetText(l, before));
+  return before.isNegative
+      ? l.reminderAfter(_offsetText(l, before))
+      : l.reminderBefore(_offsetText(l, before));
 }
 
 class ReminderList extends StatelessWidget {
@@ -255,14 +267,19 @@ class _ReminderPickerState extends State<_ReminderPicker> {
     super.dispose();
   }
 
+  bool get _custom => _mode == _presets.length;
+  bool get _onDay => _mode == _presets.length + 1;
+  bool get _daysBefore => _mode == _presets.length + 2;
+
   Duration? get _offset {
     if (_mode < _presets.length) return _presets[_mode];
+    final time = parseTimeInput(_time.text, Dates(context));
+    if (_onDay) return time == null ? null : Duration.zero - time;
     final amount = int.tryParse(_amount.text);
     if (amount == null || amount < 1 || amount > 99999) return null;
-    if (_mode == _presets.length) {
+    if (_custom) {
       return Duration(minutes: amount * const [1, 60, 1440, 10080][_unit]);
     }
-    final time = parseTimeInput(_time.text, Dates(context));
     return time == null ? null : Duration(days: amount) - time;
   }
 
@@ -275,10 +292,9 @@ class _ReminderPickerState extends State<_ReminderPicker> {
             ? l.atStart
             : l.reminderBefore(_offsetText(l, offset)),
       l.customReminder,
-      if (widget.allDay) l.allDayReminder,
+      if (widget.allDay) ...[l.onDayReminder, l.allDayReminder],
     ];
     final offset = _offset;
-    final allDayTime = _mode > _presets.length;
     return editorPanel(
       SingleChildScrollView(
         child: Column(
@@ -293,32 +309,35 @@ class _ReminderPickerState extends State<_ReminderPicker> {
               choices,
               (value) => setState(() => _mode = value),
             ),
-            if (_mode >= _presets.length) ...[
+            if (_custom || _daysBefore) ...[
               const SizedBox(height: 12),
               TextField(
                 controller: _amount,
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
-                  labelText: allDayTime ? l.dayOffset : l.amount,
+                  labelText: _daysBefore ? l.dayOffset : l.amount,
                 ),
               ),
+            ],
+            if (_custom) ...[
               const SizedBox(height: 12),
-              if (allDayTime)
-                TextField(
-                  controller: _time,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    labelText: l.reminderTime,
-                    hintText: Dates(context).time(DateTime.utc(2000, 1, 1, 9)),
-                  ),
-                )
-              else
-                selectField(l.unit, _unit, [
-                  l.minutes,
-                  l.hours,
-                  l.days,
-                  l.weeks,
-                ], (value) => setState(() => _unit = value)),
+              selectField(l.unit, _unit, [
+                l.minutes,
+                l.hours,
+                l.days,
+                l.weeks,
+              ], (value) => setState(() => _unit = value)),
+            ],
+            if (_onDay || _daysBefore) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _time,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  labelText: l.reminderTime,
+                  hintText: Dates(context).time(DateTime.utc(2000, 1, 1, 9)),
+                ),
+              ),
             ],
             const SizedBox(height: 16),
             Wrap(

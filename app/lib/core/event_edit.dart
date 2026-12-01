@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:timezone/timezone.dart' as tz;
@@ -195,14 +196,30 @@ class EventAlarm {
     final node = original;
     if (node != null) return node;
     final offset = before!;
+    // A reminder on an all-day event's own day fires after the midnight it starts at.
     final duration = offset == Duration.zero
         ? 'PT0S'
-        : '-${icalDuration(offset)}';
+        : '${offset.isNegative ? '' : '-'}${icalDuration(offset.abs())}';
     return IcalComponent.create('VALARM', [
       IcalProperty.value('ACTION', 'DISPLAY'),
       IcalProperty.value('DESCRIPTION', escapeIcalText(title)),
       IcalProperty.value('TRIGGER', duration),
     ]);
+  }
+}
+
+List<EventAlarm> decodeDefaultAlarms(String? encoded, {required bool allDay}) {
+  if (encoded == null) return [];
+  try {
+    final values = jsonDecode(encoded);
+    if (values is! List) return [];
+    return [
+      for (final seconds in values.whereType<int>())
+        if (seconds >= 0 || allDay && seconds > -Duration.secondsPerDay)
+          EventAlarm.before(Duration(seconds: seconds)),
+    ];
+  } on FormatException {
+    return [];
   }
 }
 

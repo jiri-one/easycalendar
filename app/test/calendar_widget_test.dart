@@ -3353,9 +3353,24 @@ void main() {
     await tapText(tester, 'Počet dní předem v určitý čas');
     await tapText(tester, 'Hotovo');
     expect(find.text('1 den předem v 09:00'), findsOneWidget);
+    await tester.tap(find.text('Přidat připomenutí').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Na začátku události');
+    final onDay = find.text('V den události v určitý čas');
+    await tester.ensureVisible(onDay);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'V den události v určitý čas');
+    expect(find.text('Počet dní předem'), findsNothing);
+    await enterField(tester, 'Čas připomenutí', '8:30');
+    await _shot(tester, 'reminders-on-day');
+    await tapText(tester, 'Hotovo');
+    expect(find.text('V den události v 08:30'), findsOneWidget);
     await tapText(tester, 'Hotovo');
     expect(saved?.$1.single.before, const Duration(minutes: 30));
-    expect(saved?.$2.single.before, const Duration(hours: 15));
+    expect(saved?.$2.map((alarm) => alarm.before), [
+      const Duration(hours: 15),
+      const Duration(hours: -8, minutes: -30),
+    ]);
   });
   for (final points in [12.0, 18.0]) {
     for (final full in [false, true]) {
@@ -4632,13 +4647,20 @@ void main() {
         update: (_, patch, scope, _) async => updates.add((patch!, scope)),
         saveDefaults: (_, _) async {},
       ),
-      sample: birthdaySample(const []),
+      sample: birthdaySample(const [
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'DESCRIPTION:Skulky',
+        'TRIGGER:PT9H',
+        'END:VALARM',
+      ]),
     );
     expect(find.textContaining('(8)'), findsNothing);
     await tester.tap(chip('Skulkyho narozeniny'));
     await tester.pumpAndSettle();
     await tapText(tester, 'Edit event');
     expect(find.text('Age in 2026'), findsNothing);
+    expect(find.text('On the day at 09:00'), findsOneWidget);
     await tester.tap(find.byTooltip('Type'));
     await tester.pumpAndSettle();
     await tapText(tester, 'Birthday');

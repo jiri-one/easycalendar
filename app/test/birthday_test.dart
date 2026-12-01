@@ -270,6 +270,26 @@ void main() {
     );
   });
 
+  test('a reminder on the day of an all-day event fires after its start', () {
+    String trigger(Duration before) =>
+        EventAlarm.before(before).component('x').property('TRIGGER')!.rawValue;
+    expect(trigger(const Duration(hours: -9)), 'PT9H');
+    expect(trigger(const Duration(hours: 15)), '-PT15H');
+    expect(trigger(Duration.zero), 'PT0S');
+    List<Duration?> decoded(String encoded, {required bool allDay}) => [
+      for (final alarm in decodeDefaultAlarms(encoded, allDay: allDay))
+        alarm.before,
+    ];
+    expect(decoded('[-32400, 54000, -86400, "x"]', allDay: true), [
+      const Duration(hours: -9),
+      const Duration(hours: 15),
+    ]);
+    expect(decoded('[-32400, 1800]', allDay: false), [
+      const Duration(minutes: 30),
+    ]);
+    expect(decoded('{', allDay: true), isEmpty);
+  });
+
   test('a new birthday is a yearly event with its category and year', () {
     final created = newCalendarEvent(
       EventDraft(
