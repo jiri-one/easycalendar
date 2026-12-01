@@ -1041,37 +1041,17 @@ class CalendarScreenState extends State<CalendarScreen> {
     CalendarEditing editing,
   ) async {
     final actions = widget.invitations;
-    final wholeSeries =
-        scope == EditScope.all ||
-        EventResource(
-          source.resource,
-          source,
-          widget.index.zone,
-        ).removesResource(null, scope);
-    if (actions == null || scope == EditScope.following && !wholeSeries) {
-      _stageChange(_PendingChange(source, scope, editing));
-      return true;
-    }
-    final invitation = MeetingInvitation.fromEvent(
+    final decline = declineOnDeletion(
       event,
-      actions.addresses,
-      includeAnswered: true,
-      local: widget.index.zone,
+      scope,
+      actions?.addresses ?? const {},
+      widget.index.zone,
     );
-    final message = wholeSeries
-        ? invitation?.series
-        : invitation?.atOccurrence(event, widget.index.zone);
-    final attendee = message
-        ?.invitees(actions.addresses)
-        .where(
-          (identity) =>
-              identity.parameter('PARTSTAT')?.toUpperCase() == 'ACCEPTED',
-        )
-        .firstOrNull;
-    if (message == null || attendee == null) {
+    if (actions == null || decline == null) {
       _stageChange(_PendingChange(source, scope, editing));
       return true;
     }
+    final (:message, :attendee) = decline;
     final l = Dates(context).l10n;
     final send = await editDialog<bool>(
       context,
@@ -1108,28 +1088,20 @@ class CalendarScreenState extends State<CalendarScreen> {
     EventPatch? patch,
     bool deleting = false,
   }) async {
-    // A birthday's kind and year belong to the whole series, so there is nothing to choose.
-    if (!source.recurring ||
-        patch != null && (patch.kindChanged || patch.birthYearChanged)) {
-      return EditScope.all;
-    }
+    if (!source.recurring || patch?.seriesOnly == true) return EditScope.all;
+    final scopes = patch?.scopes ?? EditScope.values.toSet();
     final l = Dates(context).l10n;
-    final onlyAllowed =
-        patch == null ||
-        (!patch.ruleChanged &&
-            !patch.typeChanged &&
-            patch.before.calendar == patch.after.calendar);
     return editDialog<EditScope>(
       context,
       _EditChoices<EditScope>(
         title: deleting ? l.deletingSeries : l.modifyingSeries,
         choices: [
-          (l.onlyThis, onlyAllowed ? EditScope.only : null),
-          (
-            l.thisFollowing,
-            patch?.typeChanged == true ? null : EditScope.following,
-          ),
-          (l.allOccurrences, EditScope.all),
+          for (final (label, scope) in [
+            (l.onlyThis, EditScope.only),
+            (l.thisFollowing, EditScope.following),
+            (l.allOccurrences, EditScope.all),
+          ])
+            (label, scopes.contains(scope) ? scope : null),
         ],
       ),
     );

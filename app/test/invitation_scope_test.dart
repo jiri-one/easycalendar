@@ -1,5 +1,7 @@
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -115,6 +117,42 @@ void main() {
       }
     },
   );
+
+  test('deleting an accepted meeting offers a decline for what is removed', () {
+    final accepted = _root(
+      vcalendar(
+        vevent(_uid, [
+          'SEQUENCE:1',
+          'DTSTART:20261201T100000Z',
+          'DURATION:PT1H',
+          'RRULE:FREQ=DAILY;COUNT=5',
+          _organizer,
+          'ATTENDEE;PARTSTAT=ACCEPTED:mailto:attendee@example.invalid',
+        ]),
+      ),
+    );
+    final events = _occurrences(accepted);
+    String declined(int day, EditScope scope) {
+      final decline = declineOnDeletion(events[day], scope, identities, tz.UTC);
+      return decline == null
+          ? 'none'
+          : decline.message.recurrenceId?.rawValue ?? 'series';
+    }
+
+    expect(declined(2, EditScope.only), '20261203T100000Z');
+    expect(declined(2, EditScope.all), 'series');
+    expect(declined(2, EditScope.following), 'none');
+    expect(declined(0, EditScope.following), 'series');
+    expect(
+      declineOnDeletion(
+        _occurrences(_series())[3],
+        EditScope.all,
+        identities,
+        tz.UTC,
+      ),
+      isNull,
+    );
+  });
 
   test(
     'RSVP from a later occurrence keeps its original anchor and shifted start',

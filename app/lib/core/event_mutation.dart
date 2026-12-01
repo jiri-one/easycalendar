@@ -5,7 +5,7 @@ import 'calendar_time.dart';
 import 'calendar_zones.dart';
 import 'event_edit.dart';
 import 'icalendar.dart';
-import 'invitation.dart' show calendarAddress;
+import 'invitation.dart' show MeetingInvitation, calendarAddress;
 import 'recurrence.dart';
 
 class EventPatch {
@@ -22,6 +22,8 @@ class EventPatch {
   bool get ruleChanged => before.rule != after.rule;
   bool get kindChanged => before.kind != after.kind;
   bool get birthYearChanged => before.birthYear != after.birthYear;
+  // A birthday's kind and year belong to the whole series.
+  bool get seriesOnly => kindChanged || birthYearChanged;
   bool get hasChanges =>
       names.isNotEmpty || alarmsChanged || before.calendar != after.calendar;
 
@@ -34,6 +36,16 @@ class EventPatch {
     if (ruleChanged) 'RRULE',
     if (kindChanged) 'CATEGORIES',
     if (birthYearChanged) birthYearProperty,
+  };
+
+  Set<EditScope> get scopes => {
+    if (!seriesOnly &&
+        !ruleChanged &&
+        !typeChanged &&
+        before.calendar == after.calendar)
+      EditScope.only,
+    if (!seriesOnly && !typeChanged) EditScope.following,
+    EditScope.all,
   };
 
   bool get alarmsChanged =>
@@ -550,10 +562,7 @@ class EventResource {
     final followsFromStart =
         scope == EditScope.following && patch != null && _startsSeries;
     if (scope == EditScope.all || followsFromStart) {
-      if (followsFromStart) {
-        _checkRanges();
-        if (patch.typeChanged) throw const UnsupportedEventEdit();
-      }
+      if (followsFromStart) _checkRanges();
       if (patch!.typeChanged &&
           (overrides.isNotEmpty ||
               [
@@ -824,9 +833,6 @@ class EventResource {
         ]),
       );
     }
-    if (patch.ruleChanged || patch.typeChanged) {
-      throw const UnsupportedEventEdit();
-    }
     var node =
         occurrence ??
         master.withChildren([
@@ -868,8 +874,7 @@ class EventResource {
     String? newUid,
     EventResource? timingBaseline,
   ) {
-    if (patch?.typeChanged == true ||
-        master.properties('RRULE').length > 1 ||
+    if (master.properties('RRULE').length > 1 ||
         anchor.isBefore(date.instant()!)) {
       throw const UnsupportedEventEdit();
     }
@@ -1325,6 +1330,42 @@ class EventResource {
     if (moved == null) throw const UnsupportedEventEdit();
     return icalDateValue(wallIn(moved, parsed.zone), utc: value.endsWith('Z'));
   }
+}
+
+({MeetingInvitation message, IcalProperty attendee})? declineOnDeletion(
+  CalendarEvent event,
+  EditScope scope,
+  Set<String> addresses,
+  tz.Location local,
+) {
+  final source = event.source!;
+  final wholeSeries =
+      scope == EditScope.all ||
+      EventResource(
+        source.resource,
+        source,
+        local,
+      ).removesResource(null, scope);
+  if (scope == EditScope.following && !wholeSeries) return null;
+  final invitation = MeetingInvitation.fromEvent(
+    event,
+    addresses,
+    includeAnswered: true,
+    local: local,
+  );
+  final message = wholeSeries
+      ? invitation?.series
+      : invitation?.atOccurrence(event, local);
+  final attendee = message
+      ?.invitees(addresses)
+      .where(
+        (identity) =>
+            identity.parameter('PARTSTAT')?.toUpperCase() == 'ACCEPTED',
+      )
+      .firstOrNull;
+  return message == null || attendee == null
+      ? null
+      : (message: message, attendee: attendee);
 }
 
 bool _isRuleEnd(String part) =>

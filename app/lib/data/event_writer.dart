@@ -397,9 +397,9 @@ class EventWriter {
     final destination = patch?.after.calendar ?? calendar;
     if (patch != null && !patch.hasChanges) return;
     await _writable(calendar);
-    if (destination != calendar) {
-      await _writable(destination);
-      if (scope == EditScope.only) throw const UnsupportedEventEdit();
+    if (destination != calendar) await _writable(destination);
+    if (patch != null && !patch.scopes.contains(scope)) {
+      throw const UnsupportedEventEdit();
     }
     final baseline = EventResource(source.resource, source, zone);
     final uid = randomCalendarUid();
