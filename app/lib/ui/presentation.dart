@@ -358,7 +358,8 @@ class WeekNumber extends StatelessWidget {
 String withKeys(String label, String keys) => '$label ($keys)';
 
 String eventTitle(CalendarEvent event, AppLocalizations l10n) {
-  final title = event.title.trim().isEmpty ? l10n.untitled : event.title;
+  var title = event.title.trim().isEmpty ? l10n.untitled : event.title;
+  if (event.age case final age?) title = '$title ($age)';
   return event.cancelled ? '${l10n.invitationCancelledLabel} · $title' : title;
 }
 

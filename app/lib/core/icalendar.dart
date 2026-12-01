@@ -397,6 +397,28 @@ String _fold(String line, String ending) {
   return result.toString();
 }
 
+// CATEGORIES and similar lists separate values with commas that are not escaped.
+List<String> icalTextList(String raw) {
+  final values = <String>[];
+  final value = StringBuffer();
+  var escaped = false;
+  for (final unit in raw.split('')) {
+    if (escaped) {
+      value.write(unit == 'n' || unit == 'N' ? '\n' : unit);
+      escaped = false;
+    } else if (unit == r'\') {
+      escaped = true;
+    } else if (unit == ',') {
+      values.add(value.toString());
+      value.clear();
+    } else {
+      value.write(unit);
+    }
+  }
+  values.add(value.toString());
+  return values;
+}
+
 String escapeIcalText(String value) => value
     .replaceAll(r'\', r'\\')
     .replaceAll(RegExp(r'\r\n|\r|\n'), r'\n')

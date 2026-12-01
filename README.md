@@ -11,6 +11,7 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 - Client-side recurrence, exceptions and all-day dates, with timed events shown in the system time zone.
 - Online event editing, recurring series scopes, drag-to-move and deletion with undo. Use **Ctrl+N** or select an empty date or time slot to create an event.
 - Preset and custom reminders, including reminders at a chosen time before an all-day event. Configure defaults for new events in Settings.
+- Birthdays: set an event's type to Birthday and enter the age, and every year shows the age it celebrates. The type is stored as the `Birthday` category, which other clients show, and the birth year as `X-EASYCALENDAR-BIRTH-YEAR`.
 - Settings (`Ctrl+,`) offer independent interface language, date and time formats, first weekday, week numbers and font. The system defaults use Linux desktop font settings and the LC_MESSAGES and LC_TIME locale categories. Monday-first weeks use ISO 8601 numbering. Other starts use the date locale's minimum number of days in the first week.
 - The agenda has a pinned week bar with day selection and week navigation. Its collapsed state is saved.
 - Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. Use F8 to create, rename, recolor and show or hide calendars.

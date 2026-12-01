@@ -134,6 +134,8 @@ class EventDraft {
     this.notes = '',
     this.rule,
     this.alarms = const [],
+    this.kind = EventKind.event,
+    this.birthYear,
   });
 
   final Uri calendar;
@@ -143,6 +145,8 @@ class EventDraft {
   final String notes;
   final String? rule;
   final List<EventAlarm> alarms;
+  final EventKind kind;
+  final int? birthYear;
 
   factory EventDraft.forEvent(CalendarEvent event, tz.Location zone) {
     final source = event.source;
@@ -159,8 +163,22 @@ class EventDraft {
                 const <IcalComponent>[])
           EventAlarm.existing(alarm),
       ],
+      kind: event.kind,
+      birthYear: event.birthYear,
     );
   }
+
+  EventDraft withTimes(EventTimes times) => EventDraft(
+    calendar: calendar,
+    times: times,
+    title: title,
+    location: location,
+    notes: notes,
+    rule: rule,
+    alarms: alarms,
+    kind: kind,
+    birthYear: birthYear,
+  );
 }
 
 class EventAlarm {

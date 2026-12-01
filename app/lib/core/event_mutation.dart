@@ -20,6 +20,8 @@ class EventPatch {
   bool get endChanged => before.times.end != after.times.end || typeChanged;
   bool get typeChanged => before.times.allDay != after.times.allDay;
   bool get ruleChanged => before.rule != after.rule;
+  bool get kindChanged => before.kind != after.kind;
+  bool get birthYearChanged => before.birthYear != after.birthYear;
   bool get hasChanges =>
       names.isNotEmpty || alarmsChanged || before.calendar != after.calendar;
 
@@ -30,6 +32,8 @@ class EventPatch {
     if (startChanged) 'DTSTART',
     if (endChanged) ...['DTEND', 'DURATION'],
     if (ruleChanged) 'RRULE',
+    if (kindChanged) 'CATEGORIES',
+    if (birthYearChanged) birthYearProperty,
   };
 
   bool get alarmsChanged =>
@@ -48,7 +52,10 @@ class EventPatch {
     bool exactTimes = false,
     CalendarZones? zones,
   }) {
-    if (names.any((name) => node.properties(name).length > 1)) {
+    // Categories may span several properties, and the birthday edit keeps the others.
+    if (names.any(
+      (name) => name != 'CATEGORIES' && node.properties(name).length > 1,
+    )) {
       throw const UnsupportedEventEdit();
     }
     if (names.contains('SUMMARY')) {
@@ -84,6 +91,12 @@ class EventPatch {
         throw const UnsupportedEventEdit();
       }
       node = node.setting('RRULE', after.rule);
+    }
+    if (kindChanged) {
+      node = _withBirthday(node, after.kind == EventKind.birthday);
+    }
+    if (birthYearChanged) {
+      node = node.setting(birthYearProperty, after.birthYear?.toString());
     }
     if (alarmsChanged) {
       final original = before.alarms
@@ -129,6 +142,39 @@ class EventPatch {
       return (currentCounts[raw] ?? 0) < beforeCounts[raw]!;
     });
   }
+}
+
+IcalComponent _withBirthday(IcalComponent node, bool birthday) {
+  if ((eventKindOf(node) == EventKind.birthday) == birthday) return node;
+  if (birthday) {
+    final nodes = node.children.toList();
+    final component = nodes.indexWhere((child) => child is IcalComponent);
+    nodes.insert(
+      component < 0 ? nodes.length : component,
+      IcalProperty.value(
+        'CATEGORIES',
+        birthdayCategory,
+        ending: node.lineEnding,
+      ),
+    );
+    return node.withChildren(nodes);
+  }
+  return node.withChildren([
+    for (final child in node.children)
+      if (child is IcalProperty && child.name == 'CATEGORIES')
+        ?_withoutBirthday(child)
+      else
+        child,
+  ]);
+}
+
+IcalProperty? _withoutBirthday(IcalProperty categories) {
+  final values = icalTextList(categories.rawValue);
+  final kept = values.where((value) => !isBirthdayCategory(value)).toList();
+  if (kept.length == values.length) return categories;
+  return kept.isEmpty
+      ? null
+      : categories.withRawValue(kept.map(escapeIcalText).join(','));
 }
 
 IcalComponent _settingText(IcalComponent node, String name, String value) {
@@ -219,6 +265,11 @@ IcalComponent newCalendarEvent(
         if (draft.notes.isNotEmpty)
           IcalProperty.value('DESCRIPTION', escapeIcalText(draft.notes)),
         if (draft.rule case final rule?) IcalProperty.value('RRULE', rule),
+        if (draft.kind == EventKind.birthday) ...[
+          IcalProperty.value('CATEGORIES', birthdayCategory),
+          if (draft.birthYear case final year?)
+            IcalProperty.value(birthYearProperty, '$year'),
+        ],
         for (final alarm in draft.alarms) alarm.component(draft.title),
       ]),
       draft.times,

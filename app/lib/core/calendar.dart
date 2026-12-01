@@ -128,6 +128,31 @@ class CalendarSnapshot {
   final List<CalendarResource> resources;
 }
 
+enum EventKind { event, birthday }
+
+// Other clients file birthdays under this category, and the birth year has no standard property.
+const birthdayCategory = 'Birthday';
+const birthYearProperty = 'X-EASYCALENDAR-BIRTH-YEAR';
+
+bool isBirthdayCategory(String value) =>
+    const {'birthday', 'narozeniny'}.contains(value.trim().toLowerCase());
+
+EventKind eventKindOf(IcalComponent event) =>
+    event
+        .properties('CATEGORIES')
+        .any(
+          (property) => icalTextList(property.rawValue).any(isBirthdayCategory),
+        )
+    ? EventKind.birthday
+    : EventKind.event;
+
+int? birthYearOf(IcalComponent event) {
+  final year = int.tryParse(
+    event.property(birthYearProperty)?.rawValue.trim() ?? '',
+  );
+  return year != null && year >= 1 && year <= 9999 ? year : null;
+}
+
 class CalendarEvent {
   const CalendarEvent({
     required this.calendar,
@@ -139,6 +164,8 @@ class CalendarEvent {
     this.notes = '',
     this.cancelled = false,
     this.source,
+    this.kind = EventKind.event,
+    this.birthYear,
   });
 
   final CalendarInfo calendar;
@@ -150,6 +177,13 @@ class CalendarEvent {
   final String notes;
   final bool cancelled;
   final EventSource? source;
+  final EventKind kind;
+  final int? birthYear;
+
+  int? get age =>
+      kind == EventKind.birthday && birthYear != null && start.year > birthYear!
+      ? start.year - birthYear!
+      : null;
 }
 
 class EventSource {

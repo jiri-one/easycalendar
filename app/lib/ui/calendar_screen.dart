@@ -1000,14 +1000,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (shift == Duration.zero) return;
     final patch = EventPatch(
       draft,
-      EventDraft(
-        calendar: draft.calendar,
-        title: draft.title,
-        location: draft.location,
-        notes: draft.notes,
-        rule: draft.rule,
-        alarms: draft.alarms,
-        times: EventTimes(
+      draft.withTimes(
+        EventTimes(
           start,
           original.end.add(shift),
           allDay: original.allDay,
@@ -1115,7 +1109,11 @@ class CalendarScreenState extends State<CalendarScreen> {
     EventPatch? patch,
     bool deleting = false,
   }) async {
-    if (!source.recurring) return EditScope.all;
+    // A birthday's kind and year belong to the whole series, so there is nothing to choose.
+    if (!source.recurring ||
+        patch != null && (patch.kindChanged || patch.birthYearChanged)) {
+      return EditScope.all;
+    }
     final l = Dates(context).l10n;
     final onlyAllowed =
         patch == null ||

@@ -214,6 +214,11 @@ class _Series {
   final _resources = <IcalComponent, CalendarResource>{};
   final List<IcalComponent> _exceptions = [];
   final _zones = <IcalComponent, CalendarZones>{};
+  // A birthday belongs to the whole series, so overrides cannot change its kind or year.
+  late final EventKind _kind = _master == null
+      ? EventKind.event
+      : eventKindOf(_master!);
+  late final int? _birthYear = _master == null ? null : birthYearOf(_master!);
 
   bool get hasRules =>
       (_master?.children.whereType<IcalProperty>().any(
@@ -330,6 +335,8 @@ class _Series {
         node,
         anchor ?? _date(node, 'RECURRENCE-ID')?.instant() ?? start,
       ),
+      kind: _kind,
+      birthYear: _birthYear,
     );
   }
 

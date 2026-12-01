@@ -18,6 +18,7 @@ import 'package:easycalendar/ui/presentation.dart';
 import 'package:easycalendar/ui/settings_screen.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
@@ -4550,6 +4551,154 @@ void main() {
     expect(find.byTooltip('Close (Esc)'), findsOneWidget);
     expect(find.byTooltip('Enter'), findsOneWidget);
     await _press(tester, LogicalKeyboardKey.escape);
+  });
+
+  CalendarSnapshot birthdaySample(List<String> extra) {
+    final calendar = CalendarInfo(
+      href: _local.resolve('personal/'),
+      name: 'Kalendář',
+      readOnly: false,
+    );
+    return CalendarSnapshot(
+      [calendar],
+      [
+        CalendarResource(
+          calendar: calendar.href,
+          href: calendar.href.resolve('skulky.ics'),
+          etag: '"1"',
+          raw: vcalendar(
+            vevent('skulky', [
+              'SUMMARY:Skulkyho narozeniny',
+              'DTSTART;VALUE=DATE:20241203',
+              'DTEND;VALUE=DATE:20241204',
+              'RRULE:FREQ=YEARLY',
+              ...extra,
+            ]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  testWidgets('a birthday shows the age it celebrates each year', (
+    tester,
+  ) async {
+    await paintFeedback(
+      tester,
+      editing: canEdit,
+      sample: birthdaySample([
+        'CATEGORIES:Birthday',
+        'X-EASYCALENDAR-BIRTH-YEAR:2018',
+      ]),
+    );
+    expect(tester.widget<EventChip>(chip('Skulkyho narozeniny')).event.age, 8);
+    expect(find.textContaining('(8)'), findsWidgets);
+    await tester.tap(chip('Skulkyho narozeniny'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(EventDetails),
+        matching: find.text('Skulkyho narozeniny (8)'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Birthday, born in 2018'), findsOneWidget);
+    await _shot(tester, 'birthday-details');
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    await selectView(tester, LogicalKeyboardKey.digit3);
+    expect(
+      find.descendant(
+        of: find.byType(EventRow),
+        matching: find.text('Skulkyho narozeniny (8)'),
+      ),
+      findsOneWidget,
+    );
+    await selectView(tester, LogicalKeyboardKey.digit1);
+    await control(tester, LogicalKeyboardKey.keyG);
+    await tester.enterText(find.byType(TextField), '2027-12-03');
+    await submit(tester);
+    expect(tester.widget<EventChip>(chip('Skulkyho narozeniny')).event.age, 9);
+  });
+
+  testWidgets('the editor turns a yearly event into a birthday with an age', (
+    tester,
+  ) async {
+    final updates = <(EventPatch, EditScope)>[];
+    await paintFeedback(
+      tester,
+      editing: CalendarEditing(
+        create: (_) async {},
+        update: (_, patch, scope, _) async => updates.add((patch!, scope)),
+        saveDefaults: (_, _) async {},
+      ),
+      sample: birthdaySample(const []),
+    );
+    expect(find.textContaining('(8)'), findsNothing);
+    await tester.tap(chip('Skulkyho narozeniny'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Edit event');
+    expect(find.text('Age in 2026'), findsNothing);
+    await tester.tap(find.byTooltip('Type'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Birthday');
+    final age = find.widgetWithText(TextField, 'Age in 2026');
+    expect(age, findsOneWidget);
+    await tester.enterText(age, '2030');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter an age or a year of birth that is not in the future.'),
+      findsOneWidget,
+    );
+    await tester.enterText(age, '8');
+    await tester.pumpAndSettle();
+    expect(find.text('Born in 2018'), findsOneWidget);
+    await _shot(tester, 'birthday-editor');
+    await tapText(tester, 'Done');
+    expect(find.text('Modify multiple events?'), findsNothing);
+    final (patch, scope) = updates.single;
+    expect(scope, EditScope.all);
+    expect(patch.after.kind, EventKind.birthday);
+    expect(patch.after.birthYear, 2018);
+    expect(patch.ruleChanged, isFalse);
+    expect(patch.names, {'CATEGORIES', birthYearProperty});
+  });
+
+  testWidgets('a new birthday is all day and repeats every year', (
+    tester,
+  ) async {
+    final created = <EventDraft>[];
+    await paintFeedback(
+      tester,
+      editing: CalendarEditing(
+        create: (draft) async => created.add(draft),
+        update: (_, _, _, _) async {},
+        saveDefaults: (_, _) async {},
+      ),
+    );
+    await control(tester, LogicalKeyboardKey.keyN);
+    await tester.enterText(find.byType(TextField), 'Jirkovy narozeniny');
+    await tapText(tester, 'Edit Details');
+    await tester.tap(find.byTooltip('Type'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Birthday');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Age in 2026'),
+      '1986',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Born in 1986'), findsOneWidget);
+    await _press(
+      tester,
+      LogicalKeyboardKey.enter,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    final draft = created.single;
+    expect(draft.kind, EventKind.birthday);
+    expect(draft.birthYear, 1986);
+    expect(draft.times.allDay, isTrue);
+    expect(draft.times.end, shiftDays(draft.times.start, 1));
+    expect(draft.rule, 'FREQ=YEARLY');
   });
 
   testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (

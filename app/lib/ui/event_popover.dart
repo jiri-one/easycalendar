@@ -147,6 +147,15 @@ class EventDetails extends StatelessWidget {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           const SizedBox(height: 14),
+          if (event.kind == EventKind.birthday)
+            _Detail(
+              Icons.cake_outlined,
+              l10n.kindBirthday,
+              switch (event.birthYear) {
+                final year? => l10n.birthdayBorn('$year'),
+                null => l10n.kindBirthday,
+              },
+            ),
           if (event.location.isNotEmpty)
             _Detail(Icons.place_outlined, l10n.location, event.location),
           if (event.notes.isNotEmpty)

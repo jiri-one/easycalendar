@@ -199,10 +199,12 @@ class _EventEditorState extends State<EventEditor> {
   final _endDate = TextEditingController();
   final _startTime = TextEditingController();
   final _endTime = TextEditingController();
+  final _age = TextEditingController();
   late final _RepeatFields _repeat;
   bool _initialized = false;
   late final List<String> _initialText;
   late bool _allDay = widget.initial.times.allDay;
+  late EventKind _kind = widget.initial.kind;
   late Uri _calendar = widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
   bool _alarmsEdited = false;
@@ -228,6 +230,10 @@ class _EventEditorState extends State<EventEditor> {
       times.allDay ? DateTime.utc(2000, 1, 1, 10) : times.end,
     );
     _repeat = _RepeatFields(widget.initial.rule, times, widget.zone, _dates);
+    if (widget.initial.birthYear case final born?) {
+      final age = times.start.year - born;
+      _age.text = '${age < 0 ? born : age}';
+    }
     _initialText = [for (final field in _fields) field.text];
   }
 
@@ -239,12 +245,14 @@ class _EventEditorState extends State<EventEditor> {
     _endDate,
     _startTime,
     _endTime,
+    _age,
   ];
 
   // A new event is unsaved as soon as it has a title, even one typed in quick add.
   bool get _unsaved =>
       (widget.delete == null && _title.text.trim().isNotEmpty) ||
       _allDay != widget.initial.times.allDay ||
+      _kind != widget.initial.kind ||
       _calendar != widget.initial.calendar ||
       _alarmsEdited ||
       _repeat._edited ||
@@ -385,6 +393,29 @@ class _EventEditorState extends State<EventEditor> {
     });
   }
 
+  void _switchKind(int index) {
+    final kind = EventKind.values[index];
+    if (kind == _kind) return;
+    if (kind == EventKind.birthday) {
+      if (!_allDay) _switchAllDay(true);
+      _endDate.text = _startDate.text;
+      if (!_repeat.yearly) _repeat.setYearly();
+    }
+    setState(() => _kind = kind);
+  }
+
+  int get _ageYear => widget.initial.times.start.year;
+
+  // Four digits are a birth year, anything shorter is the age in the edited occurrence's year.
+  (bool, int?) _birthYear() {
+    final text = _age.text.trim();
+    if (text.isEmpty) return (true, null);
+    final value = int.tryParse(text);
+    if (value == null || value < 0) return (false, null);
+    final year = value >= 1000 ? value : _ageYear - value;
+    return year >= 1 && year <= _ageYear ? (true, year) : (false, null);
+  }
+
   Future<void> _run(Future<bool> Function() action) async {
     if (_busy || _needsSync) return;
     setState(() {
@@ -420,6 +451,12 @@ class _EventEditorState extends State<EventEditor> {
       setState(() => _error = AppLocalizations.of(context).invalidSchedule);
       return;
     }
+    final birthday = _kind == EventKind.birthday;
+    final (validAge, birthYear) = _birthYear();
+    if (birthday && !validAge) {
+      setState(() => _error = AppLocalizations.of(context).invalidAge);
+      return;
+    }
     await _run(
       () => widget.save(
         EventDraft(
@@ -432,6 +469,9 @@ class _EventEditorState extends State<EventEditor> {
           notes: _notes.text,
           rule: repeat.$1,
           alarms: _alarms,
+          kind: _kind,
+          // Another kind keeps the year, so switching back restores the age.
+          birthYear: birthday ? birthYear : widget.initial.birthYear,
         ),
       ),
     );
@@ -484,6 +524,15 @@ class _EventEditorState extends State<EventEditor> {
                             const SizedBox(height: 12),
                           ],
                           _field(_title, l.eventTitleField, autofocus: true),
+                          const SizedBox(height: 10),
+                          selectField(l.eventKind, _kind.index, [
+                            l.kindEvent,
+                            l.kindBirthday,
+                          ], _busy ? null : _switchKind),
+                          if (_kind == EventKind.birthday) ...[
+                            const SizedBox(height: 10),
+                            _ageField(l),
+                          ],
                           const SizedBox(height: 10),
                           _field(_location, l.location),
                           const SizedBox(height: 10),
@@ -607,6 +656,22 @@ class _EventEditorState extends State<EventEditor> {
     );
   }
 
+  Widget _ageField(AppLocalizations l) {
+    final (valid, year) = _birthYear();
+    return TextField(
+      controller: _age,
+      enabled: !_busy,
+      keyboardType: TextInputType.number,
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        labelText: l.birthdayAge('$_ageYear'),
+        hintText: l.ageHint,
+        helperText: year == null ? null : l.bornIn('$year'),
+        errorText: valid ? null : l.invalidAge,
+      ),
+    );
+  }
+
   Widget _field(
     TextEditingController controller,
     String label, {
@@ -722,6 +787,18 @@ class _RepeatFields {
   void dispose() {
     _count.dispose();
     _until.dispose();
+  }
+
+  bool get yearly => _custom
+      ? RegExp(r'(^|;)FREQ=YEARLY(;|$)').hasMatch(original!.toUpperCase()) &&
+            !RegExp('COUNT=|UNTIL=').hasMatch(original!.toUpperCase())
+      : _frequency == 5 && _end == 0;
+
+  void setYearly() {
+    _custom = false;
+    _edited = true;
+    _frequency = 5;
+    _end = 0;
   }
 
   (String?,)? value(
