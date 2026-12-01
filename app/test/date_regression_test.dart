@@ -272,6 +272,35 @@ void main() {
   }
 
   test(
+    'worker queries keep working when another index takes its place',
+    () async {
+      final weekly = index([fixture('weekno-negative')]);
+      final gap = index([fixture('gap-count-prague')]);
+      Future<List<DateTime>> starts(
+        EventIndex index,
+        String from,
+        String to,
+      ) async => [
+        for (final event in (await index.windowInWorker(
+          date('${from}Z'),
+          date('${to}Z'),
+        )).events)
+          event.start.toUtc(),
+      ];
+      final first = await starts(weekly, '2025-01-01', '2028-01-01');
+      expect(await starts(gap, '2024-03-29', '2024-04-03'), hasLength(4));
+      expect(await starts(weekly, '2025-01-01', '2028-01-01'), first);
+      expect(
+        (await weekly.searchInWorker(
+          'Master',
+          date('2026-12-01Z'),
+        )).single.start.toUtc(),
+        date('2026-12-28T09:00:00Z'),
+      );
+    },
+  );
+
+  test(
     'dense recurrence reports the window cap and search prefers today',
     () async {
       final input = fixture('dense-day-cap');
