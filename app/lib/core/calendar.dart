@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'icalendar.dart';
 
 class Account {
@@ -89,13 +91,13 @@ class CalendarResource {
     required this.etag,
     required List<int> bytes,
   }) : _raw = null,
-       _bytes = List.unmodifiable(bytes);
+       _bytes = Uint8List.fromList(bytes).asUnmodifiableView();
 
   final Uri calendar;
   final Uri href;
   final String etag;
   final String? _raw;
-  final List<int>? _bytes;
+  final Uint8List? _bytes;
 
   List<int> get bytes => _bytes ?? encodeIcalendar(_raw!);
   String get raw => _raw ?? decodeIcalendar(_bytes!);
