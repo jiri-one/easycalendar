@@ -143,18 +143,16 @@ String alarmLabel(BuildContext context, EventAlarm alarm, bool allDay) {
       return '$action · $raw';
     }
   }
-  final iso = RegExp(r'^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$')
-      .firstMatch(raw);
   var time = raw;
-  if (iso != null) {
-    try {
-      final date = IcalDate.parse(raw, tz.UTC).wall;
+  try {
+    final date = IcalDate.parse(raw, tz.UTC);
+    if (!date.allDay) {
       final formats = Dates(context);
       time =
-          '${formats.shortDate(date)} ${formats.time(date)}${iso[7] == 'Z' ? ' UTC' : ''}';
-    } on FormatException {
-      return '$action · ${l.absoluteReminder} · $raw';
+          '${formats.shortDate(date.wall)} ${formats.time(date.wall)}${raw.endsWith('Z') ? ' UTC' : ''}';
     }
+  } on FormatException {
+    // An unreadable trigger is shown as written.
   }
   return '$action · ${l.absoluteReminder} · $time';
 }
