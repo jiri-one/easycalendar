@@ -3,6 +3,8 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
+import '../data/account_service.dart';
+import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
 import 'presentation.dart';
 
@@ -33,6 +35,70 @@ Widget editorPanel(Widget child, {double width = 590}) => Center(
     ),
   ),
 );
+
+Widget dialogPanel(
+  BuildContext context, {
+  String? title,
+  required List<Widget> children,
+  List<Widget>? actions,
+  double width = 590,
+}) => editorPanel(
+  SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (title != null)
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+        ...children,
+        if (actions != null) dialogActions(actions),
+      ],
+    ),
+  ),
+  width: width,
+);
+
+Widget dialogActions(List<Widget> children) => Wrap(
+  alignment: WrapAlignment.end,
+  spacing: 8,
+  runSpacing: 8,
+  children: children,
+);
+
+Widget escButton(String label, VoidCallback? onPressed) => Tooltip(
+  message: 'Esc',
+  child: TextButton(onPressed: onPressed, child: Text(label)),
+);
+
+bool needsSync(Object error) =>
+    error == CalendarError.writeNeedsSync || error is PartialCalendarWrite;
+
+mixin BusyAction<T extends StatefulWidget> on State<T> {
+  bool busy = false;
+  Object? error;
+  // Unlike [error], a later success keeps it: only a sync brings the cache up to date.
+  bool syncFirst = false;
+
+  Future<void> runBusy<E extends Object>(Future<void> Function() action) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await action();
+    } on E catch (failure) {
+      if (mounted) {
+        setState(() {
+          error = failure;
+          syncFirst = needsSync(failure);
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+}
 
 DateTime? parseDateInput(String input, Dates dates) {
   final value = input.trim();
@@ -293,74 +359,58 @@ class _ReminderPickerState extends State<_ReminderPicker> {
       if (widget.allDay) ...[l.onDayReminder, l.allDayReminder],
     ];
     final offset = _offset;
-    return editorPanel(
-      SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(l.addReminder, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 16),
-            selectField(
-              l.reminders,
-              _mode,
-              choices,
-              (value) => setState(() => _mode = value),
-            ),
-            if (_custom || _daysBefore) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _amount,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: _daysBefore ? l.dayOffset : l.amount,
-                ),
-              ),
-            ],
-            if (_custom) ...[
-              const SizedBox(height: 12),
-              selectField(l.unit, _unit, [
-                l.minutes,
-                l.hours,
-                l.days,
-                l.weeks,
-              ], (value) => setState(() => _unit = value)),
-            ],
-            if (_onDay || _daysBefore) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _time,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: l.reminderTime,
-                  hintText: Dates(context).time(DateTime.utc(2000, 1, 1, 9)),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                Tooltip(
-                  message: 'Esc',
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text(l.cancel),
-                  ),
-                ),
-                FilledButton(
-                  onPressed: offset == null
-                      ? null
-                      : () => Navigator.pop(context, EventAlarm.before(offset)),
-                  child: Text(l.done),
-                ),
-              ],
-            ),
-          ],
+    return dialogPanel(
+      context,
+      title: l.addReminder,
+      children: [
+        const SizedBox(height: 16),
+        selectField(
+          l.reminders,
+          _mode,
+          choices,
+          (value) => setState(() => _mode = value),
         ),
-      ),
+        if (_custom || _daysBefore) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _amount,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: _daysBefore ? l.dayOffset : l.amount,
+            ),
+          ),
+        ],
+        if (_custom) ...[
+          const SizedBox(height: 12),
+          selectField(l.unit, _unit, [
+            l.minutes,
+            l.hours,
+            l.days,
+            l.weeks,
+          ], (value) => setState(() => _unit = value)),
+        ],
+        if (_onDay || _daysBefore) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _time,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: l.reminderTime,
+              hintText: Dates(context).time(DateTime.utc(2000, 1, 1, 9)),
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+      ],
+      actions: [
+        escButton(l.cancel, () => Navigator.pop(context)),
+        FilledButton(
+          onPressed: offset == null
+              ? null
+              : () => Navigator.pop(context, EventAlarm.before(offset)),
+          child: Text(l.done),
+        ),
+      ],
       width: 415,
     );
   }

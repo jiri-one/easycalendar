@@ -22,23 +22,11 @@ class CalendarSettingsScreen extends StatefulWidget {
   State<CalendarSettingsScreen> createState() => _CalendarSettingsScreenState();
 }
 
-class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
-  bool _saving = false;
-  bool _failed = false;
-
+class _CalendarSettingsScreenState extends State<CalendarSettingsScreen>
+    with BusyAction {
   Future<void> _save(Map<String, String> changes) async {
-    final save = CalendarDisplay.of(context)?.save;
-    if (save == null || _saving) return;
-    setState(() {
-      _saving = true;
-      _failed = false;
-    });
-    try {
-      await save(changes);
-    } on Exception {
-      if (mounted) setState(() => _failed = true);
-    } finally {
-      if (mounted) setState(() => _saving = false);
+    if (CalendarDisplay.of(context)?.save case final save?) {
+      await runBusy<Exception>(() => save(changes));
     }
   }
 
@@ -55,7 +43,7 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
       for (var points = 8; points <= 24; points++) points.toDouble(),
       preferences.fontPoints,
     }.toList()..sort();
-    final enabled = !_saving && display?.save != null;
+    final enabled = !busy && display?.save != null;
     final back = IconButton(
       tooltip: l.close,
       onPressed: () => Navigator.pop(context),
@@ -73,7 +61,7 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
             children: [
-              if (_failed)
+              if (error != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: Text(l.storageError),

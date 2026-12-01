@@ -15,8 +15,6 @@ import 'account_screen.dart';
 import 'event_reminders.dart';
 import 'presentation.dart';
 
-typedef DraftSave = Future<bool> Function(EventDraft draft);
-
 String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarError.network => l.writeOffline,
   CalendarInputLimit() => l.calendarInputLimit,
@@ -47,18 +45,15 @@ class QuickAdd extends StatefulWidget {
   final List<CalendarInfo> calendars;
   final List<EventAlarm> defaultAlarms;
   final String caption;
-  final DraftSave save;
+  final Future<void> Function(EventDraft) save;
 
   @override
   State<QuickAdd> createState() => _QuickAddState();
 }
 
-class _QuickAddState extends State<QuickAdd> {
+class _QuickAddState extends State<QuickAdd> with BusyAction {
   final _title = TextEditingController();
   late Uri _calendar = widget.draft.calendar;
-  bool _busy = false;
-  bool _needsSync = false;
-  String? _error;
 
   EventDraft get _draft => EventDraft(
     calendar: _calendar,
@@ -74,33 +69,19 @@ class _QuickAddState extends State<QuickAdd> {
   }
 
   Future<void> _save() async {
-    if (_busy || _needsSync || _title.text.trim().isEmpty) return;
-    setState(() {
-      _busy = true;
-      _error = null;
+    if (syncFirst || _title.text.trim().isEmpty) return;
+    await runBusy(() async {
+      await widget.save(_draft);
+      if (mounted) Navigator.pop(context);
     });
-    try {
-      final saved = await widget.save(_draft);
-      if (mounted && saved) Navigator.pop(context);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _needsSync =
-              error == CalendarError.writeNeedsSync ||
-              error is PartialCalendarWrite;
-          _error = eventWriteError(AppLocalizations.of(context), error);
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final blocked = busy || syncFirst;
     return PopScope(
-      canPop: !_busy,
+      canPop: !busy,
       child: Material(
         color: Colors.white,
         child: SingleChildScrollView(
@@ -115,7 +96,7 @@ class _QuickAddState extends State<QuickAdd> {
               TextField(
                 controller: _title,
                 autofocus: true,
-                enabled: !_busy,
+                enabled: !busy,
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _save(),
                 decoration: InputDecoration(labelText: l.eventTitleField),
@@ -125,39 +106,33 @@ class _QuickAddState extends State<QuickAdd> {
                 l,
                 _calendar,
                 widget.calendars,
-                _busy
+                busy
                     ? null
                     : (calendar) => setState(() => _calendar = calendar),
               ),
-              if (_error case final error?)
+              if (error case final error?)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
-                  child: Text(error),
+                  child: Text(eventWriteError(l, error)),
                 ),
               const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton(
-                    onPressed: _busy || _needsSync
+              dialogActions([
+                OutlinedButton(
+                  onPressed: blocked
+                      ? null
+                      : () => Navigator.pop(context, _draft),
+                  child: Text(l.editDetails),
+                ),
+                Tooltip(
+                  message: 'Enter',
+                  child: FilledButton(
+                    onPressed: blocked || _title.text.trim().isEmpty
                         ? null
-                        : () => Navigator.pop(context, _draft),
-                    child: Text(l.editDetails),
+                        : _save,
+                    child: Text(l.saveEvent),
                   ),
-                  Tooltip(
-                    message: 'Enter',
-                    child: FilledButton(
-                      onPressed:
-                          _busy || _needsSync || _title.text.trim().isEmpty
-                          ? null
-                          : _save,
-                      child: Text(l.saveEvent),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ]),
             ],
           ),
         ),
@@ -181,7 +156,7 @@ class EventEditor extends StatefulWidget {
   final EventDraft initial;
   final List<CalendarInfo> calendars;
   final tz.Location zone;
-  final DraftSave save;
+  final Future<bool> Function(EventDraft) save;
   final Future<bool> Function()? delete;
   final bool participants;
   final List<EventAlarm> Function(bool)? alarmsFor;
@@ -190,7 +165,7 @@ class EventEditor extends StatefulWidget {
   State<EventEditor> createState() => _EventEditorState();
 }
 
-class _EventEditorState extends State<EventEditor> {
+class _EventEditorState extends State<EventEditor> with BusyAction {
   late final _title = TextEditingController(text: widget.initial.title);
   late final _location = TextEditingController(text: widget.initial.location);
   late final _notes = TextEditingController(text: widget.initial.notes);
@@ -208,9 +183,6 @@ class _EventEditorState extends State<EventEditor> {
   late Uri _calendar = widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
   bool _alarmsEdited = false;
-  String? _error;
-  bool _busy = false;
-  bool _needsSync = false;
 
   @override
   void didChangeDependencies() {
@@ -260,7 +232,7 @@ class _EventEditorState extends State<EventEditor> {
           .any((changed) => changed);
 
   void _close() {
-    if (_busy) return;
+    if (busy) return;
     if (!_unsaved) {
       Navigator.pop(context);
       return;
@@ -273,31 +245,25 @@ class _EventEditorState extends State<EventEditor> {
     final discard = await editDialog<bool>(
       context,
       Builder(
-        builder: (dialog) => editorPanel(
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                l.discardEdits,
-                style: Theme.of(dialog).textTheme.titleLarge,
+        builder: (dialog) => dialogPanel(
+          dialog,
+          title: l.discardEdits,
+          children: [
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(l.discardChanges),
+            ),
+            const SizedBox(height: 5),
+            Tooltip(
+              message: 'Esc',
+              child: FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(dialog, false),
+                child: Text(l.keepEditing),
               ),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: () => Navigator.pop(dialog, true),
-                child: Text(l.discardChanges),
-              ),
-              const SizedBox(height: 5),
-              Tooltip(
-                message: 'Esc',
-                child: FilledButton(
-                  autofocus: true,
-                  onPressed: () => Navigator.pop(dialog, false),
-                  child: Text(l.keepEditing),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
           width: 455,
         ),
       ),
@@ -417,25 +383,10 @@ class _EventEditorState extends State<EventEditor> {
   }
 
   Future<void> _run(Future<bool> Function() action) async {
-    if (_busy || _needsSync) return;
-    setState(() {
-      _error = null;
-      _busy = true;
-    });
-    try {
+    if (syncFirst) return;
+    await runBusy(() async {
       if (await action() && mounted) Navigator.pop(context);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _needsSync =
-              error == CalendarError.writeNeedsSync ||
-              error is PartialCalendarWrite;
-          _error = eventWriteError(AppLocalizations.of(context), error);
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    });
   }
 
   Future<void> _save() async {
@@ -448,13 +399,13 @@ class _EventEditorState extends State<EventEditor> {
             typeChanged: _allDay != widget.initial.times.allDay,
           );
     if (times == null || repeat == null) {
-      setState(() => _error = AppLocalizations.of(context).invalidSchedule);
+      setState(() => error = AppLocalizations.of(context).invalidSchedule);
       return;
     }
     final birthday = _kind == EventKind.birthday;
     final (validAge, birthYear) = _birthYear();
     if (birthday && !validAge) {
-      setState(() => _error = AppLocalizations.of(context).invalidAge);
+      setState(() => error = AppLocalizations.of(context).invalidAge);
       return;
     }
     await _run(
@@ -499,157 +450,147 @@ class _EventEditorState extends State<EventEditor> {
               unawaited(_save()),
         },
         child: editorPanel(
-          Material(
-            color: Colors.white,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  widget.delete == null ? l.newEvent : l.editEvent,
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 3),
-                Flexible(
-                  child: SingleChildScrollView(
-                    primary: true,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(1, 12, 12, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (widget.participants) ...[
-                            Text(l.participantsNotice),
-                            const SizedBox(height: 12),
-                          ],
-                          _field(_title, l.eventTitleField, autofocus: true),
-                          const SizedBox(height: 10),
-                          selectField(l.eventKind, _kind.index, [
-                            l.kindEvent,
-                            l.kindBirthday,
-                          ], _busy ? null : _switchKind),
-                          if (_kind == EventKind.birthday) ...[
-                            const SizedBox(height: 10),
-                            _ageField(l),
-                          ],
-                          const SizedBox(height: 10),
-                          _field(_location, l.location),
-                          const SizedBox(height: 10),
-                          _calendarField(
-                            l,
-                            _calendar,
-                            widget.calendars,
-                            _busy
-                                ? null
-                                : (calendar) =>
-                                      setState(() => _calendar = calendar),
-                          ),
-                          const SizedBox(height: 8),
-                          CalendarToggleTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(l.allDay),
-                            value: _allDay,
-                            onChanged: _busy ? null : _switchAllDay,
-                          ),
-                          _dateRow(
-                            _startDate,
-                            _startTime,
-                            l.startDate,
-                            l.startTime,
-                          ),
-                          const SizedBox(height: 10),
-                          _dateRow(_endDate, _endTime, l.endDate, l.endTime),
-                          if ((widget.initial.times.utc
-                                  ? 'UTC'
-                                  : widget.initial.times.tzid)
-                              case final zone? when !_allDay) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              zone,
-                              style: const TextStyle(color: secondaryInk),
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-                          _repeat.build(
-                            context,
-                            _busy ? null : () => setState(() {}),
-                          ),
-                          const Divider(height: 26),
-                          Text(
-                            l.reminders,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 6),
-                          IgnorePointer(
-                            ignoring: _busy,
-                            child: ReminderList(
-                              _alarms,
-                              allDay: _allDay,
-                              onChanged: (alarms) => setState(() {
-                                _alarms = alarms;
-                                _alarmsEdited = true;
-                              }),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          _field(_notes, l.notes, lines: 3),
-                          const SizedBox(height: 4),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const Divider(height: 1),
-                if (_error case final error?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text(
-                      error,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  runSpacing: 8,
-                  children: [
-                    if (widget.delete case final delete?)
-                      OutlinedButton.icon(
-                        onPressed: _busy || _needsSync
-                            ? null
-                            : () => _run(delete),
-                        icon: const Icon(Icons.delete_outline),
-                        label: Text(l.deleteEvent),
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    Wrap(
-                      spacing: 8,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                widget.delete == null ? l.newEvent : l.editEvent,
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 3),
+              Flexible(
+                child: SingleChildScrollView(
+                  primary: true,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(1, 12, 12, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Tooltip(
-                          message: 'Esc',
-                          child: TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => Navigator.pop(context),
-                            child: Text(l.cancel),
+                        if (widget.participants) ...[
+                          Text(l.participantsNotice),
+                          const SizedBox(height: 12),
+                        ],
+                        _field(_title, l.eventTitleField, autofocus: true),
+                        const SizedBox(height: 10),
+                        selectField(l.eventKind, _kind.index, [
+                          l.kindEvent,
+                          l.kindBirthday,
+                        ], busy ? null : _switchKind),
+                        if (_kind == EventKind.birthday) ...[
+                          const SizedBox(height: 10),
+                          _ageField(l),
+                        ],
+                        const SizedBox(height: 10),
+                        _field(_location, l.location),
+                        const SizedBox(height: 10),
+                        _calendarField(
+                          l,
+                          _calendar,
+                          widget.calendars,
+                          busy
+                              ? null
+                              : (calendar) =>
+                                    setState(() => _calendar = calendar),
+                        ),
+                        const SizedBox(height: 8),
+                        CalendarToggleTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(l.allDay),
+                          value: _allDay,
+                          onChanged: busy ? null : _switchAllDay,
+                        ),
+                        _dateRow(
+                          _startDate,
+                          _startTime,
+                          l.startDate,
+                          l.startTime,
+                        ),
+                        const SizedBox(height: 10),
+                        _dateRow(_endDate, _endTime, l.endDate, l.endTime),
+                        if ((widget.initial.times.utc
+                                ? 'UTC'
+                                : widget.initial.times.tzid)
+                            case final zone? when !_allDay) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            zone,
+                            style: const TextStyle(color: secondaryInk),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        _repeat.build(
+                          context,
+                          busy ? null : () => setState(() {}),
+                        ),
+                        const Divider(height: 26),
+                        Text(
+                          l.reminders,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 6),
+                        IgnorePointer(
+                          ignoring: busy,
+                          child: ReminderList(
+                            _alarms,
+                            allDay: _allDay,
+                            onChanged: (alarms) => setState(() {
+                              _alarms = alarms;
+                              _alarmsEdited = true;
+                            }),
                           ),
                         ),
-                        Tooltip(
-                          message: 'Ctrl+Enter',
-                          child: FilledButton(
-                            onPressed: _busy || _needsSync ? null : _save,
-                            child: Text(l.done),
-                          ),
-                        ),
+                        const SizedBox(height: 14),
+                        _field(_notes, l.notes, lines: 3),
+                        const SizedBox(height: 4),
                       ],
                     ),
-                  ],
+                  ),
                 ),
-              ],
-            ),
+              ),
+              const Divider(height: 1),
+              if (error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(switch (error) {
+                    String message => message,
+                    _ => eventWriteError(l, error),
+                  }, style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 8,
+                children: [
+                  if (widget.delete case final delete?)
+                    OutlinedButton.icon(
+                      onPressed: busy || syncFirst ? null : () => _run(delete),
+                      icon: const Icon(Icons.delete_outline),
+                      label: Text(l.deleteEvent),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      escButton(
+                        l.cancel,
+                        busy ? null : () => Navigator.pop(context),
+                      ),
+                      Tooltip(
+                        message: 'Ctrl+Enter',
+                        child: FilledButton(
+                          onPressed: busy || syncFirst ? null : _save,
+                          child: Text(l.done),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -660,7 +601,7 @@ class _EventEditorState extends State<EventEditor> {
     final (valid, year) = _birthYear();
     return TextField(
       controller: _age,
-      enabled: !_busy,
+      enabled: !busy,
       keyboardType: TextInputType.number,
       onChanged: (_) => setState(() {}),
       decoration: InputDecoration(
@@ -681,7 +622,7 @@ class _EventEditorState extends State<EventEditor> {
   }) => TextField(
     controller: controller,
     autofocus: autofocus,
-    enabled: !_busy,
+    enabled: !busy,
     minLines: lines,
     maxLines: lines,
     decoration: InputDecoration(labelText: label, hintText: hint),
@@ -909,81 +850,44 @@ class DefaultRemindersDialog extends StatefulWidget {
   State<DefaultRemindersDialog> createState() => _DefaultRemindersDialogState();
 }
 
-class _DefaultRemindersDialogState extends State<DefaultRemindersDialog> {
+class _DefaultRemindersDialogState extends State<DefaultRemindersDialog>
+    with BusyAction {
   late List<EventAlarm> _timed = widget.timed;
   late List<EventAlarm> _allDay = widget.allDay;
-  bool _busy = false;
-  String? _error;
 
-  Future<void> _save() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.save(_timed, _allDay);
-      if (mounted) Navigator.pop(context);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = eventWriteError(AppLocalizations.of(context), error);
-        });
-      }
-    }
-  }
+  Future<void> _save() => runBusy(() async {
+    await widget.save(_timed, _allDay);
+    if (mounted) Navigator.pop(context);
+  });
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    return editorPanel(
-      Material(
-        color: Colors.white,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                l.defaultReminders,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 16),
-              Text(l.timedEvents),
-              ReminderList(
-                _timed,
-                allDay: false,
-                onChanged: (alarms) => setState(() => _timed = alarms),
-              ),
-              const Divider(height: 26),
-              Text(l.allDayEvents),
-              ReminderList(
-                _allDay,
-                allDay: true,
-                onChanged: (alarms) => setState(() => _allDay = alarms),
-              ),
-              if (_error case final error?) Text(error),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  Tooltip(
-                    message: 'Esc',
-                    child: TextButton(
-                      onPressed: _busy ? null : () => Navigator.pop(context),
-                      child: Text(l.cancel),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: _busy ? null : _save,
-                    child: Text(l.done),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return dialogPanel(
+      context,
+      title: l.defaultReminders,
+      children: [
+        const SizedBox(height: 16),
+        Text(l.timedEvents),
+        ReminderList(
+          _timed,
+          allDay: false,
+          onChanged: (alarms) => setState(() => _timed = alarms),
         ),
-      ),
+        const Divider(height: 26),
+        Text(l.allDayEvents),
+        ReminderList(
+          _allDay,
+          allDay: true,
+          onChanged: (alarms) => setState(() => _allDay = alarms),
+        ),
+        if (error case final error?) Text(eventWriteError(l, error)),
+        const SizedBox(height: 16),
+      ],
+      actions: [
+        escButton(l.cancel, busy ? null : () => Navigator.pop(context)),
+        FilledButton(onPressed: busy ? null : _save, child: Text(l.done)),
+      ],
       width: 475,
     );
   }
