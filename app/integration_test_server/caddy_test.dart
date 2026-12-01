@@ -1,30 +1,23 @@
 import 'dart:io';
-import 'dart:convert';
 
-import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/event_edit.dart';
-import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/data/cache.dart';
-import 'package:easycalendar/data/caldav.dart';
 import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/sync.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'fixtures.dart';
+
 void main() {
   test('writes and deletes through gzip Caddy using the CalDAV ETag', () async {
-    final endpoint = Uri.parse('http://127.0.0.1:18143');
-    final account = Account(
-      secretKey: 'fixture',
-      url: endpoint,
-      username: 'easycalendar',
-    );
+    final proxy = Uri.parse('http://127.0.0.1:18143');
     final httpClient = http.Client();
     addTearDown(httpClient.close);
-    final client = CalDavClient(httpClient, account, 'easycalendar-local');
-    final calendar = endpoint.resolve('/easycalendar/personal/');
+    final client = connect(httpClient, url: proxy);
+    final calendar = proxy.resolve('/easycalendar/personal/');
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);
     await CalendarSync(cache, client).run();
@@ -40,9 +33,11 @@ void main() {
         notes: 'Compressible fixture paragraph. ' * 150,
       ),
     );
-    final event = EventIndex(await cache.snapshot(), tz.UTC)
-        .between(DateTime.utc(2027, 2, 10), DateTime.utc(2027, 2, 11))
-        .singleWhere((event) => event.title == title);
+    final event = await eventOn(
+      cache,
+      DateTime.utc(2027, 2, 10),
+      (event) => event.title == title,
+    );
     final source = event.source!;
     final href = source.resource.href;
     addTearDown(() async {
@@ -53,8 +48,7 @@ void main() {
     final compressed = await httpClient.get(
       href,
       headers: {
-        'Authorization':
-            'Basic ${base64Encode(utf8.encode('easycalendar:easycalendar-local'))}',
+        'Authorization': basicAuthorization(),
         'Accept-Encoding': 'gzip',
       },
     );
@@ -78,9 +72,11 @@ void main() {
       ),
       EditScope.all,
     );
-    final fresh = EventIndex(await cache.snapshot(), tz.UTC)
-        .between(DateTime.utc(2027, 2, 10), DateTime.utc(2027, 2, 11))
-        .singleWhere((event) => event.title == '$title edited');
+    final fresh = await eventOn(
+      cache,
+      DateTime.utc(2027, 2, 10),
+      (event) => event.title == '$title edited',
+    );
     await writer.edit(fresh.source!, null, EditScope.all);
     expect(await client.getResource(calendar, href), isNull);
   }, skip: Platform.environment['EASYCALENDAR_CADDY'] != 'true');

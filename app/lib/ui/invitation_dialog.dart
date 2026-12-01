@@ -383,7 +383,7 @@ class _InvitationDialogState extends State<InvitationDialog> with BusyAction {
       return [
         if (!start.allDay && id != null)
           Text(
-            '${l.meetingTimeZone} · ${range(start.wall, wallClock(tz.TZDateTime.from(to, start.zone)))} ($id)',
+            '${l.meetingTimeZone} · ${range(start.wall, wallIn(to, start.zone))} ($id)',
           ),
         Text(
           '${start.allDay ? l.allDay : l.meetingLocalTime} · ${start.allDay ? range(from, to) : range(tz.TZDateTime.from(from, widget.zone), tz.TZDateTime.from(to, widget.zone))}',

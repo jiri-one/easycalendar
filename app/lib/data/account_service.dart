@@ -9,8 +9,9 @@ import '../core/event_edit.dart';
 import '../core/icalendar.dart';
 import 'cache.dart';
 import 'caldav.dart';
-import 'sync.dart';
 import 'event_writer.dart';
+import 'serial_queue.dart';
+import 'sync.dart';
 
 enum CalendarError {
   network,
@@ -35,6 +36,7 @@ class CalendarService {
   final PasswordStore passwords;
   final http.Client httpClient;
   final _history = WriteHistory();
+  final _queue = SerialQueue();
 
   Future<Account> connect({
     required Uri url,
@@ -69,27 +71,12 @@ class CalendarService {
             (previous.url != url || previous.username != username),
       );
     } on Exception {
-      await _discardPassword(account.secretKey);
+      await passwords.tryDelete(account.secretKey);
       throw CalendarError.storage;
     }
-    if (previous != null) await _discardPassword(previous.secretKey);
+    // A keyring failure cannot undo the committed account change.
+    if (previous != null) await passwords.tryDelete(previous.secretKey);
     return account;
-  }
-
-  Future<void> _discardPassword(String key) async {
-    try {
-      await passwords.delete(key);
-    } on Exception catch (_) {
-      // A keyring failure cannot undo a committed account change.
-    }
-  }
-
-  Future<void> _pending = Future.value();
-
-  Future<T> _ordered<T>(Future<T> Function() operation) {
-    final result = _pending.then((_) => operation());
-    _pending = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return result;
   }
 
   Future<CalDavClient> _client(Account account) async {
@@ -103,33 +90,33 @@ class CalendarService {
     return CalDavClient(httpClient, account, password);
   }
 
-  Future<void> sync(Account account) => _ordered(
-    () => _network(() async {
-      await CalendarSync(cache, await _client(account)).run();
-    }),
+  Future<bool> sync(Account account) => _queue.run(
+    () =>
+        _network(() async => CalendarSync(cache, await _client(account)).run()),
   );
 
   Future<Set<String>> calendarAddresses(Account account) =>
       _network(() async => (await _client(account)).calendarAddresses());
 
-  Future<CalendarInfo> createCalendar(Account account, String name) => _ordered(
-    () => _network(() async {
-      final calendar = await (await _client(account)).createCalendar(name);
-      try {
-        await cache.saveCalendars([calendar]);
-      } on Exception {
-        throw CalendarError.writeNeedsSync;
-      }
-      return calendar;
-    }),
-  );
+  Future<CalendarInfo> createCalendar(Account account, String name) =>
+      _queue.run(
+        () => _network(() async {
+          final calendar = await (await _client(account)).createCalendar(name);
+          try {
+            await cache.saveCalendars([calendar]);
+          } on Exception {
+            throw CalendarError.writeNeedsSync;
+          }
+          return calendar;
+        }),
+      );
 
   Future<CalendarInfo> updateCalendar(
     Account account,
     CalendarInfo shown,
     String name,
     String? color,
-  ) => _ordered(
+  ) => _queue.run(
     () => _network(() async {
       final current = (await cache.calendars())
           .where((c) => c.href == shown.href)
@@ -154,7 +141,7 @@ class CalendarService {
     tz.Location zone,
     Future<T> Function(EventWriter) operation, {
     Set<String> addresses = const {},
-  }) => _ordered(
+  }) => _queue.run(
     () => _network(() async {
       try {
         return await operation(
@@ -190,18 +177,14 @@ class CalendarService {
       if (error.status == 401 || error.status == 403) {
         throw CalendarError.authentication;
       }
-      if (error.operation == 'origin') throw CalendarError.origin;
-      if (error.operation == 'MKCALENDAR verification' ||
-          error.operation == 'PROPPATCH verification') {
-        throw CalendarError.writeNeedsSync;
-      }
-      if (error.operation == 'calendar home required') {
-        throw CalendarError.calendarHomeRequired;
-      }
-      if (error.operation == 'calendar discovery') {
-        throw CalendarError.noCalendars;
-      }
-      throw CalendarError.protocol;
+      throw switch (error.problem) {
+        DavProblem.readOnly => CalendarError.authentication,
+        DavProblem.origin => CalendarError.origin,
+        DavProblem.unverified => CalendarError.writeNeedsSync,
+        DavProblem.homeRequired => CalendarError.calendarHomeRequired,
+        DavProblem.discovery => CalendarError.noCalendars,
+        null => CalendarError.protocol,
+      };
     } on CalendarInputLimit {
       throw CalendarError.inputLimit;
     } on UnusableResourceEtag {

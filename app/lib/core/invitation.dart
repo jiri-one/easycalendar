@@ -162,18 +162,6 @@ class MeetingInvitation {
     final masterStart = invitationMaster(root).property('DTSTART')!;
     final start = event.property('DTSTART') ?? masterStart;
     final slot = source!.anchor;
-    String value(DateTime instant, IcalProperty format) {
-      final origin = zones.date(format, local);
-      final wall = origin.allDay
-          ? instant.toUtc()
-          : wallClock(tz.TZDateTime.from(instant, origin.zone));
-      return icalDateValue(
-        wall,
-        allDay: origin.allDay,
-        utc: format.rawValue.endsWith('Z'),
-      );
-    }
-
     final header = start.header.substring(start.name.length);
     final id = masterStart.header.substring(masterStart.name.length);
     final detached = event
@@ -183,16 +171,20 @@ class MeetingInvitation {
         ])
         .setting(
           'RECURRENCE-ID',
-          value(slot, masterStart),
+          zones.valueAt(masterStart, local, slot),
           header: 'RECURRENCE-ID$id',
         )
         .setting(
           'DTSTART',
-          value(occurrence.start, start),
+          zones.valueAt(start, local, occurrence.start),
           header: 'DTSTART$header',
         )
         .setting('DURATION', null)
-        .setting('DTEND', value(occurrence.end, start), header: 'DTEND$header');
+        .setting(
+          'DTEND',
+          zones.valueAt(start, local, occurrence.end),
+          header: 'DTEND$header',
+        );
     return MeetingInvitation(root, detached, source: source);
   }
 
@@ -419,20 +411,20 @@ IcalComponent _answer(
               'RSVP': null,
           },
         );
-  final children = [
-    for (final node in event.children)
-      if (identical(node, organizer))
-        host
-      else if (identical(node, attendee))
-        guest
-      else
-        node,
-  ];
-  _insertProperties(children, [
-    if (!event.children.contains(organizer)) host,
-    if (!event.children.contains(attendee)) guest,
-  ]);
-  return event.withChildren(children);
+  return event
+      .withChildren([
+        for (final node in event.children)
+          if (identical(node, organizer))
+            host
+          else if (identical(node, attendee))
+            guest
+          else
+            node,
+      ])
+      .adding([
+        if (!event.children.contains(organizer)) host,
+        if (!event.children.contains(attendee)) guest,
+      ]);
 }
 
 String? _organizerAddress(IcalComponent event) =>
@@ -469,16 +461,22 @@ IcalComponent mergeEventFields(
       remaining.add(pending.current);
     }
   }
-  _insertProperties(children, remaining);
-  return current.withChildren(children);
+  return current.withChildren(children).adding(remaining);
 }
 
-void _insertProperties(
-  List<IcalNode> children,
-  Iterable<IcalProperty> additions,
+IcalComponent withNewAlarms(
+  IcalComponent event,
+  Iterable<IcalComponent> alarms,
 ) {
-  final component = children.indexWhere((node) => node is IcalComponent);
-  children.insertAll(component < 0 ? children.length : component, additions);
+  final existing = event
+      .components('VALARM')
+      .map((alarm) => alarm.serialize())
+      .toSet();
+  return event.withChildren([
+    ...event.children,
+    for (final alarm in alarms)
+      if (existing.add(alarm.serialize())) alarm,
+  ]);
 }
 
 IcalComponent mergeInvitationZones(
@@ -508,7 +506,6 @@ IcalComponent? changeInvitation(
   List<EventAlarm> defaults,
 ) {
   final address = calendarAddress(identity?.rawValue)?.toLowerCase();
-  final focus = message.event;
   final organizer = message.recipient!.toLowerCase();
   if (address == organizer || address == null) {
     throw const FormatException('Invitation is not addressed to this attendee');
@@ -518,27 +515,7 @@ IcalComponent? changeInvitation(
     if (message.cancellation || action.partstat == null) {
       throw const ResourceConflict();
     }
-    return message.root.withChildren([
-      for (final node in message.root.children)
-        if (node is IcalProperty && node.name == 'METHOD')
-          ...const <IcalNode>[]
-        else if (node is IcalComponent && node.name == 'VEVENT')
-          _answer(
-            node.withChildren([
-              for (final child in node.children)
-                if (child is! IcalComponent || child.name != 'VALARM') child,
-              if (identical(node, message.event))
-                for (final alarm in defaults)
-                  alarm.component(node.property('SUMMARY')?.text ?? ''),
-            ]),
-            address,
-            action.partstat,
-            inheritedOrganizer: message.organizer,
-            inheritedAttendee: identity,
-          )
-        else
-          node,
-    ]);
+    return _createFromInvitation(message, address, action, identity, defaults);
   }
   final master = invitationMaster(current);
   if (_organizerAddress(master) != organizer ||
@@ -550,25 +527,19 @@ IcalComponent? changeInvitation(
     throw const ResourceConflict();
   }
   final storedZones = CalendarZones(current);
-  final incomingZones = message.zones;
-  DateTime? key(IcalComponent event, CalendarZones zones) {
-    final id = event.property('RECURRENCE-ID');
-    return id == null ? null : zones.date(id, local).instant();
-  }
-
   final stored = <DateTime?, IcalComponent>{};
   for (final node in current.components('VEVENT')) {
-    final anchor = key(node, storedZones);
+    final anchor = storedZones.recurrence(node, local);
     if (stored.containsKey(anchor)) throw const ResourceConflict();
     stored[anchor] = node;
   }
-  final id = key(focus, incomingZones);
+  final id = message.zones.recurrence(message.event, local);
   final relevant = stored[id] ?? master;
   if ((_organizerAddress(relevant) ?? organizer) != organizer) {
     throw const ResourceConflict();
   }
   final outsideFile = message.source != null;
-  final revision = compareEventRevision(focus, relevant);
+  final revision = compareEventRevision(message.event, relevant);
   if (!outsideFile &&
           !message.cancellation &&
           (revision < 0 ||
@@ -576,9 +547,9 @@ IcalComponent? changeInvitation(
       message.cancellation && revision < 0) {
     throw const ResourceConflict();
   }
-  if ((action == InvitationAction.remove ||
-          action == InvitationAction.decline) &&
-      (id == null || stored.length == 1 && stored.containsKey(id))) {
+  final removes =
+      action == InvitationAction.remove || action == InvitationAction.decline;
+  if (removes && (id == null || stored.length == 1 && stored.containsKey(id))) {
     if (current.children.whereType<IcalComponent>().any(
       (node) => node.name != 'VEVENT' && node.name != 'VTIMEZONE',
     )) {
@@ -586,48 +557,98 @@ IcalComponent? changeInvitation(
     }
     return null;
   }
-  if (id != null &&
-      !message.isRange &&
-      (action == InvitationAction.remove ||
-          action == InvitationAction.decline)) {
-    final start = master.property('DTSTART');
-    if (start == null) throw const ResourceConflict();
-    final format = storedZones.date(start, local);
-    final wall = format.allDay
-        ? id.toUtc()
-        : wallClock(tz.TZDateTime.from(id, format.zone));
-    final value = icalDateValue(
-      wall,
-      allDay: format.allDay,
-      utc: start.rawValue.endsWith('Z'),
-    );
-    final header = 'EXDATE${start.header.substring(start.name.length)}';
-    final excluded = master
-        .properties('EXDATE')
-        .any(
-          (property) => property.rawValue
-              .split(',')
-              .any(
-                (raw) => storedZones.date(property, local, raw).instant() == id,
-              ),
-        );
-    final exception = stored[id];
-    final children = [...master.children];
-    if (!excluded) {
-      _insertProperties(children, [
-        IcalProperty.value(header, value, ending: master.lineEnding),
-      ]);
-    }
-    final updated = _clientScheduling(master.withChildren(children), organizer);
-    return current.withChildren([
-      for (final node in current.children)
-        if (identical(node, master))
-          updated
-        else if (!identical(node, exception) ||
-            exception?.property('RECURRENCE-ID')?.parameter('RANGE') != null)
-          node,
-    ]);
+  final context = (
+    message: message,
+    current: current,
+    master: master,
+    stored: stored,
+    organizer: organizer,
+    local: local,
+  );
+  if (id != null && !message.isRange && removes) {
+    return _excludeOccurrence(context, id, storedZones);
   }
+  return _mergeInvitation(context, id, revision, address, action, identity);
+}
+
+typedef _StoredInvitation = ({
+  MeetingInvitation message,
+  IcalComponent current,
+  IcalComponent master,
+  Map<DateTime?, IcalComponent> stored,
+  String organizer,
+  tz.Location local,
+});
+
+IcalComponent _createFromInvitation(
+  MeetingInvitation message,
+  String address,
+  InvitationAction action,
+  IcalProperty? identity,
+  List<EventAlarm> defaults,
+) => message.root.withChildren([
+  for (final node in message.root.children)
+    if (node is IcalProperty && node.name == 'METHOD')
+      ...const <IcalNode>[]
+    else if (node is IcalComponent && node.name == 'VEVENT')
+      _answer(
+        node.withChildren([
+          for (final child in node.children)
+            if (child is! IcalComponent || child.name != 'VALARM') child,
+          if (identical(node, message.event))
+            for (final alarm in defaults)
+              alarm.component(node.property('SUMMARY')?.text ?? ''),
+        ]),
+        address,
+        action.partstat,
+        inheritedOrganizer: message.organizer,
+        inheritedAttendee: identity,
+      )
+    else
+      node,
+]);
+
+IcalComponent _excludeOccurrence(
+  _StoredInvitation context,
+  DateTime id,
+  CalendarZones zones,
+) {
+  final (:current, :master, :stored, :organizer, :local, message: _) = context;
+  final start = master.property('DTSTART');
+  if (start == null) throw const ResourceConflict();
+  final value = zones.valueAt(start, local, id);
+  final header = 'EXDATE${start.header.substring(start.name.length)}';
+  final excluded = zones.lists(master.properties('EXDATE'), id, local);
+  final exception = stored[id];
+  final updated = _clientScheduling(
+    excluded
+        ? master
+        : master.adding([
+            IcalProperty.value(header, value, ending: master.lineEnding),
+          ]),
+    organizer,
+  );
+  return current.withChildren([
+    for (final node in current.children)
+      if (identical(node, master))
+        updated
+      else if (!identical(node, exception) ||
+          exception?.property('RECURRENCE-ID')?.parameter('RANGE') != null)
+        node,
+  ]);
+}
+
+IcalComponent _mergeInvitation(
+  _StoredInvitation context,
+  DateTime? id,
+  int revision,
+  String address,
+  InvitationAction action,
+  IcalProperty? identity,
+) {
+  final (:message, :current, :master, :stored, :organizer, :local) = context;
+  final focus = message.event;
+  final outsideFile = message.source != null;
   final replacements = <IcalComponent, IcalComponent>{};
   final additions = <IcalComponent>[];
   final targets = outsideFile || id != null || message.cancellation
@@ -635,7 +656,7 @@ IcalComponent? changeInvitation(
       : message.root.components('VEVENT');
   final timingZoneChanged = incomingZonesChanged(current, message.root);
   for (final incoming in targets) {
-    final anchor = key(incoming, incomingZones);
+    final anchor = message.zones.recurrence(incoming, local);
     final original = stored[anchor];
     final baseline = original ?? master;
     if ((_organizerAddress(baseline) ?? organizer) != organizer) {
@@ -857,16 +878,10 @@ class InvitationPatch {
         throw const ResourceConflict();
       }
       if (fields.isEmpty && alarms.isEmpty) continue;
-      final patched = mergeEventFields(remote, changed, fields);
-      final existing = remote
-          .components('VALARM')
-          .map((a) => a.serialize())
-          .toSet();
-      changes[key] = patched.withChildren([
-        ...patched.children,
-        for (final alarm in alarms)
-          if (existing.add(alarm.serialize())) alarm,
-      ]);
+      changes[key] = withNewAlarms(
+        mergeEventFields(remote, changed, fields),
+        alarms,
+      );
     }
     final children = <IcalNode>[];
     for (final node in latest.children) {

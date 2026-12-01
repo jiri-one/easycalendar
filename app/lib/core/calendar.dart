@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'icalendar.dart';
 
 class Account {
@@ -16,6 +18,17 @@ abstract interface class PasswordStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
   Future<void> delete(String key);
+}
+
+extension PasswordCleanup on PasswordStore {
+  Future<bool> tryDelete(String key) async {
+    try {
+      await delete(key);
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
 }
 
 class CalendarInfo {
@@ -53,6 +66,9 @@ String defaultCalendarMarker(String name) {
 bool validCalendarMarker(String marker) =>
     RegExp(r'^[\p{L}\p{N}]{1,4}$', unicode: true).hasMatch(marker);
 
+bool validCalendarColor(String color) =>
+    RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color);
+
 class CalendarResource {
   const CalendarResource({
     required Uri calendar,
@@ -75,18 +91,24 @@ class CalendarResource {
     required this.etag,
     required List<int> bytes,
   }) : _raw = null,
-       _bytes = List.unmodifiable(bytes);
+       _bytes = Uint8List.fromList(bytes).asUnmodifiableView();
 
   final Uri calendar;
   final Uri href;
   final String etag;
   final String? _raw;
-  final List<int>? _bytes;
+  final Uint8List? _bytes;
 
   List<int> get bytes => _bytes ?? encodeIcalendar(_raw!);
   String get raw => _raw ?? decodeIcalendar(_bytes!);
 
   IcalDocument parse() => IcalDocument.parse(raw);
+
+  IcalDocument parseWellFormed(String error) {
+    final document = parse();
+    if (!document.wellFormed) throw FormatException(error);
+    return document;
+  }
 }
 
 class ResourcePrecondition {

@@ -10,7 +10,7 @@ import 'icalendar.dart';
 import 'recurrence.dart';
 
 class EventIndex {
-  EventIndex(CalendarSnapshot snapshot, this.zone) {
+  EventIndex(CalendarSnapshot snapshot, this.zone) : _snapshot = snapshot {
     final calendars = {
       for (final calendar in snapshot.calendars)
         if (calendar.visible && calendar.available) calendar.href: calendar,
@@ -44,13 +44,19 @@ class EventIndex {
     _series = series.values.toList();
   }
 
+  // The index stays in the worker, which answers its queries without a copy.
   static Future<EventIndex> buildInWorker(
     CalendarSnapshot snapshot,
     tz.Location zone,
-  ) => Isolate.run(() => EventIndex(snapshot, zone));
+  ) async =>
+      (await _ask(null, (snapshot, zone), null) as EventIndex)
+        .._inWorker = true;
 
   final tz.Location zone;
+  final CalendarSnapshot _snapshot;
   late final List<_Series> _series;
+  final _token = Capability();
+  var _inWorker = false;
 
   DateTime displayTime(DateTime instant) => tz.TZDateTime.from(instant, zone);
 
@@ -81,12 +87,28 @@ class EventIndex {
     data.initializeTimeZones();
     final receive = ReceivePort();
     ready.send(receive.sendPort);
+    (Capability, EventIndex)? resident;
     receive.listen((message) {
-      final (index, query, reply) = message as (EventIndex, Object, SendPort);
+      final (
+        token,
+        source,
+        query,
+        reply,
+      ) = message
+          as (Capability?, (CalendarSnapshot, tz.Location)?, Object?, SendPort);
       try {
-        tz.timeZoneDatabase.locations[index.zone.name] = index.zone;
+        if (source case (final snapshot, final zone)) {
+          final built = EventIndex(snapshot, zone);
+          resident = (token ?? built._token, built);
+          if (query == null) return reply.send((built, null));
+        }
+        final index = resident?.$1 == token ? resident?.$2 : null;
+        if (index != null) {
+          tz.timeZoneDatabase.locations[index.zone.name] = index.zone;
+        }
         reply.send((
           switch (query) {
+            _ when index == null => null,
             (DateTime first, DateTime last) => index.window(first, last),
             (String input, DateTime day) => index.search(input, day),
             _ => throw ArgumentError('Unknown search request'),
@@ -99,16 +121,32 @@ class EventIndex {
     });
   }
 
-  Future<T> _queryWorker<T>(Object query) async {
+  static Future<Object?> _ask(
+    Capability? token,
+    (CalendarSnapshot, tz.Location)? source,
+    Object? query,
+  ) async {
     final worker = await (_worker ??= _startWorker());
     final receive = ReceivePort();
     try {
-      worker.send((this, query, receive.sendPort));
+      worker.send((token, source, query, receive.sendPort));
       final (value, error) = await receive.first as (Object?, RemoteError?);
       if (error != null) throw error;
-      return value as T;
+      return value;
     } finally {
       receive.close();
+    }
+  }
+
+  // The worker keeps only the last index, so another one may have replaced it.
+  Future<T> _queryWorker<T>(Object query) async {
+    while (true) {
+      final source = _inWorker ? null : (_snapshot, zone);
+      _inWorker = true;
+      if (await _ask(_token, source, query) case final value?) {
+        return value as T;
+      }
+      _inWorker = false;
     }
   }
 
@@ -137,15 +175,14 @@ class EventIndex {
   List<CalendarEvent> search(String input, DateTime today) {
     final terms = _searchText(input.trim()).split(RegExp(r'\s+'));
     if (terms.first.isEmpty) return [];
-    bool matches(CalendarEvent event) => terms.every(
-      _searchText('${event.title} ${event.location} ${event.notes}').contains,
-    );
     final immediate = _Query(today, shiftDays(today, 1), zone);
     final future = _Query(shiftDays(today, 1), shiftDays(today, 366), zone);
     final past = _Query(shiftDays(today, -365), today, zone);
     final hits = <CalendarEvent>[];
     for (final series in _series) {
       if (!series.mightMatch(terms)) continue;
+      bool matches(CalendarEvent event) =>
+          series.matches(event.source!.component, terms);
       CalendarEvent? earliest(_Query query) {
         CalendarEvent? best;
         for (final event in series.events(query)) {
@@ -198,11 +235,41 @@ class _Query {
   DateTime start(bool allDay) => allDay ? first : firstInstant;
   DateTime end(bool allDay) => allDay ? last : lastInstant;
 
-  bool includes(CalendarEvent event) =>
-      event.start.isBefore(end(event.allDay)) &&
-      (event.end.isAfter(start(event.allDay)) ||
-          event.start.isAtSameMomentAs(event.end) &&
-              !event.start.isBefore(start(event.allDay)));
+  bool covers(DateTime from, DateTime to, bool allDay) =>
+      from.isBefore(end(allDay)) &&
+      (to.isAfter(start(allDay)) ||
+          from.isAtSameMomentAs(to) && !from.isBefore(start(allDay)));
+}
+
+typedef _Range = (DateTime, IcalComponent, Duration, IcalDuration);
+
+class _Timing {
+  _Timing(this.start, this.duration) : longest = duration.approximate;
+
+  final IcalDate start;
+  final IcalDuration duration;
+  final exact = <DateTime, (IcalComponent, IcalDate, IcalDuration?)>{};
+  final ranges = <_Range>[];
+  var displacement = Duration.zero;
+  Duration longest;
+  final exclusions = <DateTime>{};
+  final rdates = <(DateTime, IcalDate, IcalDuration)>[];
+  final rules = <EventRule>[];
+  final budget = ExpansionBudget();
+
+  _Range? rangeAt(DateTime key) {
+    var low = 0;
+    var high = ranges.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (ranges[mid].$1.isAfter(key)) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    return low == 0 ? null : ranges[low - 1];
+  }
 }
 
 class _Series {
@@ -214,11 +281,40 @@ class _Series {
   final _resources = <IcalComponent, CalendarResource>{};
   final List<IcalComponent> _exceptions = [];
   final _zones = <IcalComponent, CalendarZones>{};
+  final _texts =
+      <IcalComponent, ({String title, String location, String notes})>{};
+  final _folded = <IcalComponent, String>{};
   // A birthday belongs to the whole series, so overrides cannot change its kind or year.
   late final EventKind _kind = _master == null
       ? EventKind.event
       : eventKindOf(_master!);
   late final int? _birthYear = _master == null ? null : birthYearOf(_master!);
+  late final IcalDate? _start = _master == null
+      ? null
+      : _date(_master!, 'DTSTART');
+  late final _Timing _timing = _parseTiming(_master!, _start!);
+  late final _loose = [
+    for (final node in [?_master, ..._exceptions])
+      if (!_cancelled(node))
+        if (_date(node, 'DTSTART') ?? _date(node, 'RECURRENCE-ID')
+            case final start?)
+          (
+            node,
+            start,
+            _duration(node, start) ?? IcalDuration(days: start.allDay ? 1 : 0),
+          ),
+  ];
+  late final String _searchable = _searchText(
+    [?_master, ..._exceptions]
+        .expand(
+          (node) => [
+            'SUMMARY',
+            'LOCATION',
+            'DESCRIPTION',
+          ].map((name) => node.property(name)?.text ?? ''),
+        )
+        .join(' '),
+  );
 
   bool get hasRules =>
       (_master?.children.whereType<IcalProperty>().any(
@@ -250,20 +346,27 @@ class _Series {
     }
   }
 
-  bool mightMatch(List<String> terms) {
-    final text = _searchText(
-      [?_master, ..._exceptions]
-          .expand(
-            (node) => [
-              'SUMMARY',
-              'LOCATION',
-              'DESCRIPTION',
-            ].map((name) => node.property(name)?.text ?? ''),
-          )
-          .join(' '),
-    );
+  bool mightMatch(List<String> terms) => terms.every(_searchable.contains);
+
+  bool matches(IcalComponent node, List<String> terms) {
+    final text = _folded.putIfAbsent(node, () {
+      final texts = _textsOf(node);
+      return _searchText('${texts.title} ${texts.location} ${texts.notes}');
+    });
     return terms.every(text.contains);
   }
+
+  ({String title, String location, String notes}) _textsOf(
+    IcalComponent node,
+  ) => _texts.putIfAbsent(node, () {
+    String text(String name) =>
+        node.property(name)?.text ?? _master?.property(name)?.text ?? '';
+    return (
+      title: text('SUMMARY'),
+      location: text('LOCATION'),
+      notes: text('DESCRIPTION'),
+    );
+  });
 
   bool _cancelled(IcalComponent node) =>
       node.property('STATUS')?.rawValue.toUpperCase() == 'CANCELLED' &&
@@ -276,9 +379,9 @@ class _Series {
         : _parseDate(property.rawValue, property, node);
   }
 
-  IcalDate? _parseDate(String raw, IcalProperty property, IcalComponent? node) {
+  IcalDate? _parseDate(String raw, IcalProperty property, IcalComponent node) {
     try {
-      return _zones[node ?? _master]!.date(property, zone, raw);
+      return _zones[node]!.date(property, zone, raw);
     } on FormatException {
       return null;
     }
@@ -307,7 +410,9 @@ class _Series {
     return null;
   }
 
-  CalendarEvent _event(
+  // Testing the window first skips building events that would be dropped.
+  CalendarEvent? _event(
+    _Query? query,
     IcalComponent node,
     IcalDate date,
     IcalDuration duration, {
@@ -315,16 +420,16 @@ class _Series {
   }) {
     final start = date.instant()!;
     final end = duration.end(date);
-    String text(String name) =>
-        node.property(name)?.text ?? _master?.property(name)?.text ?? '';
+    if (query != null && !query.covers(start, end, date.allDay)) return null;
+    final texts = _textsOf(node);
     return CalendarEvent(
       calendar: calendar,
       start: date.allDay ? start : tz.TZDateTime.from(start, zone),
       end: date.allDay ? end : tz.TZDateTime.from(end, zone),
       allDay: date.allDay,
-      title: text('SUMMARY'),
-      location: text('LOCATION'),
-      notes: text('DESCRIPTION'),
+      title: texts.title,
+      location: texts.location,
+      notes: texts.notes,
       cancelled:
           (node.property('STATUS') ?? _master?.property('STATUS'))?.rawValue
               .toUpperCase() ==
@@ -340,14 +445,9 @@ class _Series {
     );
   }
 
-  Iterable<CalendarEvent> standaloneEvents() sync* {
-    for (final node in [?_master, ..._exceptions]) {
-      if (_cancelled(node)) continue;
-      final start = _date(node, 'DTSTART') ?? _date(node, 'RECURRENCE-ID');
-      if (start == null) continue;
-      final duration =
-          _duration(node, start) ?? IcalDuration(days: start.allDay ? 1 : 0);
-      yield _event(node, start, duration);
+  Iterable<CalendarEvent> standaloneEvents([_Query? query]) sync* {
+    for (final (node, start, duration) in _loose) {
+      if (_event(query, node, start, duration) case final event?) yield event;
     }
   }
 
@@ -368,98 +468,118 @@ class _Series {
     }
   }
 
-  Iterable<CalendarEvent> _events(_Query query) sync* {
-    final master = _master;
-    if (master == null || _date(master, 'DTSTART') == null) {
-      yield* standaloneEvents().where(query.includes);
-      return;
-    }
-    if (_cancelled(master)) return;
-    final start = _date(master, 'DTSTART')!;
-    final duration =
-        _duration(master, start) ?? IcalDuration(days: start.allDay ? 1 : 0);
-    final exact = <DateTime, (IcalComponent, IcalDate)>{};
-    final ranges = <(DateTime, IcalComponent, Duration, IcalDuration)>[];
-    var displacement = Duration.zero;
-    var longest = duration.approximate;
-    final budget = ExpansionBudget();
+  _Timing _parseTiming(IcalComponent master, IcalDate start) {
+    final timing = _Timing(
+      start,
+      _duration(master, start) ?? IcalDuration(days: start.allDay ? 1 : 0),
+    );
+    final budget = timing.budget;
     for (final node in _exceptions) {
       if (!budget.take()) break;
       final id = _date(node, 'RECURRENCE-ID');
       if (id == null || id.allDay != start.allDay) continue;
       final key = id.instant()!;
       final newStart = _date(node, 'DTSTART') ?? id;
-      exact[key] = (node, newStart);
+      final newDuration = _duration(node, newStart);
+      timing.exact[key] = (node, newStart, newDuration);
       if (node.property('RECURRENCE-ID')?.parameter('RANGE')?.toUpperCase() ==
           'THISANDFUTURE') {
-        final original = start.allDay
-            ? id.wall
-            : wallClock(tz.TZDateTime.from(key, start.zone));
+        final original = start.allDay ? id.wall : wallIn(key, start.zone);
         final moved = start.allDay
             ? newStart.wall
-            : wallClock(tz.TZDateTime.from(newStart.instant()!, start.zone));
+            : wallIn(newStart.instant()!, start.zone);
         final delta = moved.difference(original);
-        final newDuration = _duration(node, newStart) ?? duration;
-        if (delta.abs() > displacement) displacement = delta.abs();
-        if (newDuration.approximate > longest) {
-          longest = newDuration.approximate;
+        final span = newDuration ?? timing.duration;
+        if (delta.abs() > timing.displacement) {
+          timing.displacement = delta.abs();
         }
-        ranges.add((key, node, delta, newDuration));
+        if (span.approximate > timing.longest) {
+          timing.longest = span.approximate;
+        }
+        timing.ranges.add((key, node, delta, span));
       }
     }
-    ranges.sort((a, b) => a.$1.compareTo(b.$1));
-    final exclusions = <DateTime>{};
+    timing.ranges.sort((a, b) => a.$1.compareTo(b.$1));
     for (final property in master.properties('EXDATE')) {
       for (final value in property.rawValue.split(',')) {
         if (!budget.take()) break;
         final instant = _parseDate(value, property, master)?.instant();
-        if (instant != null) exclusions.add(instant);
+        if (instant != null) timing.exclusions.add(instant);
       }
     }
-    final earliest = query.start(start.allDay).subtract(displacement);
-    final latest = query.end(start.allDay).add(displacement);
-    final occurrences = <DateTime, (IcalDate, IcalDuration)>{
-      start.instant()!: (start, duration),
-    };
     for (final property in master.properties('RDATE')) {
-      for (final value in property.rawValue.split(',')) {
+      for (final item in icalDateList(property)) {
         if (!budget.take()) break;
-        final parts = value.split('/');
-        final date = _parseDate(parts.first, property, master);
+        final date = _parseDate(item.start, property, master);
         if (date == null || date.allDay != start.allDay) continue;
-        var span = duration;
-        if (parts.length == 2) {
+        var span = timing.duration;
+        if (item.end case final end?) {
           try {
-            if (parts[1].toUpperCase().startsWith(RegExp(r'\+?P'))) {
-              span = IcalDuration.parse(parts[1]);
-            } else if (_parseDate(parts[1], property, master) case final end?) {
-              final elapsed = end.instant()!.difference(date.instant()!);
+            if (isIcalDuration(end)) {
+              span = IcalDuration.parse(end);
+            } else if (_parseDate(end, property, master) case final until?) {
+              final elapsed = until.instant()!.difference(date.instant()!);
               if (!elapsed.isNegative) span = IcalDuration(elapsed: elapsed);
             }
           } on FormatException {
             continue;
           }
         }
-        final instant = date.instant()!;
-        if (!exact.containsKey(instant) &&
-            (!instant.isBefore(latest) || span.end(date).isBefore(earliest))) {
-          continue;
-        }
-        if (occurrences.length >= 30000 && !occurrences.containsKey(instant)) {
-          query.truncated = true;
-          continue;
-        }
-        occurrences[instant] = (date, span);
+        timing.rdates.add((date.instant()!, date, span));
       }
     }
     for (final property in master.properties('RRULE')) {
+      try {
+        timing.rules.add(EventRule.parse(property.rawValue, start));
+      } on FormatException {
+        continue;
+      } on ArgumentError {
+        continue;
+      } on AssertionError {
+        continue;
+      } on UnsupportedError {
+        continue;
+      }
+    }
+    return timing;
+  }
+
+  Iterable<CalendarEvent> _events(_Query query) sync* {
+    final master = _master;
+    if (master == null || _start == null) {
+      yield* standaloneEvents(query);
+      return;
+    }
+    if (_cancelled(master)) return;
+    final timing = _timing;
+    final start = timing.start;
+    final duration = timing.duration;
+    final displacement = timing.displacement;
+    final earliest = query.start(start.allDay).subtract(displacement);
+    final latest = query.end(start.allDay).add(displacement);
+    final occurrences = <DateTime, (IcalDate, IcalDuration)>{
+      start.instant()!: (start, duration),
+    };
+    for (final (instant, date, span) in timing.rdates) {
+      if (!timing.exact.containsKey(instant) &&
+          (!instant.isBefore(latest) || span.end(date).isBefore(earliest))) {
+        continue;
+      }
+      if (occurrences.length >= 30000 && !occurrences.containsKey(instant)) {
+        query.truncated = true;
+        continue;
+      }
+      occurrences[instant] = (date, span);
+    }
+    final budget = ExpansionBudget(remaining: timing.budget.remaining)
+      ..truncated = timing.budget.truncated;
+    for (final rule in timing.rules) {
       // A nominal day lasts 25 hours across a clock change.
       final from = query
           .start(start.allDay)
-          .subtract(longest + displacement + const Duration(hours: 2));
+          .subtract(timing.longest + displacement + const Duration(hours: 2));
       final to = query.end(start.allDay).add(displacement);
       try {
-        final rule = EventRule.parse(property.rawValue, start);
         for (final candidate in rule.starts(start, from, to, budget: budget)) {
           if (occurrences.length >= 30000) {
             query.truncated = true;
@@ -481,45 +601,36 @@ class _Series {
       }
     }
     query.truncated |= budget.truncated;
-    (DateTime, IcalComponent, Duration, IcalDuration)? rangeAt(DateTime key) {
-      var low = 0;
-      var high = ranges.length;
-      while (low < high) {
-        final mid = (low + high) ~/ 2;
-        if (ranges[mid].$1.isAfter(key)) {
-          high = mid;
-        } else {
-          low = mid + 1;
-        }
-      }
-      return low == 0 ? null : ranges[low - 1];
-    }
-
-    for (final MapEntry(key: key, value: (node, date)) in exact.entries) {
+    for (final MapEntry(key: key, value: (node, date, own))
+        in timing.exact.entries) {
       if (_cancelled(node) ||
-          exclusions.contains(key) &&
+          timing.exclusions.contains(key) &&
               node.property('RECURRENCE-ID')?.parameter('RANGE') != null) {
         continue;
       }
-      final range = rangeAt(key);
+      final range = timing.rangeAt(key);
       if (range != null && _cancelled(range.$2)) continue;
-      final span = _duration(node, date) ?? occurrences[key]?.$2 ?? duration;
-      final event = _event(node, date, span, anchor: key);
-      if (query.includes(event)) yield event;
+      final span = own ?? occurrences[key]?.$2 ?? duration;
+      if (_event(query, node, date, span, anchor: key) case final event?) {
+        yield event;
+      }
     }
     for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
-      if (exclusions.contains(key) || exact.containsKey(key)) continue;
-      final range = rangeAt(key);
+      if (timing.exclusions.contains(key) || timing.exact.containsKey(key)) {
+        continue;
+      }
+      final range = timing.rangeAt(key);
       if (range != null && _cancelled(range.$2)) continue;
       final event = range == null
-          ? _event(master, date, span)
+          ? _event(query, master, date, span)
           : _event(
+              query,
               range.$2,
               date.at(date.wall.add(range.$3)),
               range.$4,
               anchor: key,
             );
-      if (query.includes(event)) yield event;
+      if (event != null) yield event;
     }
   }
 }

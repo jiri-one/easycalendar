@@ -11,14 +11,22 @@ class CalendarSync {
   final CalendarCache cache;
   final CalDavClient client;
 
-  Future<void> run() async {
+  /// Whether the cache changed.
+  Future<bool> run() async {
+    final before = await cache.calendars();
     final discovered = await client.discover();
     await cache.saveCalendars(discovered, authoritative: true);
+    final calendars = await cache.calendars();
+    var changed =
+        before.length != calendars.length ||
+        before.indexed.any(
+          (entry) => _row(entry.$2) != _row(calendars[entry.$1]),
+        );
     Exception? firstFailure;
-    for (final calendar in await cache.calendars()) {
+    for (final calendar in calendars) {
       if (!calendar.available) continue;
       try {
-        await syncCalendar(calendar);
+        if (await syncCalendar(calendar)) changed = true;
       } on DavFailure catch (error) {
         firstFailure ??= error;
       } on CalendarInputLimit catch (error) {
@@ -26,9 +34,22 @@ class CalendarSync {
       }
     }
     if (firstFailure != null) throw firstFailure;
+    return changed;
   }
 
-  Future<void> syncCalendar(CalendarInfo calendar) async {
+  static Record _row(CalendarInfo calendar) => (
+    calendar.href,
+    calendar.name,
+    calendar.color,
+    calendar.readOnly,
+    calendar.visible,
+    calendar.available,
+    calendar.marker,
+    calendar.syncToken,
+  );
+
+  /// Whether the calendar's resources or sync token changed.
+  Future<bool> syncCalendar(CalendarInfo calendar) async {
     DavChanges changes;
     var full = calendar.syncToken == null;
     try {
@@ -71,7 +92,9 @@ class CalendarSync {
         ),
       );
     }
+    if (updates.isEmpty && changes.token == calendar.syncToken) return false;
     await cache.apply(calendar.href, changes.token, updates);
+    return true;
   }
 
   bool _needsDavicalCheck(

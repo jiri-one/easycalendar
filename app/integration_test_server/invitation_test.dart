@@ -1,13 +1,10 @@
 import 'dart:io';
 
-import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/calendar_file.dart';
-import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/cache.dart';
-import 'package:easycalendar/data/caldav.dart';
 import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/sync.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,8 +12,9 @@ import 'package:http/http.dart' as http;
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
-import '../test/invitation_test.dart' show sample, identities;
 import '../test/support/ical_fixtures.dart';
+import '../test/support/invitations.dart' show identities, sample;
+import 'fixtures.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
@@ -26,22 +24,12 @@ void main() {
     addTearDown(httpClient.close);
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);
-    final endpoint = Uri.parse('http://127.0.0.1:18142');
-    final account = Account(
-      secretKey: 'fixture',
-      url: endpoint,
-      username: 'easycalendar',
-    );
-    final client = CalDavClient(httpClient, account, 'easycalendar-local');
+    final client = connect(httpClient);
     final scheduling = Platform.environment['ENABLE_SCHEDULING'] == 'true';
-    final organizer = CalDavClient(
+    final organizer = connect(
       httpClient,
-      Account(
-        secretKey: 'fixture',
-        url: endpoint,
-        username: 'easycalendar-organizer',
-      ),
-      'easycalendar-organizer-local',
+      user: 'easycalendar-organizer',
+      password: 'easycalendar-organizer-local',
     );
     if (scheduling) {
       expect(
@@ -58,12 +46,8 @@ void main() {
     final writer = EventWriter(cache, client, tz.UTC);
     final original = sample('outlook');
     final identity = original.invitees(identities).single;
-    addTearDown(() async {
-      final left = await client.findEvent(calendar, original.uid);
-      if (left != null) await client.deleteResource(left);
-    });
-    final previous = await client.findEvent(calendar, original.uid);
-    if (previous != null) await client.deleteResource(previous);
+    addTearDown(() => removeEvent(client, calendar, original.uid));
+    await removeEvent(client, calendar, original.uid);
     expect(await writer.findInvitation(original), isNull);
 
     final accepted = await writer.respond(
@@ -211,9 +195,11 @@ void main() {
       [],
     );
     stored = (await writer.findInvitation(original))!;
-    final another = EventIndex(await cache.snapshot(), tz.UTC)
-        .between(DateTime.utc(2026, 12, 15), DateTime.utc(2026, 12, 16))
-        .singleWhere((event) => event.source?.uid == original.uid);
+    final another = await eventOn(
+      cache,
+      DateTime.utc(2026, 12, 15),
+      (event) => event.source?.uid == original.uid,
+    );
     final occurrence = MeetingInvitation.fromEvent(
       another,
       identities,
@@ -237,9 +223,11 @@ void main() {
     expect(invitationMaster(remaining).property('EXDATE'), isNotNull);
     expect(remaining.components('VEVENT'), hasLength(1));
 
-    final cached = EventIndex(await cache.snapshot(), tz.UTC)
-        .between(DateTime.utc(2026, 12, 8), DateTime.utc(2026, 12, 9))
-        .singleWhere((event) => event.source?.uid == original.uid);
+    final cached = await eventOn(
+      cache,
+      DateTime.utc(2026, 12, 8),
+      (event) => event.source?.uid == original.uid,
+    );
     final acceptedMeeting = MeetingInvitation.fromEvent(
       cached,
       identities,
@@ -282,10 +270,7 @@ void main() {
         encodeIcalendar(importMeeting(uid)),
       );
       expect(importHasParticipants(objects), isTrue);
-      addTearDown(() async {
-        final item = await client.findEvent(calendar, uid);
-        if (item != null) await client.deleteResource(item);
-      });
+      addTearDown(() => removeEvent(client, calendar, uid));
       expect(
         await writer.importObjects(calendar, objects, dropParticipants: drop),
         1,

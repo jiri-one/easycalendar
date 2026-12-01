@@ -6,6 +6,7 @@ import '../core/calendar.dart';
 import '../core/event_edit.dart';
 import 'cache.dart';
 import 'reply_mail.dart';
+import 'serial_queue.dart';
 
 class SmtpPasswordRequired implements Exception {
   const SmtpPasswordRequired();
@@ -21,13 +22,7 @@ class SmtpCredentials {
   static const _reference = 'smtpPasswordKey';
   static const _retired = 'smtpRetiredPasswordKeys';
 
-  Future<void> _pending = Future.value();
-
-  Future<T> _ordered<T>(Future<T> Function() operation) {
-    final result = _pending.then((_) => operation());
-    _pending = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return result;
-  }
+  final _queue = SerialQueue();
 
   static String _prefix(SmtpSettings settings) {
     final identity = jsonEncode([
@@ -49,7 +44,7 @@ class SmtpCredentials {
   }
 
   Future<({SmtpSettings settings, String? password})> read() =>
-      _ordered(() async {
+      _queue.run(() async {
         var values = await cache.preferences();
         final settings = SmtpSettings(values)..validate();
         if (settings.username.isEmpty) {
@@ -65,7 +60,7 @@ class SmtpCredentials {
       });
 
   Future<void> save(Map<String, String> changes, String? password) =>
-      _ordered(() async {
+      _queue.run(() async {
         var before = await cache.preferences();
         final proposed = {...before, ...changes};
         final settings = SmtpSettings(proposed);
@@ -125,12 +120,12 @@ class SmtpCredentials {
         _retired: retired.join(','),
       });
     } catch (_) {
-      if (password != null) await _remove(key);
+      if (password != null) await passwords.tryDelete(key);
       rethrow;
     }
     final removed = <String>{};
     for (final key in retired) {
-      if (await _remove(key)) removed.add(key);
+      if (await passwords.tryDelete(key)) removed.add(key);
     }
     if (removed.isNotEmpty) {
       try {
@@ -140,15 +135,6 @@ class SmtpCredentials {
       } on Exception {
         // Retrying an already deleted key is safe.
       }
-    }
-  }
-
-  Future<bool> _remove(String key) async {
-    try {
-      await passwords.delete(key);
-      return true;
-    } on Exception {
-      return false;
     }
   }
 }

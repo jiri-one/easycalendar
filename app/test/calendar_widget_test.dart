@@ -40,7 +40,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:window_manager/window_manager.dart';
 
 import 'support/ical_fixtures.dart';
-import 'invitation_test.dart' show sample, identities;
+import 'support/invitations.dart' show sample, identities;
 
 const _shots = String.fromEnvironment('EASYCALENDAR_SCREENSHOTS');
 const _fontName = 'Liberation Sans';

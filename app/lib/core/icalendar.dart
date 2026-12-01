@@ -235,6 +235,13 @@ class IcalComponent extends IcalNode {
   IcalComponent withChildren(Iterable<IcalNode> nodes) =>
       IcalComponent._(_begin, nodes, _end);
 
+  IcalComponent adding(Iterable<IcalNode> nodes) {
+    final list = children.toList();
+    final component = list.indexWhere((node) => node is IcalComponent);
+    list.insertAll(component < 0 ? list.length : component, nodes);
+    return withChildren(list);
+  }
+
   IcalComponent setting(String name, String? value, {String? header}) {
     final current = property(name);
     if (current == null && value == null) return this;
@@ -243,12 +250,7 @@ class IcalComponent extends IcalNode {
         : current != null && (header == null || header == current.header)
         ? current.withRawValue(value)
         : IcalProperty.value(header ?? name, value, ending: lineEnding);
-    if (current == null) {
-      final nodes = children.toList();
-      final component = nodes.indexWhere((node) => node is IcalComponent);
-      nodes.insert(component < 0 ? nodes.length : component, replacement!);
-      return withChildren(nodes);
-    }
+    if (current == null) return adding([replacement!]);
     return withChildren([
       for (final node in children)
         if (identical(current, node)) ?replacement else node,
@@ -418,6 +420,22 @@ List<String> icalTextList(String raw) {
   values.add(value.toString());
   return values;
 }
+
+Iterable<({String value, String start, String? end})> icalDateList(
+  IcalProperty property,
+) sync* {
+  for (final value in property.rawValue.split(',')) {
+    final parts = value.split('/');
+    yield (
+      value: value,
+      start: parts.first,
+      end: parts.length == 2 ? parts.last : null,
+    );
+  }
+}
+
+bool isIcalDuration(String value) =>
+    value.toUpperCase().startsWith(RegExp(r'\+?P'));
 
 String escapeIcalText(String value) => value
     .replaceAll(r'\', r'\\')

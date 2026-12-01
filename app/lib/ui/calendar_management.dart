@@ -200,7 +200,7 @@ class _CalendarPropertiesState extends State<_CalendarProperties>
         name.isEmpty ||
         color.isNotEmpty &&
             color != widget.calendar.color &&
-            !RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color)) {
+            !validCalendarColor(color)) {
       setState(() => error = const FormatException());
       return;
     }

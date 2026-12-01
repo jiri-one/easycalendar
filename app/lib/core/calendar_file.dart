@@ -129,14 +129,9 @@ IcalComponent mergeImportedCalendar(
   if (!canUpdateFromImport(current, incoming)) throw const ResourceConflict();
   final zones = CalendarZones(current);
   final updatedZones = CalendarZones(incoming);
-  DateTime? id(IcalComponent event, CalendarZones zones) {
-    final recurrence = event.property('RECURRENCE-ID');
-    return recurrence == null ? null : zones.date(recurrence, local).instant();
-  }
-
   final imported = <DateTime?, IcalComponent>{};
   for (final event in incoming.components('VEVENT')) {
-    final key = id(event, updatedZones);
+    final key = updatedZones.recurrence(event, local);
     if (imported.containsKey(key)) {
       throw const FormatException('Duplicate recurrence ID');
     }
@@ -148,7 +143,7 @@ IcalComponent mergeImportedCalendar(
       children.add(node);
       continue;
     }
-    final update = imported.remove(id(node, zones));
+    final update = imported.remove(zones.recurrence(node, local));
     if (update == null || compareEventRevision(update, node) < 0) {
       children.add(node);
       continue;
@@ -159,17 +154,7 @@ IcalComponent mergeImportedCalendar(
         if (property.name != 'UID' && property.name != 'RECURRENCE-ID')
           property.name,
     });
-    final alarms = node
-        .components('VALARM')
-        .map((alarm) => alarm.serialize())
-        .toSet();
-    children.add(
-      merged.withChildren([
-        ...merged.children,
-        for (final alarm in update.components('VALARM'))
-          if (alarms.add(alarm.serialize())) alarm,
-      ]),
-    );
+    children.add(withNewAlarms(merged, update.components('VALARM')));
   }
   return mergeInvitationZones(
     current.withChildren([...children, ...imported.values]),
@@ -196,7 +181,13 @@ const _completeFields = [
 ];
 
 String calendarExport(Iterable<CalendarResource> resources) {
-  final roots = [for (final resource in resources) _exportRoot(resource)];
+  final roots = [
+    for (final resource in resources)
+      resource
+          .parseWellFormed('Calendar has an invalid resource')
+          .calendars
+          .single,
+  ];
   final reserved = {
     for (final root in roots)
       for (final zone in root.components('VTIMEZONE')) _zoneId(zone),
@@ -236,14 +227,6 @@ String calendarExport(Iterable<CalendarResource> resources) {
     ...zones,
     ...children,
   ]).serialize();
-}
-
-IcalComponent _exportRoot(CalendarResource resource) {
-  final document = resource.parse();
-  if (!document.wellFormed) {
-    throw const FormatException('Calendar has an invalid resource');
-  }
-  return document.calendars.single;
 }
 
 String _zoneId(IcalComponent zone) =>

@@ -479,20 +479,22 @@ class _CalendarRootState extends State<_CalendarRoot> {
   }
 
   Future<void> _performSync(Account account) async {
+    final stale = _error == CalendarError.storage;
     setState(() {
       _status = SyncStatus.busy;
       _error = null;
     });
     CalendarError? error;
+    var changed = true;
     try {
-      await _service.sync(account);
+      changed = await _service.sync(account);
     } on CalendarError catch (failure) {
       error = failure;
     } on Exception {
       error = CalendarError.storage;
     }
     try {
-      if (mounted) await _reload();
+      if (mounted && (changed || stale)) await _reload();
     } on Exception {
       error ??= CalendarError.storage;
     }

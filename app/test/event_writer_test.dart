@@ -249,6 +249,41 @@ void main() {
     );
   }
 
+  test(
+    'refuses an edit scope the patch does not allow without writing',
+    () async {
+      final raw = _ics(recurring: true);
+      final server = await _Server.withCache(raw);
+      final event = _event(raw);
+      final before = EventDraft.forEvent(event, tz.UTC);
+      final birthday = EventPatch(
+        before,
+        EventDraft(
+          calendar: before.calendar,
+          times: before.times,
+          title: before.title,
+          location: before.location,
+          rule: before.rule,
+          kind: EventKind.birthday,
+        ),
+      );
+      final moved = _move(event, calendar: _other.href);
+      expect(birthday.scopes, {EditScope.all});
+      expect(moved.scopes, {EditScope.following, EditScope.all});
+      for (final (patch, scope) in [
+        (birthday, EditScope.only),
+        (birthday, EditScope.following),
+        (moved, EditScope.only),
+      ]) {
+        await expectLater(
+          server.writer.edit(event.source!, patch, scope),
+          throwsA(isA<UnsupportedEventEdit>()),
+        );
+      }
+      expect(server.mutations, isEmpty);
+    },
+  );
+
   test('definitive rejection rolls back the unchanged destination', () async {
     final raw = _ics();
     final server = await _Server.withCache(raw);

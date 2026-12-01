@@ -148,6 +148,13 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'regular files'):
             desktop.source_snapshot(self.root)
 
+    def test_a_release_missing_a_bundle_file_is_not_ready(self):
+        release = self.current().parent
+        self.assertTrue(desktop.release_ready(release))
+        (release / desktop.ICON).unlink()
+        self.assertEqual(desktop.missing_bundle_file(release), desktop.ICON)
+        self.assertFalse(desktop.release_ready(release))
+
     def test_build_failure_launches_last_good_binary(self):
         first = self.current()
         self.change_main('broken')

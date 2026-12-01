@@ -484,8 +484,7 @@ class CalendarMarker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final raw = calendar.color;
-    final hex =
-        raw != null && RegExp(r'^#[\da-fA-F]{6}([\da-fA-F]{2})?$').hasMatch(raw)
+    final hex = raw != null && validCalendarColor(raw)
         ? int.parse(raw.substring(1, 7), radix: 16)
         : null;
     return calendarTooltip(

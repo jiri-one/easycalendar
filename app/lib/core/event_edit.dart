@@ -20,26 +20,6 @@ class DetachedOccurrences implements Exception {
   final int count;
 }
 
-IcalDate readEventDate(
-  IcalProperty property,
-  tz.Location local, [
-  String? value,
-]) => IcalDate.parse(
-  value ?? property.rawValue,
-  local,
-  tzid: property.parameter('TZID'),
-  dateOnly: property.parameter('VALUE')?.toUpperCase() == 'DATE' ? true : null,
-);
-
-String icalDateValue(DateTime date, {bool allDay = false, bool utc = false}) {
-  String two(int value) => value.toString().padLeft(2, '0');
-  final day =
-      '${date.year.toString().padLeft(4, '0')}${two(date.month)}${two(date.day)}';
-  return allDay
-      ? day
-      : '${day}T${two(date.hour)}${two(date.minute)}${two(date.second)}${utc ? 'Z' : ''}';
-}
-
 String randomCalendarUid() {
   final random = Random.secure();
   final bytes = List.generate(16, (_) => random.nextInt(256));
@@ -71,18 +51,10 @@ class EventTimes {
     final zones = source == null
         ? null
         : CalendarZones(source.resource.parse().calendars.single);
-    final zone = utc
-        ? tz.UTC
-        : (tzid == null
-              ? local
-              : zones?.resolve(tzid) ?? resolveCalendarZone(tzid) ?? local);
+    final zone = zoneFor(tzid, local: local, utc: utc, zones: zones) ?? local;
     return EventTimes(
-      event.allDay
-          ? dayOf(event.start)
-          : wallClock(tz.TZDateTime.from(event.start, zone)),
-      event.allDay
-          ? dayOf(event.end)
-          : wallClock(tz.TZDateTime.from(event.end, zone)),
+      event.allDay ? dayOf(event.start) : wallIn(event.start, zone),
+      event.allDay ? dayOf(event.end) : wallIn(event.end, zone),
       allDay: event.allDay,
       tzid: tzid,
       utc: utc,
@@ -97,11 +69,8 @@ class EventTimes {
   final bool utc;
   final CalendarZones? zones;
 
-  tz.Location? location(tz.Location local) => utc
-      ? tz.UTC
-      : tzid == null
-      ? local
-      : zones?.resolve(tzid!) ?? resolveCalendarZone(tzid!);
+  tz.Location? location(tz.Location local) =>
+      zoneFor(tzid, local: local, utc: utc, zones: zones);
 
   bool get valid =>
       start.year >= 1 &&
