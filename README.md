@@ -4,22 +4,59 @@ EasyCalendar is a CalDAV desktop calendar for Linux with Czech and English inter
 
 ## Features
 
-- Month, week and agenda views, a mini calendar, calendar visibility and keyboard navigation.
-- Case- and accent-insensitive search and event details from the offline cache.
-- One CalDAV account, configured with the server address or a calendar URL. Passwords are stored in the desktop Secret Service.
-- Sync on startup, every five minutes and on demand with F5 or Ctrl+R. The SQLite cache stores the iCalendar resource and its ETag. Edits use the current server copy and a conditional write.
-- Client-side recurrence, exceptions and all-day dates, with timed events shown in the system time zone.
-- Online event editing, recurring series scopes, drag-to-move and deletion with undo. Use **Ctrl+N** or select an empty date or time slot to create an event.
-- Preset and custom reminders, including reminders at a chosen time on the day of an all-day event or days before it. Configure defaults for new events in Settings.
-- Birthdays: set an event's type to Birthday and enter the age, and every year shows the age it celebrates. The type is stored as the `Birthday` category, which other clients show, and the birth year as `X-EASYCALENDAR-BIRTH-YEAR`.
-- Settings (`Ctrl+,`) offer independent interface language, date and time formats, first weekday, week numbers and font. The system defaults use Linux desktop font settings and the LC_MESSAGES and LC_TIME locale categories. Monday-first weeks use ISO 8601 numbering. Other starts use the date locale's minimum number of days in the first week.
-- The agenda has a pinned week bar with day selection and week navigation. Its collapsed state is saved.
-- Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. Use F8 to create, rename, recolor and show or hide calendars.
+### Views
+
+- Month, week and agenda views with a mini calendar, calendar visibility and a letter marker for each calendar. Color is only a small accent, and a legend lists the calendars when the sidebar is closed.
+- Month cells rank events and wrap their titles into free lines, and "+N" opens the rest. The week view has an all-day strip, an hour grid with side-by-side overlaps and a current-time line. The agenda groups events by day under a pinned week bar, which can be collapsed.
+- Zoom month rows and week hours with Ctrl+scroll or Ctrl++ and Ctrl+−. The zoom, the sidebar and the agenda bar are remembered.
+- The header doubles as the window title bar: drag it to move the window, double-click it to maximize, and use its own window buttons.
+- Case- and accent-insensitive search over the offline cache opens the chosen event. Ctrl+G jumps to a typed date.
+
+### Events
+
+- Create an event with Ctrl+N, with Enter on the selected days or half hours, by clicking an empty day or slot, or by dragging across days or half hours. Quick add takes a title, and the full editor the rest.
+- Edit the title, location, notes, calendar, all-day flag, dates and times, repeat (daily, weekdays, weekly, monthly or yearly, with a count or an end date) and reminders. Changes to a recurring series apply to one occurrence, to this and the following ones, or to all.
+- Drag an event to move it. Deletions and moves wait six seconds and can be undone, also with Ctrl+Z.
+- Reminders offer presets and custom offsets. All-day events can also remind at a set time on the day or a number of days before. Defaults for new events are in Settings.
+- Birthdays: set an event's Type to Birthday and enter the age, or a year of birth. The event becomes all-day and yearly, and every occurrence shows the age it celebrates. The type is stored as the `Birthday` category, which Thunderbird and Evolution show, and the birth year as `X-EASYCALENDAR-BIRTH-YEAR`.
 - Accept, tentatively accept or decline meeting invitations. Settings let you add attendee aliases and deliver replies by SMTP, compose a draft in the system mail app, or save an iTIP file. SMTP credentials use the desktop Secret Service. Certificate pins are available for loopback SMTP servers.
+- Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. F8 creates, renames, recolors and shows or hides calendars.
+
+### Sync and data
+
+- One CalDAV account, configured with the server address or a calendar URL. The password is stored in the desktop Secret Service.
+- Sync on startup, every five minutes and with F5 or Ctrl+R. The SQLite cache keeps each iCalendar resource and its ETag, so the calendar can be read offline.
+- Edits start from the current server copy and use a conditional write. A change made elsewhere in the meantime is reported, not overwritten, and properties the app does not know stay as they are.
+- Client-side recurrence, exceptions and all-day dates, with timed events shown in the system time zone.
+
+### Settings
+
+Settings (Ctrl+,) offer independent interface language, date and time formats, first weekday, week numbers and font. The system defaults use Linux desktop font settings and the LC_MESSAGES and LC_TIME locale categories. Monday-first weeks use ISO 8601 numbering. Other starts use the date locale's minimum number of days in the first week.
 
 ## Keyboard
 
-The arrows pick a day, and a half hour in the week view. Shift extends the selection, and Enter creates an event in it. Tab and Shift+Tab move through the events of the shown month or week, and ↑ and ↓ move through the agenda. Enter opens the focused event, and Enter again edits it. Delete deletes it, and Esc returns to the day. Ctrl+F opens the chosen search result, Ctrl+G goes to a date, and Ctrl+Z undoes a deletion or move. Esc closes dialogs and asks before discarding an edited event, and Ctrl+Enter saves it. Tooltips and the main menu name the keys, and Ctrl+? lists all shortcuts.
+EasyCalendar can be used without a mouse. Tooltips and the main menu name the keys, and Ctrl+? lists them all.
+
+| Keys | Action |
+| --- | --- |
+| ← → ↑ ↓ | Pick a day; in the week view also a half hour |
+| Shift + arrows | Extend the selection of days or half hours |
+| Enter | Create an event in the selection, or open the focused event; Enter again edits it |
+| Tab, Shift+Tab | Next or previous event of the shown month or week; in the agenda also ↑ ↓ |
+| Delete | Delete the focused event |
+| Esc | Return from the event to the day, or close a dialog; the editor asks before discarding changes |
+| Ctrl+Z | Undo a deletion or move |
+| Page Up, Page Down, Alt+← → | Previous or next period |
+| Home, Ctrl+T, Alt+↓ | Today |
+| Alt+1, Alt+2, Alt+3 | Month, week or agenda; Ctrl+Page Up and Ctrl+Page Down switch views |
+| Ctrl+N | New event now |
+| Ctrl+F | Search; ↑ ↓ choose a result and Enter opens it |
+| Ctrl+G | Go to a date |
+| Ctrl+Enter, Ctrl+S | Save in the event editor |
+| Ctrl++, Ctrl+−, Ctrl+0 | Zoom the month or week, or reset it |
+| F5, Ctrl+R | Sync |
+| F8, F9, F10 | Manage calendars, sidebar, main menu |
+| Ctrl+W, Ctrl+Q | Close the top dialog or the window; quit |
 
 ## Build and run
 
@@ -71,7 +108,7 @@ Widget tests run headlessly with Liberation Sans from `/usr/share/fonts/liberati
 
 ## Limits
 
-Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
+Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify, and other clients may ignore reminders that fire after an all-day event's start. Other clients show birthdays as yearly events without the age. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
 Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache, including calendars that discovery marks unavailable. Exports and saved replies use owner-only file permissions. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
 
