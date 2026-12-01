@@ -26,7 +26,6 @@ typedef MoveOnGrid = void Function(
   required bool dateOnly,
 });
 
-/// An event or a "+N" button, on the day the keyboard reaches it.
 typedef EventCursor = ({DateTime day, Object key});
 
 // A sync rebuilds every event, so the cursor follows the occurrence instead.
@@ -39,6 +38,8 @@ Object eventKey(CalendarEvent event) => (
 
 Object _moreKey(DateTime day, [int? hour]) => ('more', day, hour);
 
+const _dayPageSize = 30;
+
 FocusNode? _cursorNode(
   EventCursor? cursor,
   FocusNode? node,
@@ -46,17 +47,22 @@ FocusNode? _cursorNode(
   bool Function(DateTime day) covers,
 ) => cursor != null && cursor.key == key && covers(cursor.day) ? node : null;
 
+List<_StripItem> _itemsOn(_StripLayout layout, int day) => [
+  for (final item in layout.items)
+    if (item.from <= day && day <= item.to) item,
+]..sort((a, b) => a.lane.compareTo(b.lane));
+
 List<EventCursor> _stripStops(_StripLayout layout, DateTime first, int day) {
   final date = shiftDays(first, day);
   return [
-    for (final item in [
-      for (final item in layout.items)
-        if (item.from <= day && day <= item.to) item,
-    ]..sort((a, b) => a.lane.compareTo(b.lane)))
+    for (final item in _itemsOn(layout, day))
       (day: date, key: eventKey(item.event)),
     if (layout.hidden[day] > 0) (day: date, key: _moreKey(date)),
   ];
 }
+
+// Arrows and Tab move through the calendar itself, so its buttons stay out of the Tab order.
+Widget outsideTabOrder(Widget child) => ExcludeFocusTraversal(child: child);
 
 void revealFocus(BuildContext context) {
   for (final policy in [
@@ -89,6 +95,91 @@ Widget _moveTarget(
     },
     builder: (_, _, _) => child,
   );
+}
+
+class _DragSelect<T extends Object> extends StatefulWidget {
+  const _DragSelect({
+    required this.at,
+    required this.gutter,
+    required this.onSelect,
+    required this.builder,
+    this.tapSelects = false,
+  });
+
+  final T Function(Offset) at;
+  final double gutter;
+  final void Function(T start, T end, Offset location)? onSelect;
+  final Widget Function((T, T)? drag) builder;
+  // The week grid has no day buttons, so a tap there selects a single slot.
+  final bool tapSelects;
+
+  @override
+  State<_DragSelect<T>> createState() => _DragSelectState<T>();
+}
+
+class _DragSelectState<T extends Object> extends State<_DragSelect<T>> {
+  ({T start, T end, Offset location})? _drag;
+
+  @override
+  Widget build(BuildContext context) {
+    final select = widget.onSelect;
+    final drag = _drag;
+    return GestureDetector(
+      dragStartBehavior: DragStartBehavior.down,
+      behavior: widget.tapSelects ? HitTestBehavior.opaque : null,
+      onTapUp: select == null || !widget.tapSelects
+          ? null
+          : (details) {
+              if (details.localPosition.dx < widget.gutter) return;
+              final slot = widget.at(details.localPosition);
+              select(slot, slot, details.globalPosition);
+            },
+      onPanStart: select == null
+          ? null
+          : (details) {
+              if (details.localPosition.dx < widget.gutter) return;
+              final start = widget.at(details.localPosition);
+              setState(
+                () => _drag = (
+                  start: start,
+                  end: start,
+                  location: details.globalPosition,
+                ),
+              );
+            },
+      onPanUpdate: select == null
+          ? null
+          : (details) {
+              final drag = _drag;
+              if (drag == null) return;
+              final next = (
+                start: drag.start,
+                end: widget.at(details.localPosition),
+                location: details.globalPosition,
+              );
+              // Only the selected days or slots are drawn, so a move within one needs no rebuild.
+              if (next.end == drag.end) {
+                _drag = next;
+              } else {
+                setState(() => _drag = next);
+              }
+            },
+      onPanCancel: select == null
+          ? null
+          : () {
+              if (_drag != null) setState(() => _drag = null);
+            },
+      onPanEnd: select == null
+          ? null
+          : (_) {
+              if (_drag case final drag?) {
+                select(drag.start, drag.end, drag.location);
+              }
+              setState(() => _drag = null);
+            },
+      child: widget.builder(drag == null ? null : (drag.start, drag.end)),
+    );
+  }
 }
 
 class _CalendarGrid extends StatefulWidget {
@@ -243,20 +334,23 @@ class MonthView extends StatefulWidget {
   State<MonthView> createState() => MonthViewState();
 }
 
+typedef _MonthWeeks = ({
+  Object key,
+  List<_StripLayout> layouts,
+  List<List<_MonthChip>> chips,
+});
+
 class MonthViewState extends State<MonthView> {
-  DateTime? _dragStart;
-  DateTime? _dragEnd;
-  Offset? _dragLocation;
   MonthChipMeasurements? _measurements;
   void Function(DateTime, DateTime)? _createOn;
-  List<_StripLayout>? _layouts;
+  _MonthWeeks? _weeks;
 
   void createOn(DateTime day, [DateTime? end]) =>
       _createOn?.call(day, end ?? day);
 
   // Leading and trailing days belong to another month, and picking one would switch to it.
   List<EventCursor> get stops {
-    final layouts = _layouts;
+    final layouts = _weeks?.layouts;
     if (layouts == null) return const [];
     return [
       for (var index = 0; index < 42; index++)
@@ -267,6 +361,45 @@ class MonthViewState extends State<MonthView> {
             index % 7,
           ),
     ];
+  }
+
+  // Selection, focus and the clock rebuild the month often, while its events rarely change.
+  _MonthWeeks _layoutWeeks(
+    Dates dates,
+    MonthChipMeasurements measurements,
+    double available,
+    double overflowHeight,
+  ) {
+    final key = (
+      widget.events,
+      widget.first,
+      available,
+      overflowHeight,
+      measurements,
+      dates.locale,
+      dates.l10n,
+    );
+    if (_weeks case final weeks? when weeks.key == key) return weeks;
+    final layouts = [
+      for (var week = 0; week < 6; week++)
+        _monthLanes(
+          shiftDays(widget.first, week * 7),
+          widget.events,
+          available,
+          overflowHeight,
+          measurements.laneHeight,
+        ),
+    ];
+    final weeks = (
+      key: key,
+      layouts: layouts,
+      chips: [
+        for (final layout in layouts)
+          _monthChips(layout, measurements, dates, available, overflowHeight),
+      ],
+    );
+    _weeks = weeks;
+    return weeks;
   }
 
   @override
@@ -409,52 +542,18 @@ class MonthViewState extends State<MonthView> {
                             );
                           };
 
-                    final layouts = [
-                      for (var week = 0; week < 6; week++)
-                        _monthLanes(
-                          shiftDays(first, week * 7),
-                          widget.events,
-                          rowHeight - header,
-                          overflowHeight,
-                          laneHeight,
-                        ),
-                    ];
-                    _layouts = layouts;
-                    final surface = GestureDetector(
-                      dragStartBehavior: DragStartBehavior.down,
-                      onPanStart: create == null
-                          ? null
-                          : (details) {
-                              if (details.localPosition.dx < gutter) return;
-                              setState(() {
-                                _dragStart = at(details.localPosition);
-                                _dragEnd = _dragStart;
-                                _dragLocation = details.globalPosition;
-                              });
-                            },
-                      onPanUpdate: create == null
-                          ? null
-                          : (details) {
-                              if (_dragStart == null) return;
-                              setState(() {
-                                _dragEnd = at(details.localPosition);
-                                _dragLocation = details.globalPosition;
-                              });
-                            },
-                      onPanCancel: create == null
-                          ? null
-                          : () => setState(() => _dragStart = _dragEnd = null),
-                      onPanEnd: create == null
-                          ? null
-                          : (_) {
-                              if (_dragStart != null && _dragEnd != null) {
-                                open(_dragStart!, _dragEnd!, _dragLocation!);
-                              }
-                              setState(() => _dragStart = _dragEnd = null);
-                            },
-                      // Arrows and Tab move through the grid, so its buttons stay out of the Tab order.
-                      child: ExcludeFocusTraversal(
-                        child: Column(
+                    final weeks = _layoutWeeks(
+                      dates,
+                      measurements,
+                      rowHeight - header,
+                      overflowHeight,
+                    );
+                    final surface = _DragSelect<DateTime>(
+                      at: at,
+                      gutter: gutter,
+                      onSelect: create == null ? null : open,
+                      builder: (drag) => outsideTabOrder(
+                        Column(
                           children: [
                             for (var week = 0; week < 6; week++)
                               SizedBox(
@@ -479,25 +578,25 @@ class MonthViewState extends State<MonthView> {
                                     Expanded(
                                       child: _DayStrip(
                                         first: shiftDays(first, week * 7),
-                                        today: widget.today,
-                                        selected: widget.selected,
-                                        markSelected: widget.markSelected,
                                         events: widget.events,
                                         laneHeight: laneHeight,
-                                        layout: layouts[week],
-                                        monthMeasurements: measurements,
+                                        layout: weeks.layouts[week],
                                         onEvent: widget.onEvent,
-                                        onSelect: widget.onSelect,
                                         canDrag: widget.onMove != null,
-                                        drag: _dragStart == null
-                                            ? widget.range
-                                            : (_dragStart!, _dragEnd!),
-                                        onEmpty: create == null
-                                            ? null
-                                            : (day, point) =>
-                                                  open(day, day, point),
                                         cursor: widget.cursor,
                                         cursorNode: widget.cursorNode,
+                                        month: (
+                                          today: widget.today,
+                                          selected: widget.selected,
+                                          markSelected: widget.markSelected,
+                                          onSelect: widget.onSelect,
+                                          onEmpty: create == null
+                                              ? null
+                                              : (day, point) =>
+                                                    open(day, day, point),
+                                          range: drag ?? widget.range,
+                                          chips: weeks.chips[week],
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -645,7 +744,6 @@ List<_MonthChip> _monthChips(
     final label = measurements.label(item.event, dates);
     if (needsBounds) {
       final nextTops = [...limits];
-      // A bar shares the tightest bound of the days it crosses.
       for (final j in laneOrder.reversed) {
         final next = items[j];
         var bottom = nextTops[next.from];
@@ -683,7 +781,10 @@ List<_MonthChip> _monthChips(
   ];
 }
 
-int _stripRank(CalendarEvent event) =>
+// Every week ranks its events again, and spotting a series scans its properties.
+final _ranks = Expando<int>();
+
+int _stripRank(CalendarEvent event) => _ranks[event] ??=
     (event.source?.recurring == true ? 2 : 0) + (event.allDay ? 1 : 0);
 
 // Opened from "+N", so it keeps the cell's order and lists the hidden events after it.
@@ -693,81 +794,65 @@ List<CalendarEvent> _cellOrder(
   DateTime first,
   int day,
 ) {
-  final shown = [
-    for (final item in layout.items)
-      if (item.from <= day && day <= item.to) item,
-  ]..sort((a, b) => a.lane.compareTo(b.lane));
-  final listed = Set<CalendarEvent>.identity()
-    ..addAll(shown.map((item) => item.event));
+  final shown = [for (final item in _itemsOn(layout, day)) item.event];
+  final listed = Set<CalendarEvent>.identity()..addAll(shown);
   return [
-    for (final item in shown) item.event,
+    ...shown,
     for (final span in _rankedWeek(first, events))
       if (span.from <= day && day <= span.to && !listed.contains(span.event))
         span.event,
   ];
 }
 
-List<CalendarEvent> _eventsOnDay(List<CalendarEvent> events, DateTime day) =>
-    events.where((event) => onDay(event, day)).toList()..sort((a, b) {
-      if (a.allDay != b.allDay) return a.allDay ? -1 : 1;
-      final start = a.start.compareTo(b.start);
-      return start == 0 ? a.title.compareTo(b.title) : start;
-    });
+int _agendaOrder(CalendarEvent a, CalendarEvent b) {
+  if (a.allDay != b.allDay) return a.allDay ? -1 : 1;
+  final start = a.start.compareTo(b.start);
+  return start == 0 ? a.title.compareTo(b.title) : start;
+}
+
+typedef _MonthCells = ({
+  DateTime today,
+  DateTime selected,
+  bool markSelected,
+  ValueChanged<DateTime> onSelect,
+  void Function(DateTime, Offset)? onEmpty,
+  (DateTime, DateTime)? range,
+  List<_MonthChip> chips,
+});
 
 class _DayStrip extends StatelessWidget {
   const _DayStrip({
     required this.first,
-    required this.today,
-    required this.selected,
     required this.events,
     required this.layout,
     required this.laneHeight,
     required this.onEvent,
-    this.markSelected = true,
-    this.monthMeasurements,
-    this.onSelect,
-    this.onEmpty,
-    this.drag,
     this.canDrag = false,
     this.cursor,
     this.cursorNode,
+    this.month,
   });
 
   final DateTime first;
-  final DateTime today;
-  final DateTime selected;
   final List<CalendarEvent> events;
   final _StripLayout layout;
   final double laneHeight;
-  final bool markSelected;
-  final MonthChipMeasurements? monthMeasurements;
   final EventTap onEvent;
-  final ValueChanged<DateTime>? onSelect;
-  final void Function(DateTime, Offset)? onEmpty;
-  final (DateTime, DateTime)? drag;
   final bool canDrag;
   final EventCursor? cursor;
   final FocusNode? cursorNode;
+  final _MonthCells? month;
 
   @override
   Widget build(BuildContext context) {
-    final month = onSelect != null;
     final dates = Dates(context);
-    final header = _stripHeader(context, month: month);
+    final month = this.month;
+    final chips = month?.chips;
+    final header = _stripHeader(context, month: month != null);
     final (:items, :hidden) = layout;
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth / 7;
-        final chips = switch (monthMeasurements) {
-          final measurements? => _monthChips(
-            layout,
-            measurements,
-            dates,
-            size.maxHeight - header,
-            _monthOverflowHeight(context, measurements),
-          ),
-          null => null,
-        };
         return Stack(
           children: [
             Positioned.fill(
@@ -775,15 +860,17 @@ class _DayStrip extends StatelessWidget {
                 children: [
                   for (var i = 0; i < 7; i++)
                     Expanded(
-                      child: _DayBackground(
-                        day: shiftDays(first, i),
-                        today: today,
-                        selected: selected,
-                        marked: markSelected && shiftDays(first, i) == selected,
-                        onSelect: onSelect,
-                        onEmpty: onEmpty,
-                        drag: drag,
-                      ),
+                      child: month == null
+                          ? const DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                border: Border(
+                                  top: BorderSide(color: rule),
+                                  right: BorderSide(color: rule),
+                                ),
+                              ),
+                            )
+                          : _DayBackground(shiftDays(first, i), month),
                     ),
                 ],
               ),
@@ -852,94 +939,68 @@ class _DayStrip extends StatelessWidget {
 }
 
 class _DayBackground extends StatelessWidget {
-  const _DayBackground({
-    required this.day,
-    required this.today,
-    required this.selected,
-    required this.marked,
-    this.onSelect,
-    this.onEmpty,
-    this.drag,
-  });
+  const _DayBackground(this.day, this.month);
 
   final DateTime day;
-  final DateTime today;
-  final DateTime selected;
-  final bool marked;
-  final ValueChanged<DateTime>? onSelect;
-  final void Function(DateTime, Offset)? onEmpty;
-  final (DateTime, DateTime)? drag;
+  final _MonthCells month;
 
   @override
   Widget build(BuildContext context) {
-    final dates = Dates(context);
-    final current = day == today;
-    final highlight = current && onSelect != null;
-    final outside = day.month != selected.month;
-    final dragging =
-        drag != null &&
-        !(day.isBefore(drag!.$1) && day.isBefore(drag!.$2)) &&
-        !(day.isAfter(drag!.$1) && day.isAfter(drag!.$2));
-    final background = DecoratedBox(
-      key: highlight ? const Key('month-today-cell') : null,
-      decoration: BoxDecoration(
-        color: dragging || (marked && onSelect != null) ? rule : Colors.white,
-        border: highlight
-            ? Border.all(color: ink, width: 3)
-            : const Border(
-                top: BorderSide(color: rule),
-                right: BorderSide(color: rule),
-              ),
-      ),
-      child: onSelect == null
-          ? null
-          : Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(5, 2, 0, 0),
-                child: TextButton(
-                  onPressed: () => onSelect!(day),
-                  style: TextButton.styleFrom(
-                    foregroundColor: current
-                        ? Colors.white
-                        : outside
-                        ? secondaryInk
-                        : ink,
-                    backgroundColor: current ? ink : null,
-                    side: marked && !current
-                        ? const BorderSide(color: ink)
-                        : BorderSide.none,
-                    minimumSize: Size(
-                      scaledExtent(context, 28),
-                      scaledExtent(context, 16),
-                    ),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    textStyle: controlText(
-                      context,
-                      14,
-                      outside && !current ? FontWeight.w400 : FontWeight.w700,
-                    ),
-                  ),
-                  child: Text('${day.day}', semanticsLabel: dates.fullDay(day)),
+    final current = day == month.today;
+    final marked = month.markSelected && day == month.selected;
+    final outside = day.month != month.selected.month;
+    final inRange = switch (month.range) {
+      (final from, final to) =>
+        !(day.isBefore(from) && day.isBefore(to)) &&
+            !(day.isAfter(from) && day.isAfter(to)),
+      null => false,
+    };
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTapUp: (details) {
+        if (month.onEmpty case final open?) {
+          open(day, details.globalPosition);
+        } else {
+          month.onSelect(day);
+        }
+      },
+      child: DecoratedBox(
+        key: current ? const Key('month-today-cell') : null,
+        decoration: BoxDecoration(
+          color: inRange || marked ? rule : Colors.white,
+          border: current
+              ? Border.all(color: ink, width: 3)
+              : const Border(
+                  top: BorderSide(color: rule),
+                  right: BorderSide(color: rule),
                 ),
+        ),
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(5, 2, 0, 0),
+            child: DayNumberButton(
+              day,
+              label: Dates(context).fullDay(day),
+              today: current,
+              marked: marked,
+              muted: outside,
+              onPressed: () => month.onSelect(day),
+              minimumSize: Size(
+                scaledExtent(context, 28),
+                scaledExtent(context, 16),
               ),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              fontSize: 14,
+              fontWeight: outside && !current
+                  ? FontWeight.w400
+                  : FontWeight.w700,
             ),
+          ),
+        ),
+      ),
     );
-    return onSelect == null
-        ? background
-        : GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onTapUp: (details) {
-              if (onEmpty case final open?) {
-                open(day, details.globalPosition);
-              } else {
-                onSelect!(day);
-              }
-            },
-            child: background,
-          );
   }
 }
 
@@ -1002,7 +1063,6 @@ class _DayEvents extends StatefulWidget {
 
 class _DayEventsState extends State<_DayEvents> {
   int _page = 0;
-  static const _pageSize = 30;
   final _scroll = ScrollController();
 
   @override
@@ -1019,8 +1079,8 @@ class _DayEventsState extends State<_DayEvents> {
   @override
   Widget build(BuildContext context) {
     final dates = Dates(context);
-    final first = _page * _pageSize;
-    final last = math.min(first + _pageSize, widget.events.length);
+    final first = _page * _dayPageSize;
+    final last = math.min(first + _dayPageSize, widget.events.length);
     return SingleChildScrollView(
       controller: _scroll,
       child: Column(
@@ -1029,24 +1089,13 @@ class _DayEventsState extends State<_DayEvents> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 5, 5, 5),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    dates.capitalized(dates.fullDay(widget.day)),
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  tooltip: withKeys(dates.l10n.close, 'Esc'),
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
+            child: DialogHeader(
+              dates.capitalized(dates.fullDay(widget.day)),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
           const Divider(height: 1),
-          if (widget.events.length > _pageSize)
+          if (widget.events.length > _dayPageSize)
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1120,9 +1169,6 @@ class WeekView extends StatefulWidget {
 typedef _TimedLayout = ({List<_TimedItem> items, Map<int, int> overflow});
 
 class WeekViewState extends State<WeekView> {
-  int? _dragStart;
-  int? _dragEnd;
-  Offset? _dragLocation;
   _StripLayout? _strip;
   List<_TimedLayout>? _timed;
   void Function(DateTime, DateTime)? _createAt;
@@ -1186,19 +1232,19 @@ class WeekViewState extends State<WeekView> {
     return offset.clamp(minute - viewport + margin, minute - margin).toDouble();
   }
 
-  (int, int)? _slots(int day) {
-    if (_dragStart == null || _dragEnd == null) {
-      if (widget.selection case (final start, final end)) {
-        final from = shiftDays(widget.first, day);
-        final first = math.max(0, start.difference(from).inMinutes);
-        final last = math.min(1440, end.difference(from).inMinutes);
-        if (first < last) return (first, last);
-      }
-      return null;
+  (int, int)? _slots(int day, (int, int)? drag) {
+    if (drag case (final start, final end)) {
+      final first = math.max(0, math.min(start, end) - day * 48);
+      final last = math.min(47, math.max(start, end) - day * 48);
+      return first <= last ? (first * 30, (last + 1) * 30) : null;
     }
-    final first = math.max(0, math.min(_dragStart!, _dragEnd!) - day * 48);
-    final last = math.min(47, math.max(_dragStart!, _dragEnd!) - day * 48);
-    return first <= last ? (first * 30, (last + 1) * 30) : null;
+    if (widget.selection case (final start, final end)) {
+      final from = shiftDays(widget.first, day);
+      final first = math.max(0, start.difference(from).inMinutes);
+      final last = math.min(1440, end.difference(from).inMinutes);
+      if (first < last) return (first, last);
+    }
+    return null;
   }
 
   @override
@@ -1207,10 +1253,7 @@ class WeekViewState extends State<WeekView> {
     final today = dayOf(widget.now);
     final zoom = widget.zoom ?? GridZoom.week.initial;
     final hourHeight = scaledExtent(context, 54) * math.pow(1.2, zoom);
-    final gutter = scaledExtent(
-      context,
-      dates.clockFormat.pattern!.contains('a') ? 86 : 64,
-    );
+    final gutter = scaledExtent(context, dates.twelveHour ? 86 : 64);
     final days = List.generate(7, (i) => shiftDays(widget.first, i));
     final bars = widget.events.where(_weekBar).toList();
     final layout = _lanes(_rankedWeek(widget.first, bars), 3);
@@ -1239,9 +1282,8 @@ class WeekViewState extends State<WeekView> {
         (layout.hidden.any((count) => count > 0)
             ? _overflowHeight(context)
             : 6);
-    // Arrows and Tab move through the grid, so its buttons stay out of the Tab order.
-    return ExcludeFocusTraversal(
-      child: Column(
+    return outsideTabOrder(
+      Column(
         children: [
           IntrinsicHeight(
             key: const Key('week-day-header'),
@@ -1292,8 +1334,6 @@ class WeekViewState extends State<WeekView> {
                         strip,
                         _DayStrip(
                           first: widget.first,
-                          today: today,
-                          selected: widget.selected,
                           events: bars,
                           layout: layout,
                           laneHeight: laneHeight,
@@ -1356,9 +1396,7 @@ class WeekViewState extends State<WeekView> {
                                 .inDays;
                             if (index < 0 || index > 6) return;
                             final width = (constraints.maxWidth - gutter) / 7;
-                            final minutes = start
-                                .difference(dayOf(start))
-                                .inMinutes;
+                            final minutes = _minuteOfDay(start);
                             final box = grid.findRenderObject()! as RenderBox;
                             // The popover opens beside the selected slots, not over them.
                             create(
@@ -1380,46 +1418,12 @@ class WeekViewState extends State<WeekView> {
                             );
                           };
 
-                    final surface = GestureDetector(
-                      dragStartBehavior: DragStartBehavior.down,
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: create == null
-                          ? null
-                          : (event) {
-                              if (event.localPosition.dx < gutter) return;
-                              final slot = at(event.localPosition);
-                              open(slot, slot, event.globalPosition);
-                            },
-                      onPanStart: create == null
-                          ? null
-                          : (event) {
-                              if (event.localPosition.dx < gutter) return;
-                              setState(() {
-                                _dragStart = _dragEnd = at(event.localPosition);
-                                _dragLocation = event.globalPosition;
-                              });
-                            },
-                      onPanUpdate: create == null
-                          ? null
-                          : (event) {
-                              if (_dragStart == null) return;
-                              setState(() {
-                                _dragEnd = at(event.localPosition);
-                                _dragLocation = event.globalPosition;
-                              });
-                            },
-                      onPanCancel: create == null
-                          ? null
-                          : () => setState(() => _dragStart = _dragEnd = null),
-                      onPanEnd: create == null
-                          ? null
-                          : (_) {
-                              if (_dragStart != null && _dragEnd != null) {
-                                open(_dragStart!, _dragEnd!, _dragLocation!);
-                              }
-                              setState(() => _dragStart = _dragEnd = null);
-                            },
-                      child: Row(
+                    final surface = _DragSelect<int>(
+                      at: at,
+                      gutter: gutter,
+                      tapSelects: true,
+                      onSelect: create == null ? null : open,
+                      builder: (drag) => Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           SizedBox(
@@ -1449,7 +1453,7 @@ class WeekViewState extends State<WeekView> {
                                 hourHeight: hourHeight,
                                 chipHeight: chipHeight,
                                 day: days[i],
-                                selection: _slots(i),
+                                selection: _slots(i, drag),
                                 canDrag: widget.onMove != null,
                                 now: widget.now,
                                 events: timedEvents[i],
@@ -1502,10 +1506,12 @@ double _timedChipHeight(BuildContext context) {
   return math.max(scaledExtent(context, 18), height);
 }
 
+int _minuteOfDay(DateTime date) => date.hour * 60 + date.minute;
+
 class _TimedItem {
   factory _TimedItem(CalendarEvent event, DateTime day, int span) {
-    final start = dayOf(event.start) == day ? _minute(event.start) : 0;
-    final end = dayOf(event.end) == day ? _minute(event.end) : 1440;
+    final start = dayOf(event.start) == day ? _minuteOfDay(event.start) : 0;
+    final end = dayOf(event.end) == day ? _minuteOfDay(event.end) : 1440;
     // A chip near midnight moves up to stay inside the day.
     final top = math.min(start, math.max(0, 1440 - span));
     return _TimedItem._(
@@ -1524,11 +1530,9 @@ class _TimedItem {
   final int layoutEnd;
   int lane = 0;
   int lanes = 1;
-
-  static int _minute(DateTime date) => date.hour * 60 + date.minute;
 }
 
-({List<_TimedItem> items, Map<int, int> overflow}) _timedLanes(
+_TimedLayout _timedLanes(
   Iterable<CalendarEvent> events,
   DateTime day,
   int maxLanes,
@@ -1682,7 +1686,7 @@ class _HourColumn extends StatelessWidget {
               ),
             if (day == dayOf(now))
               Positioned(
-                top: y(_TimedItem._minute(now)),
+                top: y(_minuteOfDay(now)),
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
@@ -1749,16 +1753,50 @@ class AgendaViewState extends State<AgendaView> {
   final _sections = <DateTime, GlobalKey>{};
   DateTime? _shownWeek;
   bool _jumping = false;
-  Map<DateTime, List<CalendarEvent>> _groups = {};
+  int _firstWeekday = DateTime.monday;
+  ({Object key, Map<DateTime, List<CalendarEvent>> days})? _groups;
+  // Scrolling asks for the first visible day often, while the sections move only on layout.
+  List<(DateTime, double)>? _sectionEnds;
 
   List<EventCursor> get stops => [
-    for (final MapEntry(key: day, value: items) in _groups.entries) ...[
-      for (final event in items.take(_DayEventsState._pageSize))
+    for (final MapEntry(key: day, value: items)
+        in (_groups?.days ?? const {}).entries) ...[
+      for (final event in items.take(_dayPageSize))
         (day: day, key: eventKey(event)),
-      if (items.length > _DayEventsState._pageSize)
-        (day: day, key: _moreKey(day)),
+      if (items.length > _dayPageSize) (day: day, key: _moreKey(day)),
     ],
   ];
+
+  Map<DateTime, List<CalendarEvent>> _days() {
+    final key = (widget.events, widget.first, widget.last, widget.selected);
+    if (_groups case final groups? when groups.key == key) return groups.days;
+    final byDay = <DateTime, List<CalendarEvent>>{};
+    for (final event in widget.events) {
+      final end = dayOf(event.end);
+      for (
+        var day = dayOf(event.start).isBefore(widget.first)
+            ? widget.first
+            : dayOf(event.start);
+        !day.isAfter(end) && day.isBefore(widget.last);
+        day = shiftDays(day, 1)
+      ) {
+        if (onDay(event, day)) (byDay[day] ??= []).add(event);
+      }
+    }
+    final days = {
+      for (
+        var day = widget.first;
+        day.isBefore(widget.last);
+        day = shiftDays(day, 1)
+      )
+        if (byDay[day] case final items?)
+          day: items..sort(_agendaOrder)
+        else if (day == widget.selected)
+          day: <CalendarEvent>[],
+    };
+    _groups = (key: key, days: days);
+    return days;
+  }
 
   @override
   void initState() {
@@ -1798,24 +1836,29 @@ class AgendaViewState extends State<AgendaView> {
       _jumping = true;
       Scrollable.ensureVisible(section);
       _jumping = false;
-      final week = weekOf(day, Dates(context).firstWeekday);
+      final week = weekOf(day, _firstWeekday);
       if (week != _shownWeek) setState(() => _shownWeek = week);
     });
   }
 
   void _trackWeek() {
     if (_jumping || !_scroll.hasClients) return;
-    final position = _scroll.position;
-    final top = position.pixels;
-    for (final entry in _sections.entries) {
-      final section = entry.value.currentContext?.findRenderObject();
-      if (section == null || !section.attached) continue;
-      final viewport = RenderAbstractViewport.of(section);
-      final end =
-          viewport.getOffsetToReveal(section, 0).offset +
-          (section as RenderBox).size.height;
+    final top = _scroll.position.pixels;
+    final ends = _sectionEnds ??= [
+      for (final MapEntry(key: day, value: key) in _sections.entries)
+        if (key.currentContext?.findRenderObject() case final RenderBox section
+            when section.attached)
+          (
+            day,
+            RenderAbstractViewport.of(section)
+                    .getOffsetToReveal(section, 0)
+                    .offset +
+                section.size.height,
+          ),
+    ];
+    for (final (day, end) in ends) {
       if (end <= top) continue;
-      final week = weekOf(entry.key, Dates(context).firstWeekday);
+      final week = weekOf(day, _firstWeekday);
       if (week != _shownWeek) setState(() => _shownWeek = week);
       break;
     }
@@ -1826,16 +1869,9 @@ class AgendaViewState extends State<AgendaView> {
     final dates = Dates(context);
     final l = dates.l10n;
     final week = _shownWeek ?? widget.first;
-    final groups = <DateTime, List<CalendarEvent>>{};
-    for (
-      var day = widget.first;
-      day.isBefore(widget.last);
-      day = shiftDays(day, 1)
-    ) {
-      final items = _eventsOnDay(widget.events, day);
-      if (items.isNotEmpty || day == widget.selected) groups[day] = items;
-    }
-    _groups = groups;
+    final groups = _days();
+    _firstWeekday = dates.firstWeekday;
+    _sectionEnds = null;
     final keys = {
       for (final day in groups.keys) day: _sections[day] ?? GlobalKey(),
     };
@@ -1860,11 +1896,7 @@ class AgendaViewState extends State<AgendaView> {
               ),
               Expanded(
                 child: Text(
-                  [
-                    if (dates.weekNumbers)
-                      l.weekNumberLabel(dates.weekNumber(week)),
-                    dates.period(week, shiftDays(week, 6)),
-                  ].join(' · '),
+                  dates.weekTitle(week, shiftDays(week, 6)),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -1893,84 +1925,87 @@ class AgendaViewState extends State<AgendaView> {
           ),
         const Divider(height: 1, color: rule),
         Expanded(
-          child: Scrollbar(
-            controller: _scroll,
-            child: SingleChildScrollView(
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (_) {
+              _sectionEnds = null;
+              return false;
+            },
+            child: Scrollbar(
               controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(25, 0, 25, 20),
-              // Arrows and Tab move through the list, so its rows stay out of the Tab order.
-              child: ExcludeFocusTraversal(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final MapEntry(key: day, value: items)
-                        in groups.entries)
-                      Padding(
-                        key: keys[day],
-                        padding: const EdgeInsets.only(bottom: 15),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(0, 13, 0, 7),
-                              child: Text(
-                                day == widget.today ||
-                                        day == shiftDays(widget.today, 1)
-                                    ? '${dates.relative(day, widget.today)} · ${dates.fullDay(day)}'
-                                    : dates.capitalized(dates.fullDay(day)),
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                            const Divider(height: 1, color: ink),
-                            if (items.isEmpty)
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(25, 0, 25, 20),
+                child: outsideTabOrder(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final MapEntry(key: day, value: items)
+                          in groups.entries)
+                        Padding(
+                          key: keys[day],
+                          padding: const EdgeInsets.only(bottom: 15),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                               Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                child: Text(l.noEvents),
-                              ),
-                            for (final event in items.take(
-                              _DayEventsState._pageSize,
-                            ))
-                              Builder(
-                                builder: (anchor) => Column(
-                                  children: [
-                                    EventRow(
-                                      event,
-                                      showEnd: true,
-                                      focusNode: _cursorNode(
-                                        widget.cursor,
-                                        widget.cursorNode,
-                                        eventKey(event),
-                                        (cursorDay) => cursorDay == day,
-                                      ),
-                                      onPressed: () =>
-                                          widget.onEvent(anchor, event),
-                                    ),
-                                    const Divider(height: 1),
-                                  ],
-                                ),
-                              ),
-                            if (items.length > _DayEventsState._pageSize)
-                              _MoreButton(
-                                day: day,
-                                events: () => items,
-                                onEvent: widget.onEvent,
-                                focusNode: _cursorNode(
-                                  widget.cursor,
-                                  widget.cursorNode,
-                                  _moreKey(day),
-                                  (cursorDay) => cursorDay == day,
-                                ),
+                                padding: const EdgeInsets.fromLTRB(0, 13, 0, 7),
                                 child: Text(
-                                  '+${items.length - _DayEventsState._pageSize}',
+                                  day == widget.today ||
+                                          day == shiftDays(widget.today, 1)
+                                      ? '${dates.relative(day, widget.today)} · ${dates.fullDay(day)}'
+                                      : dates.capitalized(dates.fullDay(day)),
+                                  style: Theme.of(context).textTheme.titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.w800),
                                 ),
                               ),
-                          ],
+                              const Divider(height: 1, color: ink),
+                              if (items.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                  ),
+                                  child: Text(l.noEvents),
+                                ),
+                              for (final event in items.take(_dayPageSize))
+                                Builder(
+                                  builder: (anchor) => Column(
+                                    children: [
+                                      EventRow(
+                                        event,
+                                        showEnd: true,
+                                        focusNode: _cursorNode(
+                                          widget.cursor,
+                                          widget.cursorNode,
+                                          eventKey(event),
+                                          (cursorDay) => cursorDay == day,
+                                        ),
+                                        onPressed: () =>
+                                            widget.onEvent(anchor, event),
+                                      ),
+                                      const Divider(height: 1),
+                                    ],
+                                  ),
+                                ),
+                              if (items.length > _dayPageSize)
+                                _MoreButton(
+                                  day: day,
+                                  events: () => items,
+                                  onEvent: widget.onEvent,
+                                  focusNode: _cursorNode(
+                                    widget.cursor,
+                                    widget.cursorNode,
+                                    _moreKey(day),
+                                    (cursorDay) => cursorDay == day,
+                                  ),
+                                  child: Text(
+                                    '+${items.length - _dayPageSize}',
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
