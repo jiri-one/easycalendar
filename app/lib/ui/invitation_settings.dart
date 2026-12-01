@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/calendar_preferences.dart';
 import '../core/invitation.dart';
 import '../data/reply_mail.dart';
 import '../data/smtp_credentials.dart';
@@ -41,10 +42,8 @@ class _InvitationSettingsState extends State<InvitationSettings> {
     if (!_form.currentState!.validate()) return;
     _form.currentState!.save();
     final values = _values!;
-    final addresses = (values['calendarAliases'] ?? '')
-        .split(RegExp(r'[,\s]+'))
-        .where((value) => value.isNotEmpty)
-        .toSet();
+    final preferences = CalendarPreferences(values);
+    final addresses = preferences.aliasTokens;
     setState(() {
       _saving = true;
       _saved = null;
@@ -54,7 +53,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
       if (addresses.any((value) => mailbox(value) == null)) {
         throw const FormatException('Invalid address');
       }
-      if (values['replyDelivery'] == ReplyDelivery.smtp.name) {
+      if (preferences.replyDelivery == ReplyDelivery.smtp) {
         SmtpSettings(values).validate();
       }
       await widget.actions.mailPreferences({
@@ -90,9 +89,7 @@ class _InvitationSettingsState extends State<InvitationSettings> {
   Widget build(BuildContext context) {
     final l = Dates(context).l10n;
     final values = _values!;
-    final delivery =
-        ReplyDelivery.values.asNameMap()[values['replyDelivery']] ??
-        ReplyDelivery.ask;
+    final delivery = CalendarPreferences(values).replyDelivery;
     final smtp = SmtpSettings(values);
     Widget field(
       String key,

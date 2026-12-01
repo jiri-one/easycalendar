@@ -1,4 +1,6 @@
 import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/invitation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
@@ -38,5 +40,45 @@ void main() {
       calendarWeekNumber(DateTime.utc(2020, 12, 27), DateTime.sunday, 1),
       1,
     );
+  });
+
+  test('reads typed values and compares by content', () {
+    const empty = CalendarPreferences();
+    expect(empty.replyDelivery, ReplyDelivery.ask);
+    expect(empty.aliasTokens, isEmpty);
+    expect(empty.lastCalendar, Uri());
+    expect(empty.defaultAlarms(allDay: true), isEmpty);
+    final stored = CalendarPreferences({
+      'replyDelivery': 'smtp',
+      'calendarAliases':
+          ' me@example.invalid,,not-an-address\nme@example.invalid ',
+      'lastCalendar': 'https://example.invalid/work/',
+      ...encodeDefaultAlarms(
+        [const EventAlarm.before(Duration(minutes: 30))],
+        [const EventAlarm.before(Duration(hours: -9))],
+      ),
+    });
+    expect(stored.replyDelivery, ReplyDelivery.smtp);
+    expect(stored.aliasTokens, ['me@example.invalid', 'not-an-address']);
+    expect(stored.lastCalendar, Uri.parse('https://example.invalid/work/'));
+    expect(stored.values['timedReminders'], '[1800]');
+    expect(stored.values['allDayReminders'], '[-32400]');
+    expect(
+      stored.defaultAlarms(allDay: false).single.before,
+      const Duration(minutes: 30),
+    );
+    expect(
+      stored.defaultAlarms(allDay: true).single.before,
+      const Duration(hours: -9),
+    );
+
+    final copy = CalendarPreferences({...stored.values});
+    expect(copy, stored);
+    expect(copy.hashCode, stored.hashCode);
+    expect(
+      CalendarPreferences({...stored.values, 'sidebar': 'false'}),
+      isNot(stored),
+    );
+    expect(const CalendarPreferences({'sidebar': ''}), isNot(empty));
   });
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -188,13 +187,24 @@ class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
   _StoredPreferences() : super(const CalendarPreferences());
 
   CalendarCache? cache;
+  Future<void> _saving = Future.value();
 
   Future<void> load() async =>
       value = CalendarPreferences(await cache!.preferences());
 
-  Future<void> save(Map<String, String> changes) async {
-    await cache!.setPreferences(changes);
-    value = CalendarPreferences({...value.values, ...changes});
+  // One save at a time, so an unchanged value is never skipped while an older save is pending.
+  Future<void> save(Map<String, String> changes) {
+    final saved = _saving.then((_) async {
+      if (changes.entries.every(
+        (change) => value.values[change.key] == change.value,
+      )) {
+        return;
+      }
+      await cache!.setPreferences(changes);
+      value = CalendarPreferences({...value.values, ...changes});
+    });
+    _saving = saved.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return saved;
   }
 }
 
@@ -281,7 +291,7 @@ class _CalendarRoot extends StatefulWidget {
 class _CalendarRootState extends State<_CalendarRoot> {
   final _http = http.Client();
   final _screen = GlobalKey<CalendarScreenState>();
-  Map<String, String> get _preferences => widget.preferences.value.values;
+  CalendarPreferences get _preferences => widget.preferences.value;
   late final _service = CalendarService(
     widget.cache,
     const DesktopPasswords(),
@@ -360,10 +370,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Set<String> get _addresses => {
     ..._principalAddresses,
-    for (final address in (_preferences['calendarAliases'] ?? '').split(
-      RegExp(r'[,\s]+'),
-    ))
-      if (mailbox(address) case final valid?) valid.toLowerCase(),
+    for (final token in _preferences.aliasTokens)
+      if (mailbox(token) case final valid?) valid.toLowerCase(),
   };
 
   Future<bool> _deliverReply(
@@ -527,23 +535,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
     }
   }
 
-  List<EventAlarm> _defaults(String key) =>
-      decodeDefaultAlarms(_preferences[key], allDay: key == 'allDayReminders');
-
-  Future<void> _saveDefaults(
-    List<EventAlarm> timed,
-    List<EventAlarm> allDay,
-  ) async {
-    final preferences = {
-      'timedReminders': jsonEncode(
-        timed.map((alarm) => alarm.before!.inSeconds).toList(),
-      ),
-      'allDayReminders': jsonEncode(
-        allDay.map((alarm) => alarm.before!.inSeconds).toList(),
-      ),
-    };
-    await widget.preferences.save(preferences);
-  }
+  Future<void> _saveDefaults(List<EventAlarm> timed, List<EventAlarm> allDay) =>
+      widget.preferences.save(encodeDefaultAlarms(timed, allDay));
 
   Future<T> _write<T>(Future<T> operation, {Uri? remember}) {
     final write = _finishWrite(operation, remember);
@@ -619,10 +612,9 @@ class _CalendarRootState extends State<_CalendarRoot> {
               identity,
               calendar,
               existing,
-              _defaults(
-                invitation.event.property('DTSTART')?.rawValue.length == 8
-                    ? 'allDayReminders'
-                    : 'timedReminders',
+              _preferences.defaultAlarms(
+                allDay:
+                    invitation.event.property('DTSTART')?.rawValue.length == 8,
               ),
             ),
           ),
@@ -660,8 +652,11 @@ class _CalendarRootState extends State<_CalendarRoot> {
         ),
       ),
       editing: CalendarEditing(
-        lastCalendar: Uri.tryParse(_preferences['lastCalendar'] ?? ''),
-        defaults: (_defaults('timedReminders'), _defaults('allDayReminders')),
+        lastCalendar: _preferences.lastCalendar,
+        defaults: (
+          _preferences.defaultAlarms(allDay: false),
+          _preferences.defaultAlarms(allDay: true),
+        ),
         saveDefaults: _saveDefaults,
         create: (draft) => _write(
           _service.write(

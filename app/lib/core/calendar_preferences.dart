@@ -1,4 +1,9 @@
+import 'dart:convert';
+
 import 'package:intl/intl.dart';
+
+import 'event_edit.dart';
+import 'invitation.dart';
 
 enum CalendarLanguage { system, cs, en }
 
@@ -54,6 +59,42 @@ class CalendarPreferences {
     final value = double.tryParse(values['fontPoints'] ?? '');
     return value != null && value >= 8 && value <= 24 ? value : 12;
   }
+
+  ReplyDelivery get replyDelivery =>
+      ReplyDelivery.values.asNameMap()[values['replyDelivery']] ??
+      ReplyDelivery.ask;
+  // Unchecked, so the settings can reject an invalid address instead of dropping it.
+  Set<String> get aliasTokens => {
+    for (final token in (values['calendarAliases'] ?? '').split(
+      RegExp(r'[,\s]+'),
+    ))
+      if (token.isNotEmpty) token,
+  };
+  Uri? get lastCalendar => Uri.tryParse(values['lastCalendar'] ?? '');
+  List<EventAlarm> defaultAlarms({required bool allDay}) => decodeDefaultAlarms(
+    values[allDay ? 'allDayReminders' : 'timedReminders'],
+    allDay: allDay,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is CalendarPreferences &&
+      other.values.length == values.length &&
+      values.entries.every((entry) => other.values[entry.key] == entry.value);
+
+  @override
+  int get hashCode => Object.hashAllUnordered([
+    for (final entry in values.entries) Object.hash(entry.key, entry.value),
+  ]);
+}
+
+Map<String, String> encodeDefaultAlarms(
+  List<EventAlarm> timed,
+  List<EventAlarm> allDay,
+) {
+  String encode(List<EventAlarm> alarms) =>
+      jsonEncode([for (final alarm in alarms) alarm.before!.inSeconds]);
+  return {'timedReminders': encode(timed), 'allDayReminders': encode(allDay)};
 }
 
 String? dateLocale(String? posix) {
