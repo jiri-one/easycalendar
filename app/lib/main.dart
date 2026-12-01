@@ -208,6 +208,32 @@ class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
   }
 }
 
+class _StartupScreen extends StatelessWidget {
+  const _StartupScreen({this.retry});
+
+  final VoidCallback? retry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return Scaffold(
+      appBar: windowHeader(context),
+      body: retry == null
+          ? null
+          : Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(l.storageError),
+                  const SizedBox(height: 12),
+                  OutlinedButton(onPressed: retry, child: Text(l.retry)),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
 class _Startup extends StatefulWidget {
   const _Startup({
     required this.window,
@@ -236,24 +262,8 @@ class _StartupState extends State<_Startup> {
   Widget build(BuildContext context) => FutureBuilder(
     future: _cache,
     builder: (context, snapshot) {
-      final l = AppLocalizations.of(context);
       if (snapshot.hasError) {
-        return Scaffold(
-          appBar: windowHeader(context),
-          body: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(l.storageError),
-                const SizedBox(height: 12),
-                OutlinedButton(
-                  onPressed: () => setState(() => _cache = _open()),
-                  child: Text(l.retry),
-                ),
-              ],
-            ),
-          ),
-        );
+        return _StartupScreen(retry: () => setState(() => _cache = _open()));
       }
       if (snapshot.data case final cache?) {
         return _CalendarRoot(
@@ -264,7 +274,7 @@ class _StartupState extends State<_Startup> {
           timezoneUnknown: widget.timezoneUnknown,
         );
       }
-      return Scaffold(appBar: windowHeader(context));
+      return const _StartupScreen();
     },
   );
 }
@@ -569,22 +579,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Widget build(BuildContext context) {
     CalendarDisplay.of(context);
     final l = AppLocalizations.of(context);
-    if (_loading) return Scaffold(appBar: windowHeader(context));
-    if (_index == null) {
-      return Scaffold(
-        appBar: windowHeader(context),
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(l.storageError),
-              const SizedBox(height: 12),
-              OutlinedButton(onPressed: _load, child: Text(l.retry)),
-            ],
-          ),
-        ),
-      );
-    }
+    if (_loading) return const _StartupScreen();
+    if (_index == null) return _StartupScreen(retry: _load);
     final account = _account;
     if (account == null) return AccountScreen(connect: _connect);
     WidgetsBinding.instance.addPostFrameCallback((_) {
