@@ -128,12 +128,20 @@ class DavMultiStatus {
   final String? token;
 }
 
+enum DavProblem { origin, discovery, homeRequired, unverified, readOnly }
+
 class DavFailure implements Exception {
-  const DavFailure(this.operation, {this.status, this.syncUnavailable = false});
+  const DavFailure(
+    this.operation, {
+    this.status,
+    this.syncUnavailable = false,
+    this.problem,
+  });
 
   final String operation;
   final int? status;
   final bool syncUnavailable;
+  final DavProblem? problem;
 
   @override
   String toString() =>
@@ -171,7 +179,7 @@ class CalDavClient {
         uri.origin != account.url.origin ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment) {
-      throw const DavFailure('origin');
+      throw const DavFailure('origin', problem: DavProblem.origin);
     }
     return uri;
   }
@@ -321,32 +329,32 @@ class CalDavClient {
   String? _href(DavEntry entry, String namespace, String name) =>
       entry.property(namespace, name)?.element(dav, 'href')?.innerText.trim();
 
-  Future<List<CalendarInfo>> discover() async {
-    final Uri base;
-    final DavMultiStatus root;
+  Uri get _wellKnown => account.url.resolve('/.well-known/caldav');
+
+  // A server root without DAV leaves discovery to the RFC 6764 location.
+  Future<T?> _unlessMissing<T>(Future<T> request) async {
     try {
-      (base, root) = await _props(account.url, _discoveryProperties, 0);
+      return await request;
     } on DavFailure catch (failure) {
-      if (!const [404, 405, 501].contains(failure.status)) rethrow;
-      return _discoverWellKnown();
+      if (const [404, 405, 501].contains(failure.status)) return null;
+      rethrow;
     }
-    final result = await _homes(base, root);
-    if (result != null) return result;
-    if (base.path == '/.well-known/caldav') {
-      throw const DavFailure('calendar discovery');
-    }
-    return _discoverWellKnown();
   }
 
-  Future<List<CalendarInfo>> _discoverWellKnown() async {
-    final (base, root) = await _props(
-      account.url.resolve('/.well-known/caldav'),
-      _discoveryProperties,
-      0,
-    );
-    return await _homes(base, root) ??
-        (throw const DavFailure('calendar discovery'));
+  Future<List<CalendarInfo>> discover() async {
+    if (await _unlessMissing(_props(account.url, _discoveryProperties, 0))
+        case (final base, final root)) {
+      if (await _homes(base, root) case final calendars?) return calendars;
+      if (base.path == '/.well-known/caldav') throw _noCalendars;
+    }
+    final (base, root) = await _props(_wellKnown, _discoveryProperties, 0);
+    return await _homes(base, root) ?? (throw _noCalendars);
   }
+
+  static const _noCalendars = DavFailure(
+    'calendar discovery',
+    problem: DavProblem.discovery,
+  );
 
   Future<List<CalendarInfo>?> _homes(Uri base, DavMultiStatus root) async {
     final entry = root.entries.firstOrNull;
@@ -370,13 +378,18 @@ class CalDavClient {
           throw DavFailure(
             'calendar discovery',
             status: item.propertyStatuses.firstOrNull,
+            problem: DavProblem.discovery,
           );
         }
         if (status != null && status != 200) {
           if (path != homePath && const [403, 404, 410].contains(status)) {
             continue;
           }
-          throw DavFailure('calendar discovery', status: status);
+          throw DavFailure(
+            'calendar discovery',
+            status: status,
+            problem: DavProblem.discovery,
+          );
         }
         final calendar = _calendar(actual, item);
         if (calendar != null) calendars[calendar.href] = calendar;
@@ -443,12 +456,7 @@ class CalDavClient {
       };
     }
 
-    try {
-      return await lookup(account.url);
-    } on DavFailure catch (error) {
-      if (!const [404, 405, 501].contains(error.status)) rethrow;
-      return lookup(account.url.resolve('/.well-known/caldav'));
-    }
+    return await _unlessMissing(lookup(account.url)) ?? lookup(_wellKnown);
   }
 
   Future<CalendarResource?> findEvent(Uri calendar, String uid) async {
@@ -479,33 +487,23 @@ class CalDavClient {
   }
 
   Future<CalendarInfo> createCalendar(String name) async {
-    final Uri base;
-    final DavMultiStatus listing;
-    try {
-      (base, listing) = await _props(account.url, _discoveryProperties, 0);
-    } on DavFailure catch (failure) {
-      if (!const [404, 405, 501].contains(failure.status)) rethrow;
-      return _createAtWellKnown(name);
+    if (await _unlessMissing(_props(account.url, _discoveryProperties, 0))
+        case (final base, final listing)) {
+      final entry = listing.entries.firstOrNull;
+      if (entry != null && _calendar(base, entry) != null) {
+        throw const DavFailure(
+          'calendar home required',
+          problem: DavProblem.homeRequired,
+        );
+      }
+      final homes = entry == null ? <Uri>{} : await _homeUrls(base, entry);
+      if (homes.isNotEmpty) return _createCalendar(homes.first, name);
     }
+    final (base, listing) = await _props(_wellKnown, _discoveryProperties, 0);
     final entry = listing.entries.firstOrNull;
-    if (entry != null && _calendar(base, entry) != null) {
-      throw const DavFailure('calendar home required');
-    }
-    final homes = entry == null ? <Uri>{} : await _homeUrls(base, entry);
-    if (homes.isEmpty) return _createAtWellKnown(name);
-    return _createCalendar(homes.first, name);
-  }
-
-  Future<CalendarInfo> _createAtWellKnown(String name) async {
-    final (base, listing) = await _props(
-      account.url.resolve('/.well-known/caldav'),
-      _discoveryProperties,
-      0,
-    );
-    final entry = listing.entries.firstOrNull;
-    if (entry == null) throw const DavFailure('calendar discovery');
+    if (entry == null) throw _noCalendars;
     final homes = await _homeUrls(base, entry);
-    if (homes.isEmpty) throw const DavFailure('calendar discovery');
+    if (homes.isEmpty) throw _noCalendars;
     return _createCalendar(homes.first, name);
   }
 
@@ -573,12 +571,13 @@ class CalDavClient {
         RegExp(r'[\x00-\x1f\x7f]').hasMatch(updatedName) ||
         updatedColor != null &&
             updatedColor != shown.color &&
-            !RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$')
-                .hasMatch(updatedColor)) {
+            !validCalendarColor(updatedColor)) {
       throw const FormatException('Invalid calendar properties');
     }
     final current = await readCalendar(shown.href);
-    if (current.readOnly) throw const DavFailure('PROPPATCH', status: 403);
+    if (current.readOnly) {
+      throw const DavFailure('PROPPATCH', problem: DavProblem.readOnly);
+    }
     if (current.name != shown.name || current.color != shown.color) {
       throw const ResourceConflict();
     }
@@ -617,7 +616,10 @@ class CalDavClient {
     try {
       saved = await readCalendar(shown.href);
     } on Exception {
-      throw const DavFailure('PROPPATCH verification');
+      throw const DavFailure(
+        'PROPPATCH verification',
+        problem: DavProblem.unverified,
+      );
     }
     if (saved.name != updatedName || saved.color != updatedColor) {
       throw const ResourceConflict();
@@ -636,10 +638,15 @@ class CalDavClient {
       final saved = entry == null ? null : _calendar(actual, entry);
       if (saved != null && saved.href.path == target.path) return saved;
     } on Exception {
-      throw const DavFailure('MKCALENDAR verification');
+      throw _unverifiedCalendar;
     }
-    throw const DavFailure('MKCALENDAR verification');
+    throw _unverifiedCalendar;
   }
+
+  static const _unverifiedCalendar = DavFailure(
+    'MKCALENDAR verification',
+    problem: DavProblem.unverified,
+  );
 
   Uri _resourceHref(Uri calendar, Uri base, String href) {
     final uri = _resolve(base, href);

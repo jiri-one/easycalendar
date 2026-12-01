@@ -649,6 +649,43 @@ ${_token('opaque &amp; token')}''');
     expect((await cache.calendars()).single.syncToken, isNull);
   });
 
+  test('maps CalDAV problems to account errors', () async {
+    final mock = MockClient((request) async {
+      expect(request.method, 'PROPFIND');
+      return _response(
+        _multi(
+          request.url.path == '/cal/'
+              ? _calendar('/cal/')
+              : _entry(request.url.path, '<d:displayname>Root</d:displayname>'),
+        ),
+      );
+    });
+    addTearDown(mock.close);
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    final secrets = _Passwords()..values['fixture'] = _password;
+    final service = CalendarService(cache, secrets, mock);
+    final atCalendar = Account(
+      secretKey: 'fixture',
+      url: _cal,
+      username: 'local-test',
+    );
+    final shown = CalendarInfo(href: _cal, name: 'Práce', readOnly: false);
+    await cache.saveCalendars([shown]);
+    await expectLater(
+      service.createCalendar(atCalendar, 'New'),
+      throwsA(CalendarError.calendarHomeRequired),
+    );
+    await expectLater(
+      service.updateCalendar(atCalendar, shown, 'Renamed', null),
+      throwsA(CalendarError.authentication),
+    );
+    await expectLater(
+      service.sync(_account),
+      throwsA(CalendarError.noCalendars),
+    );
+  });
+
   test('keeps the previous offline account on rejected replacement', () async {
     final mock = MockClient((request) async {
       if (request.url.path == '/cal/') {

@@ -18,6 +18,17 @@ abstract interface class PasswordStore {
   Future<void> delete(String key);
 }
 
+extension PasswordCleanup on PasswordStore {
+  Future<bool> tryDelete(String key) async {
+    try {
+      await delete(key);
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
 class CalendarInfo {
   const CalendarInfo({
     required this.href,
@@ -53,6 +64,9 @@ String defaultCalendarMarker(String name) {
 bool validCalendarMarker(String marker) =>
     RegExp(r'^[\p{L}\p{N}]{1,4}$', unicode: true).hasMatch(marker);
 
+bool validCalendarColor(String color) =>
+    RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color);
+
 class CalendarResource {
   const CalendarResource({
     required Uri calendar,
@@ -87,6 +101,12 @@ class CalendarResource {
   String get raw => _raw ?? decodeIcalendar(_bytes!);
 
   IcalDocument parse() => IcalDocument.parse(raw);
+
+  IcalDocument parseWellFormed(String error) {
+    final document = parse();
+    if (!document.wellFormed) throw FormatException(error);
+    return document;
+  }
 }
 
 class ResourcePrecondition {

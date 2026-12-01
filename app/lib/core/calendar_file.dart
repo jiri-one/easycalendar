@@ -181,7 +181,13 @@ const _completeFields = [
 ];
 
 String calendarExport(Iterable<CalendarResource> resources) {
-  final roots = [for (final resource in resources) _exportRoot(resource)];
+  final roots = [
+    for (final resource in resources)
+      resource
+          .parseWellFormed('Calendar has an invalid resource')
+          .calendars
+          .single,
+  ];
   final reserved = {
     for (final root in roots)
       for (final zone in root.components('VTIMEZONE')) _zoneId(zone),
@@ -221,14 +227,6 @@ String calendarExport(Iterable<CalendarResource> resources) {
     ...zones,
     ...children,
   ]).serialize();
-}
-
-IcalComponent _exportRoot(CalendarResource resource) {
-  final document = resource.parse();
-  if (!document.wellFormed) {
-    throw const FormatException('Calendar has an invalid resource');
-  }
-  return document.calendars.single;
 }
 
 String _zoneId(IcalComponent zone) =>
