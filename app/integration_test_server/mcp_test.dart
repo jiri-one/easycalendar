@@ -179,6 +179,7 @@ END:VCALENDAR
       'event_create',
       'event_update',
       'event_delete',
+      'medication_dose_taken',
       'medication_plan_get',
       'medication_plan_save',
       'medication_plan_end',

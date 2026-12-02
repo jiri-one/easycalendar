@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_time.dart';
+import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
@@ -9,6 +11,7 @@ import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/event_writer.dart';
+import 'package:easycalendar/data/sync.dart';
 import 'package:easycalendar/mcp/medication_input.dart';
 import 'package:easycalendar/platform/linux_time_zone.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +30,270 @@ const planEnd = 'medication_plan_end';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+
+  test(
+    'taken dose tool verifies CalDAV, retries once and journals undo',
+    () async {
+      final proxy = await DavTestProxy.start();
+      final (profile, mcp, calendar) = await _session(proxy);
+      final cache = await CalendarCache.open(profile.database);
+      await cache.setPreferences({'language': 'cs', 'dateFormats': 'language'});
+      await cache.close();
+      final zone = tz.getLocation('Europe/Prague');
+      final today = dayOf(wallIn(DateTime.now(), zone));
+      final yesterday = shiftDays(today, -1);
+      final tomorrow = shiftDays(today, 1);
+      final plan = MedicationPlan(
+        name: 'Isoprinosin',
+        unit: 'tbl',
+        start: yesterday.add(const Duration(hours: 19)),
+        zone: zone,
+        packs: const [
+          MedicationPack(20, 1, [1140]),
+        ],
+        callLead: 1,
+      );
+      await mcp.call(planSave, {
+        'plan': _planInput(plan, calendar),
+        'effectiveAt': plan.start.toIso8601String().substring(0, 19),
+      });
+      final window = {
+        'calendar': calendar.toString(),
+        'from': yesterday.toIso8601String().substring(0, 10),
+        'until': shiftDays(today, 25).toIso8601String().substring(0, 10),
+      };
+      final events = maps((await mcp.call('event_list', window))['events']);
+      final doses = events
+          .where((event) => event['planRole'] == 'dose')
+          .toList();
+      const tool = 'medication_dose_taken';
+      Map<String, Object?> key(Map<String, Object?> event) => {
+        'href': event['href'],
+        'etag': event['etag'],
+        'recurrenceId': ?event['recurrenceId'],
+      };
+      final first = doses.first;
+      expect(
+        (await mcp.call(tool, {
+          'href': first['href'],
+          'etag': first['etag'],
+          'taken': true,
+        }, 'invalid_input'))['message'],
+        contains('recurrenceId'),
+      );
+      expect(
+        (await mcp.call(tool, {
+          ...key(doses[2]),
+          'taken': true,
+        }, 'invalid_input'))['message'],
+        contains('dnešní'),
+      );
+      expect(
+        doses[2]['start'],
+        startsWith(tomorrow.toIso8601String().substring(0, 10)),
+      );
+      final call = events.singleWhere((event) => event['planRole'] == 'call');
+      expect(
+        (await mcp.call(tool, {
+          ...key(call),
+          'taken': true,
+        }, 'invalid_input'))['message'],
+        contains('plánované dávky'),
+      );
+      final client = http.Client();
+      addTearDown(client.close);
+      final dav = connect(client, url: testDav);
+      final href = testDav.resolve(Uri.parse(first['href']! as String).path);
+      final parent = testDav.resolve(calendar.path);
+      var attempts = 0;
+      proxy.beforeForward = (request) async {
+        if (request.method != 'PUT' || ++attempts != 1) return;
+        final prior = (await dav.getResourceForWrite(parent, href))!;
+        await dav.putResource(
+          parent,
+          href,
+          encodeIcalendar(
+            prior.raw.replaceFirst(
+              'BEGIN:VCALENDAR',
+              'BEGIN:VCALENDAR\r\nX-SECOND-CLIENT:yes',
+            ),
+          ),
+          ResourcePrecondition.existing(prior),
+        );
+      };
+      final marked = await mcp.call(tool, {...key(first), 'taken': true});
+      proxy.beforeForward = null;
+      expect(attempts, 2);
+      final saved = map(marked['event']);
+      expect(saved['title'], '✓ Isoprinosin 1 tbl');
+      expect(saved['takenAt'], endsWith('Z'));
+      Future<Map<String, Object?>> readDose() async => map(
+        (await mcp.call('event_get', {
+          'href': first['href'],
+          'recurrenceId': first['recurrenceId'],
+        }))['event'],
+      );
+      final retrieved = await readDose();
+      expect(retrieved['takenAt'], saved['takenAt']);
+      final searched = maps(
+        (await mcp.call('event_search', {
+          ...window,
+          'query': 'Isoprinosin',
+        }))['events'],
+      );
+      expect(searched.first['takenAt'], saved['takenAt']);
+      expect(searched[1], isNot(contains('takenAt')));
+      final readback = (await dav.getResourceForWrite(parent, href))!;
+      final root = readback.parse().calendars.single;
+      expect(root.property('X-SECOND-CLIENT')?.text, 'yes');
+      final override = root
+          .components('VEVENT')
+          .singleWhere((event) => event.property('RECURRENCE-ID') != null);
+      expect(override.property('SUMMARY')?.text, saved['title']);
+      expect(
+        override.property(medicationTakenProperty)?.rawValue,
+        matches(r'^\d{8}T\d{6}Z$'),
+      );
+      expect(override.components('VALARM'), isEmpty);
+
+      final cleared = await mcp.call(tool, {...key(saved), 'taken': false});
+      expect(map(cleared['event']), isNot(contains('takenAt')));
+      final unmarked = (await dav.getResourceForWrite(parent, href))!;
+      expect(
+        unmarked.parse().calendars.single.components('VEVENT'),
+        hasLength(1),
+      );
+      expect(map(cleared['event'])['reminders'], [
+        {'secondsBefore': 0},
+      ]);
+      await undo(mcp, cleared);
+      final restored = await readDose();
+      expect(restored['takenAt'], saved['takenAt']);
+      await mcp.call(tool, {...key(restored), 'taken': false});
+      final baseline = await readDose();
+      attempts = 0;
+      proxy.beforeForward = (request) async {
+        if (request.method != 'PUT' || ++attempts != 1) return;
+        final prior = (await dav.getResourceForWrite(parent, href))!;
+        await dav.putResource(
+          parent,
+          href,
+          encodeIcalendar(
+            prior.raw.replaceFirst(
+              'SUMMARY:Isoprinosin 1 tbl',
+              'SUMMARY:Updated from a second client',
+            ),
+          ),
+          ResourcePrecondition.existing(prior),
+        );
+      };
+      await mcp.call(tool, {...key(baseline), 'taken': true}, 'conflict');
+      proxy.beforeForward = null;
+      expect(attempts, 1);
+      expect((await readDose())['title'], 'Updated from a second client');
+    },
+  );
+
+  test(
+    'Isoprinosin keeps three taken records across a change on December 5',
+    () async {
+      final proxy = await DavTestProxy.start();
+      final (profile, mcp, calendar) = await _session(proxy);
+      final plan = isoprinosin(
+        packs: const [
+          MedicationPack(50, 2, [420, 720, 1140]),
+          MedicationPack(50, 1, [420, 720, 1140], continuesPreviousPack: true),
+        ],
+        callLead: 4,
+      );
+      final created = await mcp.call(planSave, {
+        'plan': _planInput(plan, calendar),
+        'effectiveAt': '2026-12-02T19:00',
+      });
+      final stamp = DateTime.utc(2026, 12, 3, 11);
+      final client = http.Client();
+      addTearDown(client.close);
+      final dav = connect(client, url: proxy.uri);
+      final cache = await CalendarCache.open(profile.database);
+      addTearDown(cache.close);
+      await CalendarSync(cache, dav).run();
+      final writer = EventWriter(cache, dav, plan.zone, now: () => stamp);
+      final before = EventIndex(await cache.snapshot(), plan.zone)
+          .window(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 4))
+          .events
+          .take(3)
+          .toList();
+      expect(before, hasLength(3));
+      final firstUndo = (await writer.setMedicationDoseTaken(
+        before.first.source!,
+        true,
+      ))!;
+      await writer.undoMedicationDose(firstUndo);
+      final restored = (await dav.getResourceForWrite(
+        calendar,
+        before.first.source!.resource.href,
+      ))!;
+      expect(restored.raw, before.first.source!.resource.raw);
+      for (final event in before) {
+        await writer.setMedicationDoseTaken(event.source!, true);
+      }
+      const cutoff = '2026-12-05T07:00';
+      const through = '2026-12-05T06:59:59';
+      final loaded = await mcp.call(planGet, {
+        'planId': created['planId'],
+        'at': through,
+      });
+      final records = map(loaded['doseRecords']);
+      expect(records['packs'], [
+        {'pack': 1, 'due': 7, 'taken': 3},
+      ]);
+      final saveInput = map(loaded['saveInput']);
+      final refused = await mcp.call(planSave, {
+        ...saveInput,
+        'effectiveAt': '2026-12-03T07:00',
+      }, 'taken_dose_at_cutoff');
+      expect(refused['message'], contains('Isoprinosin 2 tbl'));
+      final oldPlan = map(saveInput['plan']);
+      final packs = maps(oldPlan['packs']);
+      final changed = await mcp.call(planSave, {
+        ...saveInput,
+        'effectiveAt': cutoff,
+        'plan': {
+          ...oldPlan,
+          'packs': [
+            {...packs.first, 'unitsPerDose': 1},
+            packs.last,
+          ],
+        },
+      });
+      final after = await mcp.call(planGet, {
+        'planId': changed['planId'],
+        'at': through,
+      });
+      final afterRecords = map(after['doseRecords']);
+      expect(afterRecords['packs'], records['packs']);
+      expect(
+        maps(afterRecords['missing']).map((event) => event['start']),
+        maps(records['missing']).map((event) => event['start']),
+      );
+      final events = maps(
+        (await mcp.call('event_list', {
+          'calendar': calendar.toString(),
+          'from': '2026-12-02',
+          'until': '2026-12-04',
+        }))['events'],
+      );
+      expect(
+        events.take(3).map((event) => event['takenAt']),
+        List.filled(3, stamp.toIso8601String()),
+      );
+      expect(
+        events.take(3).map((event) => event['title']),
+        List.filled(3, '✓ Isoprinosin 2 tbl'),
+      );
+      await undo(mcp, changed);
+    },
+  );
 
   test(
     'one physical box keeps both dosing entries, counted stock and undo',

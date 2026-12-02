@@ -373,7 +373,7 @@ final _tools = [
   ),
   _tool(
     'event_update',
-    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose supply start alone and use only for a recurring dose or all for a single dose. Use medication_plan_save for the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
+    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose supply start alone and use only for a recurring dose or all for a single dose. Use medication_dose_taken to record a dose and medication_plan_save to change the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
     {
       ..._eventKey,
       'scope': _scope,
@@ -397,8 +397,15 @@ final _tools = [
     destructive: true,
   ),
   _tool(
+    'medication_dose_taken',
+    'Record or clear one medication dose today or earlier in the plan’s time zone. For “I took the evening dose”, find the matching dose with event_list or event_search and pass its href, etag and recurrenceId (required for a recurring dose, omitted for a single dose), with taken=true. The title gets a check mark and the reminder is removed. Use taken=false to clear the record or change_undo to restore the previous occurrence.',
+    {..._eventKey, 'taken': Schema.bool()},
+    required: ['href', 'etag', 'taken'],
+    destructive: true,
+  ),
+  _tool(
     'medication_plan_get',
-    'Read a medication plan by planId or any member href. Returns saveInput, the remaining doses and call, and stock for the current physical pack as of the optional at moment (defaults to now). In a plan with dose changes within a pack, summary.packs has one item per entry and gives its physical pack number. The desktop opens the events as one plan.',
+    'Read a medication plan by planId or any member href. Returns saveInput, the remaining doses and call, stock, and doseRecords as of the optional at moment (defaults to now). doseRecords gives taken counts per physical pack and up to ten past doses without records. In a plan with dose changes within a pack, summary.packs has one item per entry and gives its physical pack number. The desktop opens the events as one plan.',
     {'planId': _planId, 'href': _href, 'at': _planMoment},
     readOnly: true,
   ),

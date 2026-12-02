@@ -294,6 +294,8 @@ Json eventJson(CalendarEvent event) {
       'planId': planId,
       'planRole': medicationRoleOf(source.master),
     },
+    if (event.doseTakenAt case final takenAt?)
+      'takenAt': takenAt.toIso8601String(),
     if (event.birthYear != null) 'birthYear': event.birthYear,
     if (event.age != null) 'age': event.age,
     if (event.cancelled) 'cancelled': true,

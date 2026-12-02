@@ -230,6 +230,7 @@ class _Session {
     'event_create' => _eventCreate(args),
     'event_update' => _eventChange(args, delete: false),
     'event_delete' => _eventChange(args, delete: true),
+    'medication_dose_taken' => _medicationDoseTaken(args),
     'medication_plan_get' => _withPlanner(
       (writer, snapshot, text) => _medicationGet(args, writer, snapshot, text),
     ),
@@ -509,13 +510,24 @@ class _Session {
   ) async {
     final calendar = _calendar(calendars, resource.calendar.toString());
     final id = args['recurrenceId'] as String?;
+    return _eventAt(
+      resource,
+      calendar,
+      id == null ? null : recurrenceAnchor(id),
+    );
+  }
+
+  Future<CalendarEvent> _eventAt(
+    CalendarResource resource,
+    CalendarInfo calendar,
+    DateTime? anchor,
+  ) async {
     final index = EventIndex(
       CalendarSnapshot([calendar], [resource]),
       await zone,
       includeHidden: true,
     );
-    return index.resourceEvent(id == null ? null : recurrenceAnchor(id)) ??
-        (throw const EventMissing());
+    return index.resourceEvent(anchor) ?? (throw const EventMissing());
   }
 
   Future<Json> _eventGet(Json args) async {
@@ -594,7 +606,7 @@ class _Session {
       if (!move && !remove) {
         throw ToolFailure(
           'medication_plan',
-          'Use medication_plan_get, medication_plan_save or medication_plan_end for $planId. Generic event tools can move or delete one dose, or delete the call reminder.',
+          (await _medicationText).genericPlanGuard(planId),
           {'planId': planId},
         );
       }
@@ -634,18 +646,53 @@ class _Session {
     return {'scope': requested.name, 'href': resource.href.toString()};
   }, lookupAddresses: true);
 
+  Future<MedicationText> get _medicationText => _prefs.then(
+    (prefs) =>
+        medicationTextFor(CalendarPreferences(prefs), Platform.environment),
+  );
+
+  Future<Json> _medicationDoseTaken(Json args) => _withWriter((
+    writer,
+    calendars,
+  ) async {
+    final resource = await _resource(
+      writer.client,
+      calendars,
+      args,
+      forWrite: true,
+    );
+    final calendar = _calendar(calendars, resource.calendar.toString());
+    try {
+      final anchor = medicationDoseAnchor(
+        resource,
+        args['recurrenceId'] as String?,
+      );
+      final event = await _eventAt(resource, calendar, anchor);
+      final taken = args['taken'] as bool;
+      final changed = await writer.setMedicationDoseTaken(event.source!, taken);
+      final saved = changed == null
+          ? event
+          : await _eventAt(changed.saved, calendar, anchor);
+      return {'event': eventJson(saved), 'taken': taken};
+    } on MedicationDoseProblem catch (error) {
+      throw ToolFailure(
+        'invalid_input',
+        (await _medicationText).doseProblem(error),
+      );
+    }
+  });
+
   Future<Json> _withPlanner(
     Future<Json> Function(EventWriter, CalendarSnapshot, MedicationText) action,
   ) => _usingCache((cache, dav) async {
     final local = await zone;
-    final text = await medicationTextFor(
-      CalendarPreferences(await _prefs),
-      Platform.environment,
-    );
+    final text = await _medicationText;
     final writer = EventWriter(cache, dav, local, strictEtags: true);
     await CalendarSync(cache, dav).run();
     try {
       return await action(writer, await cache.snapshot(), text);
+    } on TakenDoseAtCutoff catch (error) {
+      throw ToolFailure('taken_dose_at_cutoff', text.takenCutoff(error));
     } on MedicationProblem catch (error) {
       throw ToolFailure(
         'invalid_input',
@@ -721,6 +768,7 @@ class _Session {
     MedicationSchedule schedule,
   ) {
     final state = history.state;
+    final recorded = history.doseOverview(at);
     return {
       'planId': state.id,
       'revision': state.revision,
@@ -739,6 +787,15 @@ class _Session {
         stock: medicationStockAt(state.plan, usage),
       ),
       'hrefs': _medicationHrefs(history),
+      'doseRecords': {
+        'packs': [
+          for (final MapEntry(key: pack, value: count)
+              in recorded.packs.entries)
+            {'pack': pack + 1, 'due': count.due, 'taken': count.taken},
+        ],
+        'missing': recorded.missing.map(eventJson).toList(),
+        'more': recorded.more,
+      },
       if (batch.journal.plannerCall(planId: state.id) case final pending?)
         'pendingWrite': {
           'effectiveAt': pending.result['effectiveAt'],

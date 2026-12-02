@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar_time.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
+import 'package:easycalendar/mcp/event_input.dart' show parseDay;
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/platform/calendar_control.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -268,6 +270,38 @@ END:VCALENDAR
       );
       await Future<void>.delayed(const Duration(milliseconds: 220));
       await screenshot('desktop-medication-plan');
+      final tomorrow = shiftDays(
+        parseDay(today),
+        1,
+      ).toIso8601String().substring(0, 10);
+      final doses = maps(
+        (await mcp.call('event_list', {
+          'calendar': calendar.toString(),
+          'from': today,
+          'until': tomorrow,
+        }))['events'],
+      );
+      final doseEvent = doses.singleWhere(
+        (event) => event['href'] == dose.toString(),
+      );
+      final marked = await mcp.call('medication_dose_taken', {
+        'href': doseEvent['href'],
+        'etag': doseEvent['etag'],
+        'recurrenceId': doseEvent['recurrenceId'],
+        'taken': true,
+      });
+      Future<bool> hasTakenDose() => fromCache(
+        (cache) async => (await cache.snapshot()).resources.any(
+          (resource) =>
+              resource.href == dose &&
+              resource.raw.contains(medicationTakenProperty),
+        ),
+      );
+      expect(marked['desktopSync'], 'requested');
+      await profile.waitFor(hasTakenDose);
+      await screenshot('desktop-medication-taken');
+      expect((await undo(mcp, marked))['desktopSync'], 'requested');
+      await profile.waitFor(() async => !await hasTakenDose());
       await undo(mcp, medication);
       await calendarContains(
         (hrefs) => !hrefs.contains(dose),
