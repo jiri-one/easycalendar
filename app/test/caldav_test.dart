@@ -826,6 +826,36 @@ ${_token('opaque &amp; token')}''');
     },
   );
 
+  test(
+    'reopens medication writes after a version 3 client opens the cache',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('older-cache-');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/calendar.sqlite';
+      final original = await CalendarCache.open(path);
+      await original.beginMedicationWrite(
+        'id',
+        'Medicine',
+        'intent',
+        'payload',
+      );
+      await original.close();
+      final older = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(version: 3),
+      );
+      expect(await older.getVersion(), 3);
+      await older.close();
+
+      final reopened = await CalendarCache.open(path);
+      addTearDown(reopened.close);
+      expect(await reopened.medicationWrite('id'), (
+        intent: 'intent',
+        payload: 'payload',
+      ));
+    },
+  );
+
   test('reopens the offline cache with raw resources, sync state and visibility', () async {
     final scratch = await Directory('../.ai/test-cache')
         .create(recursive: true);

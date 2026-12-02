@@ -19,6 +19,11 @@ typedef MedicationStock = ({DateTime at, int pack, int hundredths});
 String? medicationIdOf(IcalComponent event) =>
     event.property(medicationIdProperty)?.text;
 
+String medicationRoleOf(IcalComponent event) =>
+    event.property(medicationDoseProperty)?.text == medicationCallMarker
+    ? 'call'
+    : 'dose';
+
 class MedicationState {
   const MedicationState(
     this.id,

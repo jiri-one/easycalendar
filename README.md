@@ -55,6 +55,7 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Ctrl+N | New event now |
 | Alt+T | Choose the event type in the new event editor |
 | Alt+A, Alt+S | Add a pack or focus the medication schedule summary |
+| Alt+P, Enter | Focus the first medication recovery action, then open the plan or retry the save |
 | Ctrl+F | Search; ↑ ↓ choose a result and Enter opens it |
 | Ctrl+G | Go to a date |
 | Ctrl+Enter, Ctrl+S | Save in the event editor |

@@ -282,7 +282,7 @@ final _tools = [
   ),
   _tool(
     'event_update',
-    'Edit the supplied fields using an ETag and recurrence scope. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
+    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose use only with start to move one occurrence, or use medication_plan_save for the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
     {
       ..._eventKey,
       'scope': _scope,
@@ -300,7 +300,7 @@ final _tools = [
   ),
   _tool(
     'event_delete',
-    'Delete an event, this occurrence, or this and following using the exact ETag. With scheduling enabled, the server can send cancellations to participants.',
+    'Delete an event, this occurrence, or this and following using the exact ETag. For medication use only to remove one dose, or medication_plan_end for the plan. You can also delete the call reminder. With scheduling enabled, the server can send cancellations to participants.',
     {..._eventKey, 'scope': _scope},
     required: ['href', 'etag', 'scope'],
     destructive: true,

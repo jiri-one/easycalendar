@@ -20,6 +20,7 @@ class ChangeStep {
       href = Uri.parse(row['href'] as String),
       before = row['before_value'] as Uint8List?,
       after = row['after_value'] as Uint8List?,
+      beforeEtag = row['before_etag'] as String?,
       afterEtag = row['after_etag'] as String?,
       state = row['state'] as String,
       reverses = row['reverses'] as int?,
@@ -32,6 +33,7 @@ class ChangeStep {
   final Uri href;
   final Uint8List? before;
   final Uint8List? after;
+  final String? beforeEtag;
   final String? afterEtag;
   final String state;
   final int? reverses;
@@ -125,6 +127,79 @@ CREATE TABLE IF NOT EXISTS reply_delivery (
 
   ChangeBatch batch(String operation) => ChangeBatch(this, operation);
 
+  List<ChangeStep> pending({String? changeId}) => _db
+      .select(
+        "SELECT * FROM step WHERE state = 'pending' AND (? IS NULL OR change_id = ?) ORDER BY id",
+        [changeId, changeId],
+      )
+      .map(ChangeStep.new)
+      .toList();
+
+  bool settle(ChangeStep step, List<int>? current, String? etag) {
+    bool matches(List<int>? value, String? expected) => value == null
+        ? current == null
+        : current != null &&
+              (expected != null && etag == expected ||
+                  journalBytesEqual(current, value) ||
+                  step.kind == ChangeKind.event &&
+                      journalCalendarBytesEqual(current, value));
+    if (matches(step.after, step.afterEtag)) {
+      _apply(step.id, etag: etag, stored: current);
+      return true;
+    }
+    if (matches(step.before, step.beforeEtag)) {
+      _cancel(step.id);
+      return true;
+    }
+    return false;
+  }
+
+  void _cancel(int step) =>
+      _db.execute("UPDATE step SET state = 'cancelled' WHERE id = ?", [step]);
+
+  void _apply(int step, {String? etag, List<int>? stored, int? compensates}) {
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      final row = _db.select(
+        'SELECT change_id, reverses FROM step WHERE id = ?',
+        [step],
+      ).single;
+      final changeId = row['change_id'];
+      final original = row['reverses'];
+      if (stored != null) {
+        _db.execute('UPDATE step SET after_value = ? WHERE id = ?', [
+          Uint8List.fromList(stored),
+          step,
+        ]);
+      }
+      _db.execute('UPDATE step SET state = ?, after_etag = ? WHERE id = ?', [
+        compensates == null ? 'applied' : 'rolled_back',
+        etag,
+        step,
+      ]);
+      if (compensates != null) {
+        _db.execute("UPDATE step SET state = 'rolled_back' WHERE id = ?", [
+          compensates,
+        ]);
+        if (original != null) {
+          _db.execute(
+            'UPDATE step SET reversed_by = NULL WHERE id = (SELECT reverses FROM step WHERE id = ?) AND reversed_by = ?',
+            [original, changeId],
+          );
+        }
+      } else if (original != null) {
+        _db.execute('UPDATE step SET reversed_by = ? WHERE id = ?', [
+          changeId,
+          original,
+        ]);
+      }
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
   List<ChangeStep> steps(String id) => _db
       .select(
         "SELECT * FROM step WHERE change_id = ? AND state != 'cancelled' ORDER BY id",
@@ -167,6 +242,8 @@ ORDER BY stamp DESC LIMIT ?
 
   void close() {
     try {
+      _db.execute("DELETE FROM step WHERE state = 'cancelled'");
+      _db.execute("DELETE FROM reply_delivery WHERE state = 'draft'");
       _db.execute('''
 CREATE TEMP TABLE expired AS
 SELECT change_id FROM (
@@ -227,44 +304,19 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     return _db.lastInsertRowId;
   }
 
-  void applied(int step, {String? etag, List<int>? stored, int? compensates}) {
-    _db.execute('BEGIN IMMEDIATE');
-    try {
-      if (stored != null) {
-        _db.execute('UPDATE step SET after_value = ? WHERE id = ?', [
-          Uint8List.fromList(stored),
-          step,
-        ]);
-      }
-      final rollback = compensates ?? (rollingBack ? reversing?.id : null);
-      _db.execute('UPDATE step SET state = ?, after_etag = ? WHERE id = ?', [
-        rollback == null ? 'applied' : 'rolled_back',
-        etag,
-        step,
-      ]);
-      if (rollback != null) {
-        _db.execute("UPDATE step SET state = 'rolled_back' WHERE id = ?", [
-          rollback,
-        ]);
-        if (reversing?.reverses case final original?) {
-          _db.execute(
-            'UPDATE step SET reversed_by = NULL WHERE id = ? AND reversed_by = ?',
-            [original, id],
-          );
-        }
-      }
-      if (reversing case final original? when rollback == null) {
-        _db.execute('UPDATE step SET reversed_by = ? WHERE id = ?', [
-          id,
-          original.id,
-        ]);
-      }
-      _db.execute('COMMIT');
-    } catch (_) {
-      _db.execute('ROLLBACK');
-      rethrow;
+  void acknowledged(int step, String? etag) {
+    if (ResourcePrecondition.usableEtag(etag)) {
+      _db.execute('UPDATE step SET after_etag = ? WHERE id = ?', [etag, step]);
     }
   }
+
+  void applied(int step, {String? etag, List<int>? stored, int? compensates}) =>
+      journal._apply(
+        step,
+        etag: etag,
+        stored: stored,
+        compensates: compensates ?? (rollingBack ? reversing?.id : null),
+      );
 
   void record(int step, EventWriteReceipt receipt, {int? compensates}) =>
       applied(
@@ -274,8 +326,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         compensates: compensates,
       );
 
-  void cancel(int step) =>
-      _db.execute("UPDATE step SET state = 'cancelled' WHERE id = ?", [step]);
+  void cancel(int step) => journal._cancel(step);
 
   void beginDelivery(String recipient, Map<String, Object?> source) =>
       _db.execute(
@@ -336,6 +387,10 @@ bool decodeVisibility(List<int> bytes) => bytes.single == 1;
 bool journalBytesEqual(List<int> left, List<int> right) =>
     left.length == right.length &&
     Iterable<int>.generate(left.length).every((i) => left[i] == right[i]);
+
+bool journalCalendarBytesEqual(List<int> left, List<int> right) =>
+    latin1.decode(left).replaceAll('\r\n', '\n') ==
+    latin1.decode(right).replaceAll('\r\n', '\n');
 
 bool isCurrentResource(CalendarResource? current, ChangeStep step) =>
     step.after == null

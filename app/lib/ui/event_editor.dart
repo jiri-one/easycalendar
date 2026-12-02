@@ -38,6 +38,7 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
       ],
     ].join('\n'),
   MedicationWritePending() => l.medicationWritePending,
+  MedicationRepairRequired() => l.medicationRepairRequired,
   PartialCalendarWrite(:final source?, :final destination?) => [
     l.writeNeedsSync,
     source.path,
@@ -449,6 +450,8 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     await runBusy(() async {
       try {
         if (await action() && mounted) Navigator.pop(context);
+      } on MedicationRepairRequired {
+        if (mounted) Navigator.pop(context);
       } on PartialCalendarWrite catch (error) {
         _retryPlanId ??= error.planId;
         rethrow;

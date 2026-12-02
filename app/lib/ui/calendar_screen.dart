@@ -236,6 +236,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _week = GlobalKey<WeekViewState>();
   final _calendarFocus = FocusNode(debugLabel: 'calendar');
   final _eventFocus = FocusNode(debugLabel: 'event');
+  final _medicationRecoveryFocus = FocusNode();
   EventCursor? _cursor;
   DateTime? _anchor;
   Timer? _clock;
@@ -265,6 +266,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   void dispose() {
     _calendarFocus.dispose();
     _eventFocus.dispose();
+    _medicationRecoveryFocus.dispose();
     _clock?.cancel();
     for (final pending in _pendingChanges) {
       pending.timer.cancel();
@@ -1063,7 +1065,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     final save = editing.saveMedication;
     if (save == null) return false;
     final id = medicationIdOf(source.master)!;
-    if (widget.pendingMedicationWrites.any((pending) => pending.id == id)) {
+    if (_medicationRetryPending(id)) {
       setState(
         () => _operationError = Dates(context).l10n.medicationWritePending,
       );
@@ -1075,36 +1077,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     try {
       final history = MedicationHistory.find(widget.index.snapshot, id);
       if (history == null) return false;
-      unawaited(
-        editDialog<void>(
-          context,
-          EventEditor(
-            initial: EventDraft.forEvent(event, widget.index.zone),
-            calendars: _writable,
-            zone: widget.index.zone,
-            medicationHistory: history,
-            medicationNow: widget.now(),
-            retryMedication: editing.retryMedication,
-            save: (_) => throw const UnsupportedEventEdit(),
-            saveMedication: (change) async {
-              await save(change);
-              return true;
-            },
-            endMedication: (change) async {
-              _stageChange(
-                _PendingChange(
-                  source,
-                  EditScope.all,
-                  editing,
-                  medication: change,
-                ),
-              );
-              if (_cursor?.key == eventKey(event)) _leaveEvent();
-              return true;
-            },
-          ),
-        ),
-      );
+      _editMedicationHistory(history, editing, event: event);
       return true;
     } on UnsupportedEventEdit {
       return false;
@@ -1113,6 +1086,96 @@ class CalendarScreenState extends State<CalendarScreen> {
         () => _operationError = eventWriteError(Dates(context).l10n, error),
       );
       return true;
+    }
+  }
+
+  bool _medicationRetryPending(String id) => widget.pendingMedicationWrites.any(
+    (pending) => pending.id == id && pending.repair == null,
+  );
+
+  void _editMedicationHistory(
+    MedicationHistory history,
+    CalendarEditing editing, {
+    CalendarEvent? event,
+  }) {
+    final plan = history.state.plan;
+    final first = history.records.firstOrNull;
+    final source =
+        event?.source ??
+        (first == null
+            ? null
+            : EventSource(
+                first.resource,
+                first.master,
+                first.master,
+                DateTime.utc(1),
+              ));
+    unawaited(
+      editDialog<void>(
+        context,
+        EventEditor(
+          initial: event != null
+              ? EventDraft.forEvent(event, widget.index.zone)
+              : EventDraft(
+                  calendar: history.calendar,
+                  times: EventTimes(
+                    plan.start,
+                    plan.start.add(const Duration(minutes: 30)),
+                    allDay: false,
+                    tzid: plan.zone.name,
+                  ),
+                  title: plan.name,
+                  kind: EventKind.medication,
+                ),
+          calendars: _writable,
+          zone: widget.index.zone,
+          medicationHistory: history,
+          medicationNow: widget.now(),
+          retryMedication: editing.retryMedication,
+          save: (_) => throw const UnsupportedEventEdit(),
+          saveMedication: (change) async {
+            await editing.saveMedication!(change);
+            return true;
+          },
+          endMedication: source == null
+              ? null
+              : (change) async {
+                  _stageChange(
+                    _PendingChange(
+                      source,
+                      EditScope.all,
+                      editing,
+                      medication: change,
+                    ),
+                  );
+                  if (event != null && _cursor?.key == eventKey(event)) {
+                    _leaveEvent();
+                  }
+                  return true;
+                },
+        ),
+      ),
+    );
+  }
+
+  void _openMedicationRepair(PendingMedicationWrite pending) {
+    try {
+      final editing = widget.editing!;
+      final history = MedicationHistory.find(widget.index.snapshot, pending.id);
+      final state = history == null
+          ? medicationRepairState(pending.id, pending.repair!)
+          : null;
+      final plan =
+          history ??
+          (state == null ? null : MedicationHistory.forRepair(state));
+      if (plan == null || editing.saveMedication == null) {
+        throw const UnsupportedEventEdit();
+      }
+      _editMedicationHistory(plan, editing);
+    } on Exception catch (error) {
+      setState(
+        () => _operationError = eventWriteError(Dates(context).l10n, error),
+      );
     }
   }
 
@@ -1132,6 +1195,29 @@ class CalendarScreenState extends State<CalendarScreen> {
     } finally {
       if (mounted) setState(() => _retryingMedication = null);
     }
+  }
+
+  Widget _medicationRecoveryButton(
+    Dates dates,
+    PendingMedicationWrite pending,
+    int index,
+  ) {
+    final repair = pending.repair != null;
+    final label = repair
+        ? dates.l10n.medicationRepairPlan(pending.name)
+        : dates.l10n.medicationRetryPlan(pending.name);
+    return Tooltip(
+      message: withKeys(label, index == 0 ? 'Alt+P, Enter' : 'Tab, Enter'),
+      child: OutlinedButton(
+        focusNode: index == 0 ? _medicationRecoveryFocus : null,
+        onPressed: _retryingMedication != null
+            ? null
+            : repair
+            ? () => _openMedicationRepair(pending)
+            : () => unawaited(_retryMedication(pending.id)),
+        child: Text(label),
+      ),
+    );
   }
 
   Future<bool> _delete(CalendarEvent event) async {
@@ -1191,7 +1277,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         if (_pendingChanges.any(
               (pending) => pending.medication?.state.id == id,
             ) ||
-            widget.pendingMedicationWrites.any((pending) => pending.id == id)) {
+            _medicationRetryPending(id)) {
           throw const MedicationWritePending();
         }
         final plan = MedicationHistory.find(widget.index.snapshot, id);
@@ -1603,6 +1689,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         (l.medicationChooseType, 'Alt+T'),
         (l.medicationAddPack, 'Alt+A'),
         (l.medicationSummary, 'Alt+S'),
+        (l.medicationRecovery, 'Alt+P, Enter'),
       ],
       (l.close, 'Ctrl+Q / Ctrl+W'),
       (l.search, 'Ctrl+F'),
@@ -1724,6 +1811,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   }
 
   Map<ShortcutActivator, VoidCallback> _shortcuts(Dates dates) => {
+    if (widget.pendingMedicationWrites.isNotEmpty &&
+        _retryingMedication == null)
+      const SingleActivator(LogicalKeyboardKey.keyP, alt: true):
+          _medicationRecoveryFocus.requestFocus,
     if (widget.editing != null)
       const SingleActivator(LogicalKeyboardKey.keyN, control: true):
           _createToday,
@@ -1976,13 +2067,9 @@ class CalendarScreenState extends State<CalendarScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final pending in widget.pendingMedicationWrites)
-                          OutlinedButton(
-                            onPressed: _retryingMedication == null
-                                ? () => unawaited(_retryMedication(pending.id))
-                                : null,
-                            child: Text(l.medicationRetryPlan(pending.name)),
-                          ),
+                        for (final (index, pending)
+                            in widget.pendingMedicationWrites.indexed)
+                          _medicationRecoveryButton(dates, pending, index),
                       ],
                     ),
                   ),

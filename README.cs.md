@@ -55,6 +55,7 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Ctrl+N | Nová událost teď |
 | Alt+T | Výběr typu v editoru nové události |
 | Alt+A, Alt+S | Přidání balení nebo přesun fokusu na přehled dávek |
+| Alt+P, Enter | Přejít na první akci obnovení a otevřít plán nebo opakovat uložení |
 | Ctrl+F | Hledání; ↑ ↓ vybírají výsledek a Enter ho otevře |
 | Ctrl+G | Přechod na datum |
 | Ctrl+Enter, Ctrl+S | Uložení v editoru události |

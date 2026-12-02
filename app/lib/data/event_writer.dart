@@ -65,6 +65,23 @@ List<_MedicationWrite> _decodeMedicationWrites(String payload) {
   ];
 }
 
+MedicationState? medicationRepairState(String id, String payload) {
+  final writes = _decodeMedicationWrites(payload);
+  for (final bytes in [
+    for (final write in writes) ?write.bytes,
+    for (final write in writes) ?write.before?.bytes,
+  ]) {
+    for (final event in IcalDocument.parse(
+      decodeIcalendar(bytes),
+    ).calendars.expand((root) => root.components('VEVENT'))) {
+      if (MedicationState.read(event) case final state? when state.id == id) {
+        return state;
+      }
+    }
+  }
+  return null;
+}
+
 List<int> _withMedicationReceipt(String raw, String receipt) {
   final doc = IcalDocument.parse(raw);
   final root = doc.calendars.single;
@@ -143,6 +160,10 @@ class MedicationWritePending implements Exception {
   const MedicationWritePending();
 }
 
+class MedicationRepairRequired extends ResourceConflict {
+  const MedicationRepairRequired();
+}
+
 class CalendarImportStopped implements Exception {
   const CalendarImportStopped(this.completed, {this.cause});
   final int completed;
@@ -195,7 +216,6 @@ class EventWriter {
     this.now = DateTime.now,
     this.addresses = const {},
     this.strictEtags = false,
-    this.onWrite,
     WriteHistory? history,
   }) : history = history ?? WriteHistory();
 
@@ -206,7 +226,6 @@ class EventWriter {
   final DateTime Function() now;
   final WriteHistory history;
   final bool strictEtags;
-  final FutureOr<void> Function(EventWriteReceipt)? onWrite;
 
   Future<void> create(EventDraft draft) async {
     await _writable(draft.calendar);
@@ -245,11 +264,11 @@ class EventWriter {
     final cached = MedicationHistory.find(await cache.snapshot(), state.id);
     final original = <_MedicationWrite>[];
     if (source != null) {
-      if (cached == null || cached.records.length != source.records.length) {
+      if ((cached?.records.length ?? 0) != source.records.length) {
         throw const ResourceConflict();
       }
       final etags = {
-        for (final record in cached.records)
+        for (final record in cached?.records ?? const <MedicationRecord>[])
           record.resource.href: record.resource.etag,
       };
       final cutoff = change.cutoff!;
@@ -394,11 +413,10 @@ class EventWriter {
         inFlight = null;
       }
     } on Exception catch (error) {
-      if (inFlight != null &&
-          (_uncertain(error) ||
-              error is DavFailure &&
-                  (error.status == null || error.status == 408))) {
-        throw await _medicationPartial(id, writes, inFlight: inFlight.href);
+      if (_uncertain(error) ||
+          error is DavFailure &&
+              (error.status == null || error.status == 408)) {
+        throw await _medicationPartial(id, writes, inFlight: inFlight?.href);
       }
       var rollbackFailed = false;
       for (final (write, etag) in completed.reversed) {
@@ -407,6 +425,17 @@ class EventWriter {
         } on Exception {
           rollbackFailed = true;
         }
+      }
+      if (retrying &&
+          (error is ResourceConflict ||
+              error is UnsupportedEventEdit ||
+              error is UnusableResourceEtag ||
+              error is DavFailure &&
+                  (error.status ?? 0) >= 400 &&
+                  (error.status ?? 0) < 500)) {
+        await _medicationPartial(id, writes);
+        await cache.markMedicationRepair(id, intent);
+        throw const MedicationRepairRequired();
       }
       if (rollbackFailed || retrying) {
         throw await _medicationPartial(id, writes);
@@ -923,18 +952,13 @@ class EventWriter {
       error is http.ClientException ||
       error is DavFailure && (error.status ?? 0) >= 500;
 
-  Future<String?> _insert(Uri calendar, Uri href, List<int> bytes) async {
-    final etag = await client.putResource(
-      calendar,
-      href,
-      bytes,
-      const ResourcePrecondition.newResource(),
-    );
-    if (onWrite != null) {
-      await _recordPut(calendar, href, null, etag, bytes);
-    }
-    return etag;
-  }
+  Future<String?> _insert(Uri calendar, Uri href, List<int> bytes) =>
+      client.putResource(
+        calendar,
+        href,
+        bytes,
+        const ResourcePrecondition.newResource(),
+      );
 
   Future<(String?, List<int>)?> _replace(CalendarResource fresh, String? raw) =>
       _replaceBytes(fresh, raw == null ? null : encodeIcalendar(raw));
@@ -945,9 +969,6 @@ class EventWriter {
   ) async {
     if (bytes == null) {
       await client.deleteResource(fresh);
-      await onWrite?.call(
-        EventWriteReceipt(fresh.calendar, fresh.href, fresh, null),
-      );
       return null;
     }
     final etag = await client.putResource(
@@ -956,32 +977,7 @@ class EventWriter {
       bytes,
       ResourcePrecondition.existing(fresh),
     );
-    if (onWrite != null) {
-      await _recordPut(fresh.calendar, fresh.href, fresh, etag, bytes);
-    }
     return (etag, bytes);
-  }
-
-  Future<void> _recordPut(
-    Uri calendar,
-    Uri href,
-    CalendarResource? before,
-    String? etag,
-    List<int> bytes,
-  ) async {
-    final CalendarResource? stored;
-    try {
-      stored = await client.getResourceForWrite(calendar, href);
-    } on Exception {
-      throw PartialCalendarWrite(source: href);
-    }
-    if (stored == null ||
-        (ResourcePrecondition.usableEtag(etag)
-            ? stored.etag != etag
-            : !_sameBytes(stored.bytes, bytes))) {
-      throw PartialCalendarWrite(source: href);
-    }
-    await onWrite!(EventWriteReceipt(calendar, href, before, stored));
   }
 
   Future<((String?, List<int>)?, (String?, List<int>))> _twoResources(
@@ -1015,7 +1011,6 @@ class EventWriter {
         if (created != null) {
           if (etag == null || created.etag != etag) throw partial;
           await client.deleteResource(created);
-          await onWrite?.call(EventWriteReceipt(calendar, href, created, null));
         }
       } on Exception {
         throw partial;
@@ -1023,12 +1018,4 @@ class EventWriter {
       rethrow;
     }
   }
-}
-
-bool _sameBytes(List<int> first, List<int> second) {
-  if (first.length != second.length) return false;
-  for (var index = 0; index < first.length; index++) {
-    if (first[index] != second[index]) return false;
-  }
-  return true;
 }

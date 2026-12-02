@@ -7,6 +7,7 @@ import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/data/event_writer.dart';
+import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/reply_mail.dart';
 import 'package:easycalendar/data/smtp_credentials.dart';
 import 'package:easycalendar/ui/invitation_dialog.dart';
@@ -478,6 +479,7 @@ void main() {
     Future<CalendarInfo> Function(String)? createCalendar,
     Future<void> Function(Uri, bool)? setCalendarVisibility,
     SyncStatus status = SyncStatus.done,
+    List<PendingMedicationWrite> pendingMedicationWrites = const [],
   }) {
     final snapshot = sample ?? _sample();
     return CalendarScreen(
@@ -492,6 +494,7 @@ void main() {
       createCalendar: createCalendar,
       setCalendarVisibility: setCalendarVisibility,
       status: status,
+      pendingMedicationWrites: pendingMedicationWrites,
     );
   }
 
@@ -5156,6 +5159,52 @@ void main() {
       expect(saved.single.drafts, isEmpty);
     });
   }
+
+  testWidgets('keyboard focuses the recovery banner and opens the plan', (
+    tester,
+  ) async {
+    final original = medicationChange(isoprinosin(), czech: true);
+    final calendar = medicationCalendar;
+    final saves = <MedicationChange>[];
+    await _size(tester, const Size(1440, 1020));
+    await _paint(
+      tester,
+      screen(
+        now: medicationNow,
+        sample: CalendarSnapshot([calendar], medicationResources(original)),
+        pendingMedicationWrites: [
+          (
+            id: original.state.id,
+            name: original.state.plan.name,
+            repair: 'cached intent',
+          ),
+        ],
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async {},
+          saveDefaults: (_, _) async {},
+          saveMedication: (change) async => saves.add(change),
+          retryMedication: (_) async => fail('The conflict ended retries'),
+        ),
+      ),
+      desktop: feedbackDesktop,
+    );
+    final action = find.text(
+      'Plán Isoprinosin je uložený částečně. Otevřít plán',
+    );
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyP,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    expect(Focus.of(tester.element(action)).hasFocus, isTrue);
+    await _shot(tester, 'medication-recovery-focus-18');
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(find.byType(MedicationForm), findsOneWidget);
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(saves.single.state.id, original.state.id);
+    expect(saves.single.state.revision, 2);
+  });
 
   testWidgets('medication saves a localized unit and retries a partial save', (
     tester,

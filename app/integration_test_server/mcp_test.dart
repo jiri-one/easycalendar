@@ -2,15 +2,40 @@ import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/icalendar.dart';
+import 'package:easycalendar/core/event_mutation.dart';
+import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_plan.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:timezone/data/latest_all.dart' as zones;
 
 import '../test/support/invitations.dart' show sample;
+import '../test/support/medication.dart';
 import 'fixtures.dart';
 import 'mcp_support.dart';
 
 void main() {
+  zones.initializeTimeZones();
+
+  test('a cache migration error stays off the stdio protocol', () async {
+    final profile = await McpProfile.create(testDav);
+    final mcp = await McpProcess.start(profile);
+    await mcp.initialize();
+    await mcp.call('sync_now');
+    final state = Directory(path.join(profile.appDirectory, 'mcp'));
+    final cache = state.listSync().singleWhere(
+      (file) => file.path.endsWith('-cache.sqlite'),
+    );
+    final db = sqlite3.open(cache.path);
+    db.execute('DROP TABLE calendar');
+    db.execute('PRAGMA user_version = 2');
+    db.close();
+    await mcp.call('sync_now', {}, 'internal');
+    expect(await mcp.request('ping'), isEmpty);
+  });
+
   test('stdio tools and conditional undo against DAViCal Go', () async {
     final proxy = await DavTestProxy.start();
     final profile = await McpProfile.create(proxy.uri);
@@ -412,6 +437,101 @@ END:VCALENDAR
       isNot(contains('Imported one')),
     );
 
+    final medication = medicationChange(
+      isoprinosin(
+        packs: const [
+          MedicationPack(4, 1, [420]),
+          MedicationPack(4, 1, [420]),
+        ],
+      ),
+      calendar: realCalendar,
+    );
+    final planHrefs = <String>[];
+    for (final draft in medication.drafts) {
+      final uid = medicationSeriesUid(draft);
+      final member = realCalendar.resolve('$uid.ics');
+      await remote.putResource(
+        realCalendar,
+        member,
+        encodeIcalendar(
+          newCalendarEvent(
+            draft,
+            uid,
+            medicationNow,
+            medication.state.plan.zone,
+          ).serialize(),
+        ),
+        const ResourcePrecondition.newResource(),
+      );
+      planHrefs.add(Uri.parse(calendar).resolve('$uid.ics').toString());
+    }
+    final dose = await get(mcp, planHrefs.first);
+    expect(dose, containsPair('planId', medication.state.id));
+    expect(dose, containsPair('planRole', 'dose'));
+    final call = await get(mcp, planHrefs.last);
+    expect(call, containsPair('planRole', 'call'));
+    final planEvents = await occurrences(mcp, until: '2026-12-15');
+    expect(
+      planEvents.where((event) => event['planId'] == medication.state.id),
+      isNotEmpty,
+    );
+    final matches = maps(
+      (await mcp.call('event_search', {
+        'query': 'Isoprinosin',
+        'from': '2026-12-01',
+        'until': '2026-12-15',
+      }))['events'],
+    );
+    expect(matches.map((event) => event['planRole']).toSet(), {'dose', 'call'});
+    Future<List<Object?>> readPlan() async => [
+      for (final href in planHrefs)
+        (await mcp.call('event_get', {'href': href, 'raw': true}))['icalendar'],
+    ];
+    final rawPlan = await readPlan();
+    final doseArgs = {
+      'href': dose['href'],
+      'etag': dose['etag'],
+      'recurrenceId': dose['recurrenceId'],
+    };
+    for (final scope in ['all', 'following']) {
+      final rejected = await mcp.call('event_delete', {
+        ...doseArgs,
+        'scope': scope,
+      }, 'medication_plan');
+      expect(rejected['planId'], medication.state.id);
+      expect(rejected['message'], contains('medication_plan_end'));
+      await mcp.call('event_update', {
+        ...doseArgs,
+        'scope': scope,
+        'changes': {'start': '2026-12-03T08:00'},
+      }, 'medication_plan');
+    }
+    await mcp.call('event_update', {
+      ...doseArgs,
+      'scope': 'only',
+      'changes': {'type': 'event'},
+    }, 'medication_plan');
+    final movedDose = await mcp.call('event_update', {
+      ...doseArgs,
+      'scope': 'only',
+      'changes': {'start': '2026-12-03T08:00'},
+    });
+    await undo(mcp, movedDose);
+    final freshDose = await get(mcp, planHrefs.first);
+    final removed = await mcp.call('event_delete', {
+      ...doseArgs,
+      'etag': freshDose['etag'],
+      'scope': 'only',
+    });
+    await undo(mcp, removed);
+    final removedCall = await mcp.call('event_delete', {
+      'href': call['href'],
+      'etag': call['etag'],
+      'scope': 'all',
+    });
+    await undo(mcp, removedCall);
+    expect(await readPlan(), rawPlan);
+
     var puts = 0;
     proxy.reject = (request) {
       if (request.method == 'PUT' && ++puts == 2) return 409;
@@ -454,9 +574,17 @@ END:VCALENDAR
       'uncertain',
     ]);
     expect(uncertainSteps.map((step) => step['present']), [true, true]);
-    await mcp.call('change_undo', {
-      'changeId': uncertain['changeId'],
-    }, 'uncertain');
+    final settled = maps((await mcp.call('changes_list'))['changes'])
+        .singleWhere((change) => change['changeId'] == uncertain['changeId']);
+    expect(maps(settled['steps']).map((step) => step['state']), [
+      'applied',
+      'applied',
+    ]);
+    await undo(mcp, uncertain);
+    expect(
+      (await mcp.call('calendar_export', {'calendar': calendar}))['ics'],
+      isNot(contains('Imported one')),
+    );
 
     final schedule = Platform.environment['ENABLE_SCHEDULING'] == 'true';
     final outlook = sample('outlook');

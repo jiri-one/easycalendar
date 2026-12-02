@@ -316,6 +316,10 @@
       }
     }
   },
+  "medicationRepairRequired": "The calendar changed during a retry. Open the plan from the banner and save it again.",
+  "medicationRecovery": "Focus the medication recovery action",
+  "medicationRepairPlan": "{plan} is partly saved. Open plan",
+  "@medicationRepairPlan": {"placeholders": {"plan": {"type": "String"}}},
   "medicationName": "Medicine name",
   "medicationUnit": "Unit",
   "medicationPerson": "For whom (optional)",

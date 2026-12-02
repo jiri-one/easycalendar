@@ -7,6 +7,7 @@ import '../core/calendar.dart';
 import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
+import '../core/medication_metadata.dart';
 import 'errors.dart';
 
 typedef Json = Map<String, Object?>;
@@ -271,6 +272,7 @@ Json eventJson(CalendarEvent event) {
   final start =
       source.component.property('DTSTART') ?? source.master.property('DTSTART');
   final tzid = start?.parameter('TZID');
+  final planId = medicationIdOf(source.master);
   return {
     'href': source.resource.href.toString(),
     'calendar': event.calendar.href.toString(),
@@ -288,6 +290,10 @@ Json eventJson(CalendarEvent event) {
       'eventTimeZone': start?.rawValue.endsWith('Z') == true ? 'UTC' : tzid,
     'recurring': source.recurring,
     'type': event.kind.name,
+    if (planId != null) ...{
+      'planId': planId,
+      'planRole': medicationRoleOf(source.master),
+    },
     if (event.birthYear != null) 'birthYear': event.birthYear,
     if (event.age != null) 'age': event.age,
     if (event.cancelled) 'cancelled': true,

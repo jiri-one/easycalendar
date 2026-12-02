@@ -15,6 +15,7 @@ import '../core/event_index.dart';
 import '../core/event_mutation.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
+import '../core/medication_metadata.dart';
 import '../data/cache.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
@@ -222,9 +223,7 @@ class _Session {
     'calendar_import' => _calendarImport(args),
     'calendar_export' => _calendarExport(args),
     'sync_now' => _syncNow(),
-    'changes_list' => Future.value({
-      'changes': batch.journal.recent(args['limit'] as int? ?? 20),
-    }),
+    'changes_list' => _changesList(args),
     'change_undo' => _undo(args),
     _ => throw const ToolFailure('unknown_tool', 'Unknown EasyCalendar tool.'),
   };
@@ -546,7 +545,7 @@ class _Session {
     writer,
     calendars,
   ) async {
-    final scope = EditScope.values.byName(args['scope'] as String);
+    final requested = EditScope.values.byName(args['scope'] as String);
     final resource = await _resource(
       writer.client,
       calendars,
@@ -555,6 +554,31 @@ class _Session {
     );
     final event = await _occurrence(resource, calendars, args);
     final source = event.source!;
+    final changes = (args['changes'] as Map?)?.cast<String, Object?>();
+    final planId = medicationIdOf(source.master);
+    if (planId != null) {
+      final dose = medicationRoleOf(source.master) == 'dose';
+      final singleDose = dose && requested == EditScope.only;
+      final move =
+          singleDose &&
+          changes?.length == 1 &&
+          changes?['start'] is String &&
+          (changes!['start'] as String).contains('T');
+      final remove =
+          delete &&
+          (singleDose ||
+              !dose && !source.recurring && requested != EditScope.following);
+      if (!move && !remove) {
+        throw ToolFailure(
+          'medication_plan',
+          'Use medication_plan_get, medication_plan_save or medication_plan_end for $planId. Generic event tools can move or delete one dose, or delete the call reminder.',
+          {'planId': planId},
+        );
+      }
+    }
+    final scope = planId != null && !source.recurring
+        ? EditScope.all
+        : requested;
     if (scope != EditScope.all &&
         (!source.recurring || args['recurrenceId'] == null)) {
       invalid(
@@ -563,8 +587,7 @@ class _Session {
     }
     EventPatch? patch;
     if (!delete) {
-      final changes = (args['changes'] as Map).cast<String, Object?>();
-      final calendar = changes['calendar'] == null
+      final calendar = changes!['calendar'] == null
           ? event.calendar
           : _calendar(calendars, changes['calendar'] as String);
       final before = EventDraft.forEvent(event, writer.zone);
@@ -587,7 +610,7 @@ class _Session {
         scope,
       );
     }
-    return {'scope': scope.name, 'href': resource.href.toString()};
+    return {'scope': requested.name, 'href': resource.href.toString()};
   }, lookupAddresses: true);
 
   Future<File> _icsFile(String value, {required bool read}) async {
@@ -900,8 +923,48 @@ class _Session {
     (cache, dav) async => {'changed': await CalendarSync(cache, dav).run()},
   );
 
+  Future<bool> _settleStep(ChangeStep step) async {
+    switch (step.kind) {
+      case ChangeKind.event:
+        final current = await (await _dav).getResourceForWrite(
+          step.calendar,
+          step.href,
+        );
+        return batch.journal.settle(step, current?.bytes, current?.etag);
+      case ChangeKind.calendar:
+        try {
+          final (info, etag) = await (await _dav).calendarRevision(step.href);
+          return batch.journal.settle(
+            step,
+            calendarMetadata(info.name, info.color),
+            etag,
+          );
+        } on DavFailure catch (error) {
+          if (error.status != 404 && error.status != 410) rethrow;
+          return batch.journal.settle(step, null, null);
+        }
+      case ChangeKind.visibility:
+        final visible = await _visible(step.href, fresh: true);
+        return batch.journal.settle(step, visibilityValue(visible), null);
+    }
+  }
+
+  Future<Json> _changesList(Json args) async {
+    for (final step in batch.journal.pending()) {
+      try {
+        await _settleStep(step);
+      } on Exception {
+        continue;
+      }
+    }
+    return {'changes': batch.journal.recent(args['limit'] as int? ?? 20)};
+  }
+
   Future<Json> _undo(Json args) async {
     final id = args['changeId'] as String;
+    for (final step in batch.journal.pending(changeId: id)) {
+      if (!await _settleStep(step)) throw const ResourceConflict();
+    }
     final original = batch.journal.steps(id);
     final delivery = batch.journal.delivery(id);
     if (original.isEmpty && delivery == null) {
@@ -917,12 +980,6 @@ class _Session {
       throw const ToolFailure(
         'already_undone',
         'That change has already been undone or rolled back.',
-      );
-    }
-    if (active.any((step) => step.state != 'applied')) {
-      throw const ToolFailure(
-        'uncertain',
-        'At least one write lacks a verified result. Sync and inspect the affected items before changing them.',
       );
     }
     if (active.isNotEmpty) {

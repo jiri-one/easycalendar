@@ -35,6 +35,7 @@ class JournaledDav extends CalDavClient {
       step,
       () => super.putResource(calendar, href, bytes, condition),
     );
+    batch.acknowledged(step, etag);
     final stored = await getResourceForWrite(calendar, href);
     if (stored == null ||
         (ResourcePrecondition.usableEtag(etag)

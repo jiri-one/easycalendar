@@ -1,0 +1,116 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:easycalendar/mcp/journal.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final calendar = Uri.parse('https://fixture.invalid/c/');
+  final href = calendar.resolve('dose.ics');
+
+  test('settles interrupted writes only with matching evidence', () {
+    final journal = ChangeJournal(':memory:');
+    addTearDown(journal.close);
+    final batch = journal.batch('test');
+    final created = batch.begin(ChangeKind.event, calendar, href, after: [2]);
+    final updated = batch.begin(
+      ChangeKind.event,
+      calendar,
+      href,
+      before: [1],
+      beforeEtag: '"before"',
+      after: [2],
+    );
+    final deleted = batch.begin(ChangeKind.event, calendar, href, before: [1]);
+    final acknowledged = batch.begin(
+      ChangeKind.event,
+      calendar,
+      href,
+      after: [2],
+    );
+    batch.acknowledged(acknowledged, '"known"');
+    ChangeStep step(int id) =>
+        journal.pending().singleWhere((step) => step.id == id);
+
+    expect(journal.settle(step(created), null, null), isTrue);
+    expect(journal.settle(step(updated), [3], '"other"'), isFalse);
+    expect(journal.settle(step(updated), [1], '"current"'), isTrue);
+    expect(journal.settle(step(deleted), null, null), isTrue);
+    expect(journal.settle(step(acknowledged), [3], '"known"'), isTrue);
+    expect(batch.steps.map((step) => step.id), [deleted, acknowledged]);
+    expect(batch.steps.map((step) => step.state), ['applied', 'applied']);
+    expect(batch.steps.last.after, [3]);
+  });
+
+  test(
+    'recognizes DAV CRLF normalization while keeping property changes visible',
+    () {
+      final journal = ChangeJournal(':memory:');
+      addTearDown(journal.close);
+      final batch = journal.batch('calendar_import');
+      batch.begin(
+        ChangeKind.event,
+        calendar,
+        href,
+        after: utf8.encode('SUMMARY:Dávka\n'),
+      );
+      final step = journal.pending().single;
+      expect(
+        journal.settle(step, utf8.encode('SUMMARY:Jiná\r\n'), '"other"'),
+        isFalse,
+      );
+      expect(
+        journal.settle(step, utf8.encode('SUMMARY:Dávka\r\n'), '"current"'),
+        isTrue,
+      );
+      expect(batch.steps.single.afterEtag, '"current"');
+    },
+  );
+
+  test('settles an interrupted undo and records its own undo', () {
+    final journal = ChangeJournal(':memory:');
+    addTearDown(journal.close);
+    final create = journal.batch('event_create');
+    create.applied(
+      create.begin(ChangeKind.event, calendar, href, after: [1]),
+      etag: '"one"',
+    );
+    final undo = journal.batch('change_undo')..reversing = create.steps.single;
+    undo.begin(ChangeKind.event, calendar, href, before: [1]);
+    expect(journal.settle(journal.pending().single, null, null), isTrue);
+    expect(create.steps.single.reversedBy, undo.id);
+    final restore = journal.batch('change_undo')..reversing = undo.steps.single;
+    restore.begin(ChangeKind.event, calendar, href, after: [1]);
+    expect(journal.settle(journal.pending().single, [1], '"restored"'), isTrue);
+    expect(undo.steps.single.reversedBy, restore.id);
+    expect(restore.steps.single.afterEtag, '"restored"');
+  });
+
+  test('cancelled calls do not evict an undoable change', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'easycalendar-journal-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final file = '${directory.path}/journal.sqlite';
+    var journal = ChangeJournal(file);
+    final create = journal.batch('event_create');
+    create.applied(
+      create.begin(ChangeKind.event, calendar, href, after: [1]),
+      etag: '"one"',
+    );
+    journal.close();
+    await Future<void>.delayed(const Duration(milliseconds: 3));
+
+    journal = ChangeJournal(file);
+    for (var index = 0; index < 500; index++) {
+      final failed = journal.batch('event_update');
+      failed.cancel(
+        failed.begin(ChangeKind.event, calendar, href, before: [1], after: [2]),
+      );
+    }
+    journal.close();
+    journal = ChangeJournal(file);
+    addTearDown(journal.close);
+    expect(journal.recent(20).single['changeId'], create.id);
+  });
+}

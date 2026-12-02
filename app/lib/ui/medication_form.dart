@@ -226,20 +226,6 @@ class MedicationFormState extends State<MedicationForm> {
         : medicationUnitLabel(_dates.l10n, preset, count);
   }
 
-  ({int pack, int hundredths})? _stockAt(
-    MedicationPlan plan,
-    MedicationUsage usage,
-  ) {
-    final first = usage.units.keys.fold(0, (a, b) => a > b ? a : b);
-    for (var index = first; index < plan.packs.length; index++) {
-      final available =
-          medicationHundredths(plan.packs[index].units) -
-          medicationHundredths(usage.units[index] ?? 0);
-      if (available > 0) return (pack: index, hundredths: available);
-    }
-    return null;
-  }
-
   MedicationStock? _adjustment(
     MedicationPlan plan,
     MedicationUsage usage,
@@ -247,7 +233,7 @@ class MedicationFormState extends State<MedicationForm> {
   ) {
     final input = _stockInput;
     if (input == null || input.at != cutoff) return null;
-    final stock = _stockAt(plan, usage);
+    final stock = medicationStockAt(plan, usage);
     if (stock == null || input.pack != stock.pack) return null;
     final amount = _parseQuantity(input.value);
     if (amount == null || !validMedicationQuantity(amount, allowZero: true)) {
@@ -426,7 +412,7 @@ class MedicationFormState extends State<MedicationForm> {
         if (pack > lastUsed) lastUsed = pack;
       }
       final plan = _plan();
-      if (cutoff != null) stock = _stockAt(plan, usage);
+      if (cutoff != null) stock = medicationStockAt(plan, usage);
       summary = _description(
         plan,
         scheduleMedication(

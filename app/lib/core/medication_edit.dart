@@ -40,18 +40,22 @@ class MedicationRecord {
 }
 
 class MedicationHistory {
-  MedicationHistory._(this.records);
+  MedicationHistory._(this.records, this.state);
+
+  factory MedicationHistory.forRepair(MedicationState state) =>
+      MedicationHistory._(const [], state);
 
   final List<MedicationRecord> records;
 
-  MedicationState get state => records.first.state;
+  final MedicationState state;
   Uri get calendar =>
       records
           .where((record) => record.resource.calendar == state.calendar)
           .firstOrNull
           ?.resource
           .calendar ??
-      records.first.resource.calendar;
+      records.firstOrNull?.resource.calendar ??
+      state.calendar!;
 
   static final _idLine = RegExp(
     '^$medicationIdProperty[:;]',
@@ -103,7 +107,7 @@ class MedicationHistory {
         throw const ResourceConflict();
       }
     }
-    return MedicationHistory._(List.unmodifiable(records));
+    return MedicationHistory._(List.unmodifiable(records), canonical);
   }
 
   DateTime? _lastCutoff;

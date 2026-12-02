@@ -159,10 +159,9 @@ MedicationSchedule scheduleMedication(
       medicationHundredths(pack.units) -
           medicationHundredths(usage.units[index] ?? 0),
   ];
-  final lowest = usage.units.keys.fold(0, (a, b) => a > b ? a : b);
   var previous = usage.last;
   var remainder = 0;
-  for (var index = lowest; index < plan.packs.length; index++) {
+  for (var index = 0; index < plan.packs.length; index++) {
     final pack = plan.packs[index];
     final times = pack.times.toList()..sort();
     while (remaining[index] > 0) {
@@ -275,6 +274,19 @@ void _validate(MedicationPlan plan) {
 }
 
 int medicationHundredths(num value) => (value * 100).round();
+
+({int pack, int hundredths})? medicationStockAt(
+  MedicationPlan plan,
+  MedicationUsage usage,
+) {
+  for (final (index, pack) in plan.packs.indexed) {
+    final available =
+        medicationHundredths(pack.units) -
+        medicationHundredths(usage.units[index] ?? 0);
+    if (available > 0) return (pack: index, hundredths: available);
+  }
+  return null;
+}
 
 num medicationQuantity(int hundredths) =>
     hundredths % 100 == 0 ? hundredths ~/ 100 : hundredths / 100;

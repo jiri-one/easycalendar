@@ -9,6 +9,7 @@ import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
 import 'package:easycalendar/data/event_writer.dart';
@@ -391,7 +392,7 @@ void main() {
         expect(error.unconfirmed, isEmpty);
       }
       expect(await server.writer.cache.pendingMedicationWrites(), [
-        (id: change.state.id, name: 'Isoprinosin (Anička)'),
+        (id: change.state.id, name: 'Isoprinosin (Anička)', repair: null),
       ]);
       final original = attempted.toList();
       server.intercept = null;
@@ -411,6 +412,152 @@ void main() {
       await reopened.saveMedication(change);
       expect(server.mutations, isEmpty);
       expect(server.live, hasLength(change.drafts.length + 1));
+    },
+  );
+
+  test(
+    'a foreign edit ends retries and leaves the plan open for repair',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final original = medicationChange(
+        isoprinosin(),
+        calendar: _calendar.href,
+      );
+      final cache = server.writer.cache;
+      var puts = 0;
+      server.intercept = (request) {
+        if (request.method == 'PUT' && ++puts == 3) {
+          throw http.ClientException('response lost');
+        }
+        return null;
+      };
+      await expectLater(
+        server.writer.saveMedication(original),
+        throwsA(isA<PartialCalendarWrite>()),
+      );
+
+      server.intercept = null;
+      final touched = server.live.keys.firstWhere((href) => href != _href);
+      final remote = server.live[touched]!.$1.replaceFirst(
+        'RRULE:FREQ=DAILY;',
+        'EXDATE;TZID=Europe/Prague:20261202T190000\r\nRRULE:FREQ=DAILY;',
+      );
+      server.live[touched] = (remote, '"phone"');
+      await expectLater(
+        server.writer.retryMedication(original.state.id),
+        throwsA(isA<MedicationRepairRequired>()),
+      );
+      expect(await cache.medicationWrite(original.state.id), isNull);
+      final repair = (await cache.pendingMedicationWrites()).single;
+      expect(
+        medicationRepairState(repair.id, repair.repair!)?.id,
+        original.state.id,
+      );
+      final snapshot = await cache.snapshot();
+      expect(
+        snapshot.resources.singleWhere((r) => r.href == touched).raw,
+        remote,
+      );
+      final history = MedicationHistory.find(snapshot, original.state.id)!;
+      final change = medicationChange(
+        history.state.plan,
+        history: history,
+        calendar: history.calendar,
+        cutoff: DateTime.utc(2026, 12, 4),
+      );
+
+      server.intercept = (request) =>
+          request.method == 'PUT' ? http.Response('', 409) : null;
+      await expectLater(
+        server.writer.saveMedication(change),
+        throwsA(isA<DavFailure>()),
+      );
+      expect(
+        (await cache.pendingMedicationWrites()).single.repair,
+        repair.repair,
+      );
+
+      server.intercept = null;
+      await server.writer.saveMedication(change);
+      expect(await cache.pendingMedicationWrites(), isEmpty);
+      expect(
+        MedicationHistory.find(
+          await cache.snapshot(),
+          original.state.id,
+        )!.state.revision,
+        2,
+      );
+      expect(server.live[touched]?.$1, contains('EXDATE'));
+    },
+  );
+
+  test(
+    'a dose moved across the pack boundary leaves earlier stock available',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin(
+        packs: const [
+          MedicationPack(4, 1, [1140]),
+          MedicationPack(4, 1, [1140]),
+        ],
+        callLead: 1,
+      );
+      final original = medicationChange(plan, calendar: _calendar.href);
+      await server.writer.saveMedication(original);
+      Future<EventIndex> index() async =>
+          EventIndex(await server.writer.cache.snapshot(), plan.zone);
+      final later = (await index())
+          .between(DateTime.utc(2026, 12, 6), DateTime.utc(2026, 12, 7))
+          .singleWhere((event) => event.title == 'Isoprinosin 1 tbl');
+      final before = EventDraft.forEvent(later, plan.zone);
+      final moved = DateTime.utc(2026, 12, 3, 6);
+      await server.writer.edit(
+        later.source!,
+        EventPatch(
+          before,
+          before.withTimes(
+            EventTimes(
+              moved,
+              moved.add(const Duration(minutes: 30)),
+              allDay: false,
+              tzid: plan.zone.name,
+            ),
+          ),
+        ),
+        EditScope.only,
+      );
+      final cutoff = plan.instant(DateTime.utc(2026, 12, 3, 12))!;
+      final history = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        original.state.id,
+      )!;
+      final usage = history.usageBefore(cutoff);
+      expect(usage.units, {0: 1, 1: 1});
+      expect(medicationStockAt(plan, usage), (pack: 0, hundredths: 300));
+      final next = medicationChange(
+        plan,
+        history: history,
+        calendar: history.calendar,
+        cutoff: cutoff,
+      );
+      await server.writer.saveMedication(next);
+      expect(next.state.last, DateTime.utc(2026, 12, 8, 19));
+      expect(next.state.call, DateTime.utc(2026, 12, 7, 8));
+      final events = (await index()).between(
+        DateTime.utc(2026, 12, 2),
+        DateTime.utc(2026, 12, 11),
+      );
+      expect(
+        events.where((event) => event.title == 'Isoprinosin 1 tbl'),
+        hasLength(8),
+      );
+      expect(
+        events.where(
+          (event) =>
+              event.start.isAfter(cutoff) && event.title == 'Isoprinosin 1 tbl',
+        ),
+        hasLength(6),
+      );
     },
   );
 
