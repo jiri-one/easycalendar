@@ -683,7 +683,7 @@ class _Session {
       schedule = previewMedication(
         plan,
         usage: usage,
-        now: now,
+        now: at,
         cutoff: at,
       ).schedule;
     } on MedicationProblem catch (error) {

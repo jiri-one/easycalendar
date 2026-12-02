@@ -212,6 +212,33 @@ void main() {
     timeout: const Timeout(Duration(minutes: 5)),
   );
 
+  test('a historical forecast uses the requested as-of date', () async {
+    final proxy = await DavTestProxy.start();
+    final (_, mcp, calendar) = await _session(proxy);
+    const at = '2025-02-04T06:00:00Z';
+    final saved = await mcp.call(planSave, {
+      'effectiveAt': at,
+      'plan': {
+        'name': 'Historical medication fixture',
+        'calendar': calendar.toString(),
+        'start': '2025-02-04T07:00',
+        'packs': [
+          {
+            'units': 20,
+            'unitsPerDose': 1,
+            'times': ['07:00'],
+          },
+        ],
+      },
+    });
+    final id = saved['planId'];
+    final historical = await mcp.call(planGet, {'planId': id, 'at': at});
+    expect(map(historical['summary'])['call'], map(saved['summary'])['call']);
+    final today = await mcp.call(planGet, {'planId': id});
+    expect(map(today['summary'])['noFuture'], true);
+    await undo(mcp, saved);
+  });
+
   test(
     'a verification failure resumes in its original journal entry',
     () async {
