@@ -265,6 +265,12 @@ ON CONFLICT(id) DO UPDATE SET name = excluded.name, intent = excluded.intent,
     );
   });
 
+  Future<void> dropMedicationRepair(String id) => _db.delete(
+    'medication_write',
+    where: 'id = ? AND payload IS NULL AND needs_repair = 1',
+    whereArgs: [id],
+  );
+
   Future<void> markMedicationRepair(String id, String intent) async {
     await _db.rawUpdate(
       '''

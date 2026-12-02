@@ -678,7 +678,13 @@ class _Session {
     final now = writer.now();
     final at = medicationCutoff(args['at'] as String?, plan.zone, now);
     final usage = history.usageBefore(at);
-    final MedicationSchedule schedule;
+    var schedule = const MedicationSchedule(
+      [],
+      null,
+      null,
+      0,
+      callBeforeCutoff: false,
+    );
     try {
       schedule = previewMedication(
         plan,
@@ -688,12 +694,20 @@ class _Session {
       ).schedule;
     } on MedicationProblem catch (error) {
       if (error != MedicationProblem.noDose) rethrow;
-      return _medicationDescription(
-        history,
-        text,
-        at,
-        usage,
-        const MedicationSchedule([], null, null, 0, callBeforeCutoff: false),
+    }
+    if (state.ended) {
+      // The stored plan still describes the full supply; an ended plan has no
+      // doses after its last kept one and no call.
+      final end = state.last;
+      schedule = MedicationSchedule(
+        [
+          for (final dose in schedule.doses)
+            if (end != null && !dose.at.isAfter(end)) dose,
+        ],
+        end,
+        null,
+        0,
+        callBeforeCutoff: false,
       );
     }
     return _medicationDescription(history, text, at, usage, schedule);
@@ -725,8 +739,23 @@ class _Session {
         stock: medicationStockAt(state.plan, usage),
       ),
       'hrefs': _medicationHrefs(history),
+      if (batch.journal.plannerCall(planId: state.id) case final pending?)
+        'pendingWrite': {
+          'effectiveAt': pending.result['effectiveAt'],
+          'changeId': pending.changeId,
+        },
     };
   }
+
+  ToolFailure _plannerPending(PlannerCall pending) => ToolFailure(
+    'medication_write_pending',
+    'An earlier planner request for this plan is unfinished. Repeat it with this planId and effectiveAt to finish it, or undo its journal entry.',
+    {
+      'planId': pending.planId,
+      'effectiveAt': pending.result['effectiveAt'],
+      'changeId': pending.changeId,
+    },
+  );
 
   ToolFailure _noMedicationPlan() => const ToolFailure(
     'not_found',
@@ -786,6 +815,12 @@ class _Session {
     if (!dryRun && await app.hasMedicationIntent(id)) {
       throw const MedicationWritePending();
     }
+    // An agent that lost the response repeats a create without the random id.
+    if (!dryRun && suppliedId == null) {
+      if (batch.journal.plannerCallForRequest(key) case final earlier?) {
+        throw _plannerPending(earlier);
+      }
+    }
     if (!dryRun && pending != null && pending.key == key) {
       final originalAt = pending.result['effectiveAt'] as String;
       final planZone = resolveCalendarZone(
@@ -802,18 +837,13 @@ class _Session {
       }
       return _resumeMedication(pending, writer);
     }
+    // A different request would build on the half-written revision.
+    if (!dryRun && pending != null) throw _plannerPending(pending);
 
     final history = MedicationHistory.find(snapshot, id);
     if (expected != null && history == null) throw _noMedicationPlan();
     if (history?.state.revision != expected) throw const ResourceConflict();
     if (end && history == null) throw _noMedicationPlan();
-    if (!dryRun && pending != null && expected == null) {
-      throw ToolFailure(
-        'medication_write_pending',
-        'Finish the pending request or undo its journal entry before creating this plan again.',
-        {'planId': id, 'effectiveAt': pending.result['effectiveAt']},
-      );
-    }
 
     final now = writer.now();
     final MedicationChange change;
@@ -897,12 +927,8 @@ class _Session {
       id,
       () => writer.saveMedication(
         change,
-        journalIntent: (payload) {
-          if (pending != null) {
-            batch.journal.discardPlannerCall(pending.changeId);
-          }
-          batch.beginPlannerCall(key, id, payload, result);
-        },
+        journalIntent: (payload) =>
+            batch.beginPlannerCall(key, id, payload, result),
       ),
     );
     return {
@@ -1025,13 +1051,33 @@ class _Session {
         _ => ImportChoice.skip,
       };
       final objects = importCalendarObjects(bytes);
+      // A copied or overwritten dose series would no longer match its plan.
+      final planUids = {
+        for (final resource in (await writer.cache.snapshot()).resources)
+          if (resource.calendar == target.href &&
+              medicationIdIn(resource) != null)
+            for (final root in resource.parse().calendars) ?eventUid(root),
+      };
+      final accepted = [
+        for (final object in objects)
+          if (!object
+                  .components('VEVENT')
+                  .any((event) => medicationIdOf(event) != null) &&
+              !planUids.contains(eventUid(object)))
+            object,
+      ];
       final count = await writer.importObjects(
         target.href,
-        objects,
+        accepted,
         chooseCollision: (_) async => choice,
         dropParticipants: args['drop_participants'] == true,
       );
-      return {'imported': count, 'skipped': objects.length - count};
+      return {
+        'imported': count,
+        'skipped': objects.length - count,
+        if (accepted.length < objects.length)
+          'skippedPlanEvents': objects.length - accepted.length,
+      };
     });
   }
 

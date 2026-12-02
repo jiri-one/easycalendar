@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/mcp/journal.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -40,6 +41,46 @@ void main() {
     expect(batch.steps.map((step) => step.id), [deleted, acknowledged]);
     expect(batch.steps.map((step) => step.state), ['applied', 'applied']);
     expect(batch.steps.last.after, [3]);
+  });
+
+  test(
+    'an acknowledged write never settles on an identical recreated copy',
+    () {
+      final journal = ChangeJournal(':memory:');
+      addTearDown(journal.close);
+      final batch = journal.batch('event_create');
+      final bytes = utf8.encode(
+        'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+      );
+      final id = batch.begin(ChangeKind.event, calendar, href, after: bytes);
+      batch.acknowledged(id, '"original"');
+
+      expect(
+        journal.settle(
+          journal.pending().single,
+          bytes,
+          '"recreated"',
+          scheduledAfter: bytes,
+        ),
+        isFalse,
+      );
+      expect(batch.steps.single.state, 'pending');
+      expect(
+        journal.settle(journal.pending().single, bytes, '"original"'),
+        isTrue,
+      );
+      expect(batch.steps.single.state, 'applied');
+    },
+  );
+
+  test('content comparison keeps parameter value boundaries', () {
+    List<int> event(String labels) => utf8.encode(
+      'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\n'
+      'X-INFO;X-LABELS=$labels:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+    );
+    expect(sameDavCalendarContent(event('"a,b"'), event('a,b')), isFalse);
+    expect(sameDavCalendarContent(event('"a",b'), event('a,"b"')), isTrue);
+    expect(sameDavCalendarContent(event('"a"'), event('a')), isTrue);
   });
 
   test(

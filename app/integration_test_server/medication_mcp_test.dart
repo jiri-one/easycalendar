@@ -90,6 +90,16 @@ void main() {
           'create',
         });
         final hrefs = (created['hrefs'] as List).cast<String>();
+        final exported = await mcp.call('calendar_export', {
+          'calendar': calendar.toString(),
+        });
+        final reimported = await mcp.call('calendar_import', {
+          'calendar': calendar.toString(),
+          'ics': exported['ics'],
+          'on_conflict': 'update',
+        });
+        expect(reimported['imported'], 0);
+        expect(reimported['skippedPlanEvents'], hrefs.length);
         final cold = await McpProcess.start(profile);
         await cold.initialize();
         final description = await cold.call(planGet, {
@@ -182,6 +192,26 @@ void main() {
         expect(ended['ended'], true);
         expect(ended['revision'], 2);
         expect((ended['hrefs'] as List).length, lessThan(hrefs.length));
+        expect(map(ended['summary'])['noFuture'], true);
+        expect(map(ended['summary'])['call'], isNull);
+        final kept = map(
+          (await mcp.call(planGet, {
+            'planId': id,
+            'at': '2026-12-01T00:00',
+          }))['summary'],
+        );
+        expect(kept['noFuture'], false);
+        expect(kept['call'], isNull);
+        final keptLastDoses = [
+          for (final pack in maps(kept['packs'])) pack['lastDose'] as String,
+        ];
+        expect(keptLastDoses, isNotEmpty);
+        expect(
+          keptLastDoses.where(
+            (last) => last.compareTo('2026-12-06T09:00') >= 0,
+          ),
+          isEmpty,
+        );
         await undo(mcp, end);
         expect(await _raw(mcp, hrefs), raw);
 
@@ -265,6 +295,21 @@ void main() {
         'applied',
         'uncertain',
       ]);
+      final repeated = await mcp.call(
+        planSave,
+        request,
+        'medication_write_pending',
+      );
+      expect(repeated['planId'], uncertain['planId']);
+      expect(repeated['effectiveAt'], uncertain['effectiveAt']);
+      expect(repeated['changeId'], uncertain['changeId']);
+      final pendingPlan = await mcp.call(planGet, {
+        'planId': uncertain['planId'],
+      });
+      expect(
+        map(pendingPlan['pendingWrite'])['changeId'],
+        uncertain['changeId'],
+      );
 
       final restarted = await McpProcess.start(profile);
       await restarted.initialize();
@@ -305,6 +350,12 @@ void main() {
       proxy.responseStatus = null;
       expect(uncertainChange['changeId'], isNot(repair['changeId']));
       await restarted.call(planSave, change, 'medication_write_pending');
+      final other = await restarted.call(planEnd, {
+        'planId': id,
+        'expectedRevision': 1,
+        'effectiveAt': '2026-12-06T09:00',
+      }, 'medication_write_pending');
+      expect(other['changeId'], uncertainChange['changeId']);
       final finished = await restarted.call(planSave, {
         ...change,
         'effectiveAt': uncertainChange['effectiveAt'],

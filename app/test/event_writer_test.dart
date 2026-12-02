@@ -520,6 +520,19 @@ void main() {
     expect(await cache.medicationWrite(change.state.id), isNull);
   });
 
+  test('dropping a repair marker keeps a pending retry', () async {
+    final cache = await CalendarCache.open(':memory:');
+    addTearDown(cache.close);
+    await cache.beginMedicationWrite('repair', 'Isoprinosin', 'a', '[]');
+    await cache.markMedicationRepair('repair', 'a');
+    await cache.beginMedicationWrite('retry', 'Imunor', 'b', '[]');
+    await cache.dropMedicationRepair('repair');
+    await cache.dropMedicationRepair('retry');
+    expect(await cache.pendingMedicationWrites(), [
+      (id: 'retry', name: 'Imunor', needsRepair: false),
+    ]);
+  });
+
   test(
     'a dose moved across the pack boundary leaves earlier stock available',
     () async {

@@ -104,7 +104,7 @@ Výpis i hledání ve výchozím nastavení zahrnují skryté kalendáře a uvá
 
 Plán léku načtete přes `medication_plan_get` pomocí ID plánu nebo adresy libovolné jeho události. Výsledek obsahuje revizi, zbývající dávky od času `at` (výchozí je aktuální čas), zásobu a vstup `saveInput` pro `medication_plan_save`. Pro náhled nového plánu nebo změny od času `effectiveAt` použijte `dryRun: true`. Nástroj `medication_plan_end` ponechá dřívější dávky. Volbou `deleteWhole: true` smažete celý plán. Pro změnu nebo ukončení předejte aktuální `expectedRevision`. Aplikace dávky i připomenutí zavolání otevírá jako jeden plán.
 
-Nástroje `event_get`, `event_list` a `event_search` uvádějí u událostí plánu `planId` a `planRole`. Při přesunu dávky předejte jen nový `start`. Pro přesun nebo smazání jedné dávky použijte rozsah `only` u série nebo `all` u jednorázové dávky. Připomenutí zavolání lze smazat s rozsahem `all`. Ke změně plánu použijte plánovací nástroje.
+Nástroje `event_get`, `event_list` a `event_search` uvádějí u událostí plánu `planId` a `planRole`. Při přesunu dávky předejte jen nový `start`. Pro přesun nebo smazání jedné dávky použijte rozsah `only` u série nebo `all` u jednorázové dávky. Připomenutí zavolání lze smazat s rozsahem `all`. Ke změně plánu použijte plánovací nástroje. `calendar_import` události plánu přeskakuje.
 
 Každý zápis plánu má jeden záznam v deníku. Vrácení obnoví všechny dotčené události. Po částečném zápisu zopakujte původní požadavek s vrácenými hodnotami `planId` a `effectiveAt`. Tím dokončíte původní zápis. Čekající opakování zápisu z aplikace vyřešte nejdřív v aplikaci.
 

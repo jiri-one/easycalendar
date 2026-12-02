@@ -453,7 +453,7 @@ final _tools = [
   ),
   _tool(
     'calendar_import',
-    'Import iCalendar text or an .ics file into a calendar. Existing UIDs are skipped by default.',
+    'Import iCalendar text or an .ics file into a calendar. Existing UIDs are skipped by default. Medication plan events are always skipped; change plans with the medication_plan tools.',
     {
       'calendar': _calendar,
       'path': _path,

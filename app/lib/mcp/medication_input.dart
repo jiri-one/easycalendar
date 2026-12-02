@@ -48,7 +48,8 @@ MedicationPlan medicationPlanInput(
   final zoneName = input['timeZone'] as String?;
   final zone = zoneName == null
       ? existingZone ?? local
-      : resolveCalendarZone(zoneName) ?? (throw MedicationProblem.firstDose);
+      : resolveCalendarZone(zoneName) ??
+            invalid('Use an IANA time zone, such as Europe/Prague.');
   if (existingZone != null && zone.name != existingZone.name) {
     invalid('Keep the plan’s existing time zone when changing it.');
   }

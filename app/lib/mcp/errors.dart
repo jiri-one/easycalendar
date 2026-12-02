@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show DatabaseException;
 
 import '../core/calendar.dart';
 import '../core/event_edit.dart';
@@ -123,6 +124,13 @@ ToolFailure describeError(Object error) => switch (error) {
     'filesystem',
     'Could not open or write the requested file or calendar storage.',
   ),
+  // SQLITE_BUSY and SQLITE_LOCKED: the desktop holds its cache during a sync.
+  final DatabaseException database
+      when const {5, 6}.contains(database.getResultCode()) =>
+    const ToolFailure(
+      'busy',
+      'The calendar app is writing its data. Try again in a few seconds.',
+    ),
   _ => const ToolFailure(
     'internal',
     'EasyCalendar could not complete the operation.',

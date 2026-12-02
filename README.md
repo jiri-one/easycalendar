@@ -104,7 +104,7 @@ Event lists and searches include hidden calendars by default and report whether 
 
 Read medication plans with `medication_plan_get` by plan ID or any event href. The result includes the revision, the remaining schedule from `at` (defaults to now), stock, and `saveInput` for `medication_plan_save`. Use `dryRun: true` to preview a new plan or change one from `effectiveAt`. Use `medication_plan_end` to keep earlier doses, or `deleteWhole: true` to remove the whole plan. Edits and ending use the current `expectedRevision`. The desktop opens the dose and call events as one plan.
 
-`event_get`, `event_list`, and `event_search` identify plan events by `planId` and `planRole`. To move a dose, send only its new `start`. To move or delete one dose, use scope `only` for a recurring series or `all` for a dose that occurs once. The call reminder can be deleted with scope `all`. Use the planner tools to change the plan.
+`event_get`, `event_list`, and `event_search` identify plan events by `planId` and `planRole`. To move a dose, send only its new `start`. To move or delete one dose, use scope `only` for a recurring series or `all` for a dose that occurs once. The call reminder can be deleted with scope `all`. Use the planner tools to change the plan. `calendar_import` skips plan events.
 
 Each planner write has one journal entry. Undo restores every resource the call changed. For a partial write, resend the original request with the returned `planId` and `effectiveAt`. This repairs the same entry. A desktop save awaiting retry must be resolved from the desktop first.
 

@@ -159,18 +159,26 @@ CREATE TABLE IF NOT EXISTS planner_call (
       'SELECT * FROM planner_call WHERE plan_id = ? OR change_id = ?',
       [planId, changeId],
     ).singleOrNull;
-    return row == null
-        ? null
-        : (
-            key: row['request_key'] as String,
-            changeId: row['change_id'] as String,
-            stamp: row['stamp'] as String,
-            planId: row['plan_id'] as String,
-            payload: row['payload'] as String,
-            result: (jsonDecode(row['result'] as String) as Map)
-                .cast<String, Object?>(),
-          );
+    return row == null ? null : _plannerCall(row);
   }
+
+  PlannerCall? plannerCallForRequest(String key) {
+    final row = _db.select(
+      'SELECT * FROM planner_call WHERE request_key = ? ORDER BY stamp DESC LIMIT 1',
+      [key],
+    ).firstOrNull;
+    return row == null ? null : _plannerCall(row);
+  }
+
+  PlannerCall _plannerCall(Row row) => (
+    key: row['request_key'] as String,
+    changeId: row['change_id'] as String,
+    stamp: row['stamp'] as String,
+    planId: row['plan_id'] as String,
+    payload: row['payload'] as String,
+    result: (jsonDecode(row['result'] as String) as Map)
+        .cast<String, Object?>(),
+  );
 
   void discardPlannerCall(String changeId) =>
       _db.execute('DELETE FROM planner_call WHERE change_id = ?', [changeId]);
@@ -189,15 +197,22 @@ CREATE TABLE IF NOT EXISTS planner_call (
     String? etag, {
     List<int>? scheduledAfter,
   }) {
-    bool matches(List<int>? value, String? expected) => value == null
+    bool matches(List<int>? value, String? expected, {bool exact = false}) =>
+        value == null
         ? current == null
         : current != null &&
               (expected != null && etag == expected ||
-                  journalBytesEqual(current, value) ||
-                  step.kind == ChangeKind.event &&
-                      sameDavCalendarContent(current, value));
-    if (matches(step.after, step.afterEtag) ||
-        scheduledAfter != null && matches(scheduledAfter, null)) {
+                  !exact &&
+                      (journalBytesEqual(current, value) ||
+                          step.kind == ChangeKind.event &&
+                              sameDavCalendarContent(current, value)));
+    // Once the server acknowledged a strong ETag, an identical copy under
+    // another ETag is someone else's write, and undoing it would destroy it.
+    final acknowledged = ResourcePrecondition.usableEtag(step.afterEtag);
+    if (matches(step.after, step.afterEtag, exact: acknowledged) ||
+        !acknowledged &&
+            scheduledAfter != null &&
+            matches(scheduledAfter, null)) {
       _apply(step.id, etag: etag, stored: current);
       return true;
     }

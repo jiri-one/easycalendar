@@ -17,6 +17,7 @@ import 'core/event_index.dart';
 import 'core/event_edit.dart';
 import 'core/icalendar.dart';
 import 'core/invitation.dart';
+import 'core/medication_metadata.dart';
 import 'data/account_service.dart';
 import 'data/cache.dart';
 import 'data/reply_mail.dart';
@@ -474,10 +475,26 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Future<void> _reload() async {
     final reload = ++_reloads;
-    final (snapshot, pending) = await (
+    var (snapshot, pending) = await (
       widget.cache.snapshot(),
       widget.cache.pendingMedicationWrites(),
     ).wait;
+    // A plan deleted elsewhere leaves nothing for the repair banner to open.
+    final gone = {
+      for (final write in pending)
+        if (write.needsRepair &&
+            !snapshot.resources.any(
+              (resource) => medicationIdIn(resource) == write.id,
+            ))
+          write.id,
+    };
+    if (gone.isNotEmpty) {
+      await Future.wait(gone.map(widget.cache.dropMedicationRepair));
+      pending = [
+        for (final write in pending)
+          if (!gone.contains(write.id)) write,
+      ];
+    }
     final zone = widget.zone;
     final index = snapshot.resources.length > 50
         ? await EventIndex.buildInWorker(snapshot, zone)

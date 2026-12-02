@@ -31,7 +31,7 @@ bool sameDavCalendarContent(List<int> left, List<int> right) {
                 for (final parameter in node.parameters)
                   if (parameter.name != 'SCHEDULE-STATUS' ||
                       !const {'ATTENDEE', 'ORGANIZER'}.contains(node.name))
-                    jsonEncode([parameter.name, parameter.value]),
+                    jsonEncode([parameter.name, _parameterValues(parameter)]),
               ]..sort(),
             ],
             IcalDocument() => children(node.children),
@@ -49,6 +49,27 @@ bool sameDavCalendarContent(List<int> left, List<int> right) {
   } on CalendarInputLimit {
     return false;
   }
+}
+
+// `"a,b"` is one value and `a,b` two, so commas split only outside quotes.
+List<String> _parameterValues(IcalParameter parameter) {
+  final raw = parameter.rawValue;
+  final values = <String>[];
+  var start = 0;
+  var quoted = false;
+  for (var index = 0; index < raw.length; index++) {
+    final unit = raw.codeUnitAt(index);
+    if (unit == 0x22) {
+      quoted = !quoted;
+    } else if (unit == 0x2c && !quoted) {
+      values.add(raw.substring(start, index));
+      start = index + 1;
+    }
+  }
+  values.add(raw.substring(start));
+  return [
+    for (final value in values) IcalParameter(parameter.name, value).value,
+  ];
 }
 
 String decodeIcalendar(List<int> bytes) {

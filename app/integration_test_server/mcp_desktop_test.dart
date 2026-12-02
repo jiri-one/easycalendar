@@ -8,6 +8,7 @@ import 'package:easycalendar/platform/calendar_control.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show DatabaseException;
 
 import 'fixtures.dart';
 import 'mcp_support.dart';
@@ -62,14 +63,23 @@ void main() {
         ]),
       );
       try {
-        await profile.waitFor(() async {
-          final cache = await CalendarCache.openReadOnly(profile.database);
-          try {
-            return await cache.account() != null;
-          } finally {
-            await cache.close();
-          }
-        }, reason: 'The desktop did not save its synthetic CalDAV account');
+        await profile.waitFor(
+          () async {
+            // The first sync after sign-in can hold the write lock for seconds.
+            try {
+              final cache = await CalendarCache.openReadOnly(profile.database);
+              try {
+                return await cache.account() != null;
+              } finally {
+                await cache.close();
+              }
+            } on DatabaseException {
+              return false;
+            }
+          },
+          timeout: const Duration(seconds: 30),
+          reason: 'The desktop did not save its synthetic CalDAV account',
+        );
       } catch (_) {
         await profile.run('magick', [
           'import',

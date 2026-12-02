@@ -72,6 +72,16 @@ void main() {
       ),
       throwsA(isA<ToolFailure>()),
     );
+    expect(
+      () => medicationPlanInput({...input, 'timeZone': 'Mars/Olympus'}, tz.UTC),
+      throwsA(
+        isA<ToolFailure>().having(
+          (error) => error.message,
+          'message',
+          contains('time zone'),
+        ),
+      ),
+    );
   });
 
   test(
