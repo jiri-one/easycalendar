@@ -94,8 +94,9 @@ class EventDetails extends StatelessWidget {
         isMedicationDose(event.source!.master) &&
         plan != null &&
         now != null &&
-        !dayOf(wallIn(event.start, plan.zone))
-            .isAfter(dayOf(wallIn(now, plan.zone)));
+        (event.doseTaken ||
+            !dayOf(wallIn(event.start, plan.zone))
+                .isAfter(dayOf(wallIn(now, plan.zone))));
     final record = canRecord && onDoseTaken != null
         ? () {
             Navigator.pop(context);
@@ -308,9 +309,11 @@ class EventDetails extends StatelessWidget {
     final wall = wallIn(at, zone);
     final day = dayOf(wall);
     final current = dayOf(wallIn(medicationNow ?? DateTime.now(), zone));
-    final label = day == current
-        ? dates.l10n.medicationTakenToday
-        : dates.relative(day, current);
+    final label = switch (day.difference(current).inDays) {
+      0 => dates.l10n.medicationTakenToday,
+      -1 => dates.l10n.medicationTakenYesterday,
+      _ => dates.shortDate(day),
+    };
     return dates.l10n.medicationTakenAt(label, dates.time(wall));
   }
 }

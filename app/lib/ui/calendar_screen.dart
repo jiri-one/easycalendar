@@ -250,7 +250,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   bool _windowTruncated = false;
   final _createButton = GlobalKey();
   final _pendingChanges = <_PendingChange>[];
-  ({AsyncCallback change, bool taken, int order})? _doseUndo;
+  static const _undoDuration = Duration(seconds: 6);
+  ({AsyncCallback change, bool taken, int order, String title, DateTime time})?
+  _doseUndo;
+  Timer? _doseUndoTimer;
   var _undoOrder = 0;
   var _doseWriting = false;
   final _commits = <Future<bool>>{};
@@ -274,6 +277,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     _eventFocus.dispose();
     _medicationRecoveryFocus.dispose();
     _clock?.cancel();
+    _doseUndoTimer?.cancel();
     for (final pending in _pendingChanges) {
       pending.timer.cancel();
     }
@@ -619,18 +623,34 @@ class CalendarScreenState extends State<CalendarScreen> {
     await _runDoseWrite(() async {
       final change = await widget.editing!.setDoseTaken!(event.source!, taken);
       if (mounted && change != null) {
-        setState(
-          () => _doseUndo = (change: change, taken: taken, order: order),
-        );
+        final zone = MedicationState.read(event.source!.master)!.plan.zone;
+        _doseUndoTimer?.cancel();
+        setState(() {
+          _doseUndo = (
+            change: change,
+            taken: taken,
+            order: order,
+            title: plainDoseTitle(event.title),
+            time: wallIn(event.start, zone),
+          );
+        });
+        _doseUndoTimer = Timer(_undoDuration, () => setState(_dropDoseUndo));
       }
     });
+  }
+
+  void _dropDoseUndo() {
+    _doseUndoTimer?.cancel();
+    _doseUndo = null;
   }
 
   Future<void> _undoDose() async {
     final dose = _doseUndo;
     if (_doseWriting || dose == null) return;
-    setState(() => _doseUndo = null);
-    await _runDoseWrite(dose.change);
+    await _runDoseWrite(() async {
+      await dose.change();
+      if (mounted) setState(_dropDoseUndo);
+    });
   }
 
   Future<void> _runDoseWrite(Future<void> Function() write) async {
@@ -640,11 +660,19 @@ class CalendarScreenState extends State<CalendarScreen> {
     });
     try {
       await write();
-    } on Exception catch (error) {
+    } catch (error) {
       if (mounted) {
-        setState(
-          () => _operationError = eventWriteError(Dates(context).l10n, error),
-        );
+        final uncertain = needsSync(error);
+        setState(() {
+          if (uncertain) _dropDoseUndo();
+          final l = Dates(context).l10n;
+          _operationError = uncertain
+              ? l.writeNeedsSync
+              : eventWriteError(l, error);
+        });
+        if (uncertain || error is ResourceConflict || error is EventMissing) {
+          widget.sync();
+        }
       }
     } finally {
       if (mounted) setState(() => _doseWriting = false);
@@ -1316,21 +1344,29 @@ class CalendarScreenState extends State<CalendarScreen> {
     CalendarEditing editing,
   ) async {
     final l = Dates(context).l10n;
-    final choice = await editDialog<int>(
-      context,
-      _EditChoices<int>(
-        title: l.medicationDeleteTitle,
-        choices: [
-          (l.medicationDeleteDose, 0),
-          if (editing.saveMedication != null) ...[
-            (l.medicationEndFromDose, 1),
-            (l.medicationDeletePlan, 2),
-          ],
-        ],
-      ),
-    );
-    if (choice == null || !mounted) return false;
     try {
+      final id = medicationIdOf(source.master)!;
+      final history = editing.saveMedication == null
+          ? null
+          : MedicationHistory.find(widget.index.snapshot, id);
+      final records = history?.doseRecordCount ?? 0;
+      final deletePlan = records == 0
+          ? l.medicationDeletePlan
+          : '${l.medicationDeletePlan}\n${l.medicationDeleteRecords(records)}';
+      final choice = await editDialog<int>(
+        context,
+        _EditChoices<int>(
+          title: l.medicationDeleteTitle,
+          choices: [
+            (l.medicationDeleteDose, 0),
+            if (editing.saveMedication != null) ...[
+              (l.medicationEndFromDose, 1),
+              (deletePlan, 2),
+            ],
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return false;
       if (choice == 0) {
         await _stageEventDeletion(
           event,
@@ -1339,14 +1375,15 @@ class CalendarScreenState extends State<CalendarScreen> {
           editing,
         );
       } else {
-        final id = medicationIdOf(source.master)!;
         if (_pendingChanges.any(
               (pending) => pending.medication?.state.id == id,
             ) ||
             _medicationRetryPending(id)) {
           throw const MedicationWritePending();
         }
-        final plan = MedicationHistory.find(widget.index.snapshot, id);
+        final plan = choice == 2
+            ? history
+            : MedicationHistory.find(widget.index.snapshot, id);
         if (plan == null) throw const UnsupportedEventEdit();
         _stageChange(
           _PendingChange(
@@ -1440,6 +1477,20 @@ class CalendarScreenState extends State<CalendarScreen> {
         ? (source.recurring ? EditScope.only : EditScope.all)
         : await _editScope(source, patch: patch);
     if (scope == null || !mounted) return;
+    if (patch.before.kind == EventKind.medication) {
+      try {
+        EventResource(
+          source.resource,
+          source,
+          widget.index.zone,
+        ).checkMedicationMove(patch, widget.now());
+      } catch (error) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+        return;
+      }
+    }
     if (source.hasParticipants) {
       final l = Dates(context).l10n;
       final confirm = await editDialog<bool>(
@@ -1559,7 +1610,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   void _stageChange(_PendingChange pending) {
     pending.order = ++_undoOrder;
     pending.timer = Timer(
-      const Duration(seconds: 6),
+      _undoDuration,
       () => unawaited(_commitChange(pending)),
     );
     setState(() {
@@ -1967,13 +2018,29 @@ class CalendarScreenState extends State<CalendarScreen> {
       },
   };
 
-  Widget _undoBar(String message, Dates dates, VoidCallback? undo) => Container(
+  Widget _undoBar(
+    String message,
+    Dates dates,
+    VoidCallback? undo, {
+    String? time,
+  }) => Container(
     color: ink,
     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text(message, style: const TextStyle(color: Colors.white)),
+        Flexible(
+          child: Text(
+            message,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+        if (time != null) ...[
+          const SizedBox(width: 5),
+          Text(time, style: const TextStyle(color: Colors.white)),
+        ],
         const SizedBox(width: 8),
         TextButton(
           style: TextButton.styleFrom(foregroundColor: Colors.white),
@@ -2188,9 +2255,11 @@ class CalendarScreenState extends State<CalendarScreen> {
                   ),
               if (_doseUndo case final dose?)
                 _undoBar(
-                  dose.taken ? l.medicationTaken : l.medicationTakenCleared,
+                  '${dose.taken ? l.medicationTaken : l.medicationTakenCleared}'
+                  ' · ${dose.title}',
                   dates,
                   _doseWriting ? null : () => unawaited(_undoDose()),
+                  time: dates.time(dose.time),
                 ),
             ],
           ),

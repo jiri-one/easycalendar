@@ -54,6 +54,10 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
     l.localeName,
     l.localeName,
   ).takenCutoff(error),
+  TakenDoseMove() => MedicationText(
+    l.localeName,
+    l.localeName,
+  ).takenMove(error),
   MedicationDoseProblem() => MedicationText(
     l.localeName,
     l.localeName,
