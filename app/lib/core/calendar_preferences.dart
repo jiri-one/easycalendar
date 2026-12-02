@@ -9,6 +9,13 @@ enum CalendarLanguage { system, cs, en }
 
 enum CalendarFormats { system, language }
 
+String? calendarMessageLanguage(String? locale) =>
+    switch (locale?.split(RegExp(r'[-_.@]')).first.toLowerCase()) {
+      'cs' => 'cs',
+      null => null,
+      _ => 'en',
+    };
+
 enum GridZoom {
   month('monthZoom', 1, 8, 2),
   week('weekZoom', -4, 6, 0);

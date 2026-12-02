@@ -10,6 +10,47 @@ class CalendarInputLimit implements Exception {
   const CalendarInputLimit();
 }
 
+bool sameIcalendarContent(List<int> left, List<int> right) =>
+    latin1.decode(left).replaceAll('\r\n', '\n') ==
+    latin1.decode(right).replaceAll('\r\n', '\n');
+
+bool sameDavCalendarContent(List<int> left, List<int> right) {
+  if (sameIcalendarContent(left, right)) return true;
+  String? fingerprint(List<int> bytes) {
+    final document = IcalDocument.parse(decodeIcalendar(bytes));
+    if (!document.wellFormed) return null;
+    List<Object?> children(Iterable<IcalNode> nodes) => [
+      for (final node in nodes)
+        if (node is! IcalLiteral)
+          switch (node) {
+            IcalComponent() => [node.name, children(node.children)],
+            IcalProperty() => [
+              node.name,
+              node.rawValue,
+              [
+                for (final parameter in node.parameters)
+                  if (parameter.name != 'SCHEDULE-STATUS' ||
+                      !const {'ATTENDEE', 'ORGANIZER'}.contains(node.name))
+                    jsonEncode([parameter.name, parameter.value]),
+              ]..sort(),
+            ],
+            IcalDocument() => children(node.children),
+            IcalLiteral() => throw StateError('Expected iCalendar content'),
+          },
+    ];
+    return jsonEncode(children(document.children));
+  }
+
+  try {
+    final expected = fingerprint(left);
+    return expected != null && expected == fingerprint(right);
+  } on FormatException {
+    return false;
+  } on CalendarInputLimit {
+    return false;
+  }
+}
+
 String decodeIcalendar(List<int> bytes) {
   if (bytes.length > maxCalendarBytes) throw const CalendarInputLimit();
   final bom =

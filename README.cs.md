@@ -102,6 +102,12 @@ EasyCalendar MCP umožňuje místnímu agentovi hledat a upravovat události vč
 
 Výpis i hledání ve výchozím nastavení zahrnují skryté kalendáře a uvádějí, zda je kalendář viditelný. U obou lze vymezit období i kalendář a procházet výsledky po stránkách.
 
+Plán léku načtete přes `medication_plan_get` pomocí ID plánu nebo adresy libovolné jeho události. Výsledek obsahuje revizi, zbývající dávky od času `at` (výchozí je aktuální čas), zásobu a vstup `saveInput` pro `medication_plan_save`. Pro náhled nového plánu nebo změny od času `effectiveAt` použijte `dryRun: true`. Nástroj `medication_plan_end` ponechá dřívější dávky. Volbou `deleteWhole: true` smažete celý plán. Pro změnu nebo ukončení předejte aktuální `expectedRevision`. Aplikace dávky i připomenutí zavolání otevírá jako jeden plán.
+
+Nástroje `event_get`, `event_list` a `event_search` uvádějí u událostí plánu `planId` a `planRole`. Při přesunu dávky předejte jen nový `start`. Pro přesun nebo smazání jedné dávky použijte rozsah `only` u série nebo `all` u jednorázové dávky. Připomenutí zavolání lze smazat s rozsahem `all`. Ke změně plánu použijte plánovací nástroje.
+
+Každý zápis plánu má jeden záznam v deníku. Vrácení obnoví všechny dotčené události. Po částečném zápisu zopakujte původní požadavek s vrácenými hodnotami `planId` a `effectiveAt`. Tím dokončíte původní zápis. Čekající opakování zápisu z aplikace vyřešte nejdřív v aplikaci.
+
 Zaznamenaný zápis vrací `changeId`. Předchozí zápisy najdete přes `changes_list` a pomocí `change_undo` můžete vrátit celé volání včetně rozdělení série nebo importu více událostí. Před zápisem se ověří verze dotčených položek. Vytvořený kalendář s položkami zůstane zachován. Odstranění prázdného kalendáře vyžaduje bezpečné podmíněné mazání kolekce, které DAViCal Go neposkytuje. Doručená odpověď na pozvánku zůstává organizátorovi. Vrácení obnoví kopii v kalendáři a nabídne možnost odeslat novou odpověď. Deník uchovává posledních 500 záznamů.
 
 DAViCal Go má plánování ve výchozím stavu zapnuté a při požadavku PUT nebo při smazání schůzky organizátorem ignoruje `Schedule-Reply: F`. Úprava nebo vrácení schůzky může odeslat další pozvánku či odpověď a smazání schůzky organizátorem může rozeslat její zrušení. Výsledek označí zápisy týkající se organizátora nebo účastníků.
@@ -118,7 +124,7 @@ Pro Codex přidejte do `~/.codex/config.toml` následující záznam s absolutn�
 ```toml
 [mcp_servers.easycalendar]
 command = "/home/you/.local/bin/easycalendar-mcp"
-env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ"]
+env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ", "LANG", "LC_ALL", "LC_MESSAGES", "LC_TIME"]
 startup_timeout_sec = 120
 ```
 

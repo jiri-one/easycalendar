@@ -102,6 +102,12 @@ EasyCalendar MCP lets a local agent search and edit events, work with recurring 
 
 Event lists and searches include hidden calendars by default and report whether each calendar is visible. Both tools accept a date range and a calendar filter, and return a page at a time.
 
+Read medication plans with `medication_plan_get` by plan ID or any event href. The result includes the revision, the remaining schedule from `at` (defaults to now), stock, and `saveInput` for `medication_plan_save`. Use `dryRun: true` to preview a new plan or change one from `effectiveAt`. Use `medication_plan_end` to keep earlier doses, or `deleteWhole: true` to remove the whole plan. Edits and ending use the current `expectedRevision`. The desktop opens the dose and call events as one plan.
+
+`event_get`, `event_list`, and `event_search` identify plan events by `planId` and `planRole`. To move a dose, send only its new `start`. To move or delete one dose, use scope `only` for a recurring series or `all` for a dose that occurs once. The call reminder can be deleted with scope `all`. Use the planner tools to change the plan.
+
+Each planner write has one journal entry. Undo restores every resource the call changed. For a partial write, resend the original request with the returned `planId` and `effectiveAt`. This repairs the same entry. A desktop save awaiting retry must be resolved from the desktop first.
+
 A recorded write returns a `changeId`. Use `changes_list` to find previous writes and `change_undo` to restore one tool call, including a split series or a multi-event import. Undo checks the affected versions before writing. A created calendar with items is kept. Removing an empty calendar requires safe conditional collection deletion, which DAViCal Go does not provide. A delivered invitation reply stays with the organizer. Undo restores the calendar copy and offers to send a new reply. The journal keeps the latest 500 entries.
 
 DAViCal Go enables scheduling by default and ignores `Schedule-Reply: F` on PUT and on organizer DELETE. Editing or undoing a scheduled event can send a new invitation or reply, and deleting an organizer's meeting can send cancellations. Responses flag writes involving an organizer or attendees.
@@ -118,7 +124,7 @@ For Codex, add the following entry to `~/.codex/config.toml` using the absolute 
 ```toml
 [mcp_servers.easycalendar]
 command = "/home/you/.local/bin/easycalendar-mcp"
-env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ"]
+env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ", "LANG", "LC_ALL", "LC_MESSAGES", "LC_TIME"]
 startup_timeout_sec = 120
 ```
 

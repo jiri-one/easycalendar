@@ -392,7 +392,7 @@ void main() {
         expect(error.unconfirmed, isEmpty);
       }
       expect(await server.writer.cache.pendingMedicationWrites(), [
-        (id: change.state.id, name: 'Isoprinosin (Anička)', repair: null),
+        (id: change.state.id, name: 'Isoprinosin (Anička)', needsRepair: false),
       ]);
       final original = attempted.toList();
       server.intercept = null;
@@ -449,10 +449,7 @@ void main() {
       );
       expect(await cache.medicationWrite(original.state.id), isNull);
       final repair = (await cache.pendingMedicationWrites()).single;
-      expect(
-        medicationRepairState(repair.id, repair.repair!)?.id,
-        original.state.id,
-      );
+      expect(repair.needsRepair, isTrue);
       final snapshot = await cache.snapshot();
       expect(
         snapshot.resources.singleWhere((r) => r.href == touched).raw,
@@ -473,8 +470,8 @@ void main() {
         throwsA(isA<DavFailure>()),
       );
       expect(
-        (await cache.pendingMedicationWrites()).single.repair,
-        repair.repair,
+        (await cache.pendingMedicationWrites()).single.needsRepair,
+        isTrue,
       );
 
       server.intercept = null;
@@ -490,6 +487,38 @@ void main() {
       expect(server.live[touched]?.$1, contains('EXDATE'));
     },
   );
+
+  test('retry clears a repair marker when no plan resources survive', () async {
+    final server = await _Server.withCache(_ics());
+    final change = medicationChange(isoprinosin(), calendar: _calendar.href);
+    final cache = server.writer.cache;
+    var puts = 0;
+    server.intercept = (request) {
+      if (request.method == 'PUT' && ++puts == 2) {
+        throw http.ClientException('response lost');
+      }
+      return null;
+    };
+    await expectLater(
+      server.writer.saveMedication(change),
+      throwsA(isA<PartialCalendarWrite>()),
+    );
+    server.intercept = null;
+    final href = server.live.keys.singleWhere((href) => href != _href);
+    server.live[href] = (_ics(), '"replaced"');
+    await expectLater(
+      server.writer.retryMedication(change.state.id),
+      throwsA(
+        isA<MedicationRepairRequired>().having(
+          (error) => error.canReopen,
+          'can reopen',
+          false,
+        ),
+      ),
+    );
+    expect(await cache.pendingMedicationWrites(), isEmpty);
+    expect(await cache.medicationWrite(change.state.id), isNull);
+  });
 
   test(
     'a dose moved across the pack boundary leaves earlier stock available',

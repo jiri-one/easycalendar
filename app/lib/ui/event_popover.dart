@@ -163,9 +163,9 @@ class EventDetails extends StatelessWidget {
                   dose.unit,
                 ),
                 if (state.last case final end?)
-                  l10n.medicationSupplyEnd(medicationMoment(dates, end)),
+                  medicationTexts(dates).supplyEnd(end),
                 if (state.call case final call?)
-                  l10n.medicationCallDate(medicationMoment(dates, call)),
+                  l10n.medicationCallDate(medicationTexts(dates).moment(call)),
                 if (state.plan.doctor.isNotEmpty || state.plan.phone.isNotEmpty)
                   [
                     state.plan.doctor,
@@ -182,8 +182,10 @@ class EventDetails extends StatelessWidget {
                 if (state.plan.person.isNotEmpty)
                   l10n.medicationForPerson(state.plan.person),
                 if (state.last case final end?)
-                  l10n.medicationSupplyEnd(medicationMoment(dates, end)),
-                l10n.medicationCallDate(medicationMoment(dates, event.start)),
+                  medicationTexts(dates).supplyEnd(end),
+                l10n.medicationCallDate(
+                  medicationTexts(dates).moment(event.start),
+                ),
                 if (state.plan.doctor.isNotEmpty)
                   '${l10n.medicationDoctorLabel} • ${state.plan.doctor}',
               ].join('\n'),

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:ui' show Locale;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
@@ -7,9 +6,9 @@ import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
-import 'package:easycalendar/l10n/app_localizations.dart';
-import 'package:easycalendar/ui/medication_form.dart';
+import 'package:easycalendar/core/medication_text.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -17,42 +16,42 @@ import 'support/medication.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+  setUpAll(initializeDateFormatting);
 
   test('dose and unit plurals use the selected language', () {
-    final cs = lookupAppLocalizations(const Locale('cs'));
-    final en = lookupAppLocalizations(const Locale('en'));
+    final cs = MedicationText('cs', 'cs');
+    final en = MedicationText('en', 'en');
     expect(
       [
-        for (final count in [1, 2, 5])
-          medicationUnitLabel(cs, MedicationUnit.tablet, count),
+        for (final count in [1, 2, 5]) cs.unit(MedicationUnit.tablet, count),
       ],
       ['tableta', 'tablety', 'tablet'],
     );
     expect(
       [
-        for (final count in [1, 2, 5])
-          medicationUnitLabel(cs, MedicationUnit.vial, count),
+        for (final count in [1, 2, 5]) cs.unit(MedicationUnit.vial, count),
       ],
       ['lahvička', 'lahvičky', 'lahviček'],
     );
     expect(
       [
-        for (final count in [1, 2, 5])
-          medicationUnitLabel(en, MedicationUnit.tablet, count),
+        for (final count in [1, 2, 5]) en.unit(MedicationUnit.tablet, count),
       ],
       ['tablet', 'tablets', 'tablets'],
     );
-    expect(
-      [
-        for (final count in [1, 2, 5])
-          cs.medicationSummaryPack(1, 'datum', count, '3', 'tbl'),
-      ],
-      [
-        '1. balení • datum • 1 dávka • 3 tbl na dávku',
-        '1. balení • datum • 2 dávky • 3 tbl na dávku',
-        '1. balení • datum • 5 dávek • 3 tbl na dávku',
-      ],
-    );
+    for (final (count, label) in [
+      (1, '1 dávka'),
+      (2, '2 dávky'),
+      (5, '5 dávek'),
+    ]) {
+      final plan = isoprinosin(
+        packs: [
+          MedicationPack(count, 1, [1140]),
+        ],
+        callLead: null,
+      );
+      expect(cs.summary(plan, scheduleMedication(plan)), contains(label));
+    }
   });
 
   test('Isoprinosin follows the evening start and the mid-day end', () {

@@ -1,4 +1,5 @@
 import '../core/calendar.dart';
+import '../core/icalendar.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
 import 'errors.dart';
@@ -8,6 +9,35 @@ class JournaledDav extends CalDavClient {
   JournaledDav(super.http, super.account, super.password, this.batch);
 
   final ChangeBatch batch;
+  bool _compensating = false;
+
+  @override
+  Future<T> compensateEventWrite<T>(Future<T> Function() restore) async {
+    _compensating = true;
+    try {
+      return await restore();
+    } finally {
+      _compensating = false;
+    }
+  }
+
+  int? _compensation(Uri href, CalendarResource? current, List<int>? target) {
+    if (!_compensating) return null;
+    final previous = batch.steps
+        .where(
+          (step) =>
+              step.kind == ChangeKind.event &&
+              step.href == href &&
+              step.state == 'applied' &&
+              isCurrentResource(current, step) &&
+              (target == null
+                  ? step.before == null
+                  : step.before != null &&
+                        sameIcalendarContent(step.before!, target)),
+        )
+        .lastOrNull;
+    return previous?.id ?? (throw const ResourceConflict());
+  }
 
   @override
   Future<String?> putResource(
@@ -30,21 +60,24 @@ class JournaledDav extends CalDavClient {
       before: current?.bytes,
       after: bytes,
       beforeEtag: expected,
+      compensates: _compensation(href, current, bytes),
     );
     final etag = await batch.write(
       step,
       () => super.putResource(calendar, href, bytes, condition),
     );
     batch.acknowledged(step, etag);
-    final stored = await getResourceForWrite(calendar, href);
+    final CalendarResource? stored;
+    try {
+      stored = await getResourceForWrite(calendar, href);
+    } on Exception {
+      throw const DavFailure('calendar write', problem: DavProblem.unverified);
+    }
     if (stored == null ||
         (ResourcePrecondition.usableEtag(etag)
             ? stored.etag != etag
-            : !journalBytesEqual(stored.bytes, bytes))) {
-      throw const ToolFailure(
-        'partial_write',
-        'The write succeeded but the server did not provide a verifiable version. Check the journal.',
-      );
+            : !sameDavCalendarContent(stored.bytes, bytes))) {
+      throw const DavFailure('calendar write', problem: DavProblem.unverified);
     }
     batch.record(step, EventWriteReceipt(calendar, href, current, stored));
     return stored.etag;
@@ -58,24 +91,12 @@ class JournaledDav extends CalDavClient {
       resource.href,
       before: resource.bytes,
       beforeEtag: resource.etag,
+      compensates: _compensation(resource.href, resource, null),
     );
-    final compensation = batch.reversing == null
-        ? batch.steps
-              .where(
-                (previous) =>
-                    previous.kind == ChangeKind.event &&
-                    previous.href == resource.href &&
-                    previous.before == null &&
-                    previous.state == 'applied' &&
-                    previous.afterEtag == resource.etag,
-              )
-              .lastOrNull
-        : null;
     await batch.write(step, () => super.deleteResource(resource));
     batch.record(
       step,
       EventWriteReceipt(resource.calendar, resource.href, resource, null),
-      compensates: compensation?.id,
     );
   }
 

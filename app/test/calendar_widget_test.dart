@@ -5176,7 +5176,7 @@ void main() {
           (
             id: original.state.id,
             name: original.state.plan.name,
-            repair: 'cached intent',
+            needsRepair: true,
           ),
         ],
         editing: CalendarEditing(
@@ -5206,59 +5206,77 @@ void main() {
     expect(saves.single.state.revision, 2);
   });
 
-  testWidgets('medication saves a localized unit and retries a partial save', (
-    tester,
-  ) async {
-    final attempts = <MedicationChange>[];
-    final retried = <String>[];
-    await _size(tester);
-    await _paint(
-      tester,
-      screen(
-        now: medicationNow,
-        sample: CalendarSnapshot([medicationCalendar], []),
-        editing: CalendarEditing(
-          create: (_) async {},
-          update: (_, _, _, _) async {},
-          saveDefaults: (_, _) async {},
-          saveMedication: (change) async {
-            attempts.add(change);
-            throw PartialCalendarWrite(
-              planId: change.state.id,
-              present: [medicationCalendar.href.resolve('dose.ics')],
-              unconfirmed: [medicationCalendar.href.resolve('call.ics')],
-            );
-          },
-          retryMedication: (id) async => retried.add(id),
-        ),
-      ),
+  for (final conflict in [false, true]) {
+    testWidgets(
+      'medication saves a localized unit and retries a partial save (conflict: $conflict)',
+      (tester) async {
+        final attempts = <MedicationChange>[];
+        final retried = <String>[];
+        await _size(tester);
+        await _paint(
+          tester,
+          screen(
+            now: medicationNow,
+            sample: CalendarSnapshot([medicationCalendar], []),
+            editing: CalendarEditing(
+              create: (_) async {},
+              update: (_, _, _, _) async {},
+              saveDefaults: (_, _) async {},
+              saveMedication: (change) async {
+                attempts.add(change);
+                throw PartialCalendarWrite(
+                  planId: change.state.id,
+                  present: [medicationCalendar.href.resolve('dose.ics')],
+                  unconfirmed: [medicationCalendar.href.resolve('call.ics')],
+                );
+              },
+              retryMedication: (id) async {
+                retried.add(id);
+                if (conflict) {
+                  throw MedicationRepairRequired(
+                    PartialCalendarWrite(planId: id),
+                    canReopen: false,
+                  );
+                }
+              },
+            ),
+          ),
+        );
+        await control(tester, LogicalKeyboardKey.keyN);
+        await tapText(tester, 'Upravit podrobnosti');
+        await _press(
+          tester,
+          LogicalKeyboardKey.keyT,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        await tapText(tester, 'Lék');
+        final name = find.widgetWithText(TextField, 'Název léku');
+        await tester.enterText(name, 'Isoprinosin');
+        await tester.ensureVisible(find.byTooltip('Jednotka'));
+        await tester.tap(find.byTooltip('Jednotka'));
+        await tester.pumpAndSettle();
+        await tapText(tester, 'tableta');
+        final dose = find.widgetWithText(TextField, 'Jednotek na dávku');
+        await tester.ensureVisible(dose);
+        await tester.enterText(dose, '2');
+        await control(tester, LogicalKeyboardKey.keyS);
+        expect(attempts.single.drafts.first.title, 'Isoprinosin 2 tablety');
+        expect(find.textContaining('/dose.ics'), findsOneWidget);
+        expect(find.textContaining('/call.ics'), findsOneWidget);
+        expect(find.text('Opakovat uložení'), findsOneWidget);
+        await control(tester, LogicalKeyboardKey.keyS);
+        expect(retried, [attempts.single.state.id]);
+        expect(find.byType(MedicationForm), findsNothing);
+        if (conflict) {
+          expect(
+            find.textContaining('už nezbývá žádná událost'),
+            findsOneWidget,
+          );
+          expect(find.text('Opakovat uložení'), findsNothing);
+        }
+      },
     );
-    await control(tester, LogicalKeyboardKey.keyN);
-    await tapText(tester, 'Upravit podrobnosti');
-    await _press(
-      tester,
-      LogicalKeyboardKey.keyT,
-      modifier: LogicalKeyboardKey.altLeft,
-    );
-    await tapText(tester, 'Lék');
-    final name = find.widgetWithText(TextField, 'Název léku');
-    await tester.enterText(name, 'Isoprinosin');
-    await tester.ensureVisible(find.byTooltip('Jednotka'));
-    await tester.tap(find.byTooltip('Jednotka'));
-    await tester.pumpAndSettle();
-    await tapText(tester, 'tableta');
-    final dose = find.widgetWithText(TextField, 'Jednotek na dávku');
-    await tester.ensureVisible(dose);
-    await tester.enterText(dose, '2');
-    await control(tester, LogicalKeyboardKey.keyS);
-    expect(attempts.single.drafts.first.title, 'Isoprinosin 2 tablety');
-    expect(find.textContaining('/dose.ics'), findsOneWidget);
-    expect(find.textContaining('/call.ics'), findsOneWidget);
-    expect(find.text('Opakovat uložení'), findsOneWidget);
-    await control(tester, LogicalKeyboardKey.keyS);
-    expect(retried, [attempts.single.state.id]);
-    expect(find.byType(MedicationForm), findsNothing);
-  });
+  }
 
   testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (
     tester,

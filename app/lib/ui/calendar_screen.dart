@@ -972,7 +972,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         zone: widget.index.zone,
         alarmsFor: editing.alarmsFor,
         medicationNow: widget.now(),
-        retryMedication: editing.retryMedication,
+        retryMedication: _editorMedicationRetry(editing),
         saveMedication: editing.saveMedication == null
             ? null
             : (change) async {
@@ -1090,7 +1090,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   }
 
   bool _medicationRetryPending(String id) => widget.pendingMedicationWrites.any(
-    (pending) => pending.id == id && pending.repair == null,
+    (pending) => pending.id == id && !pending.needsRepair,
   );
 
   void _editMedicationHistory(
@@ -1131,7 +1131,7 @@ class CalendarScreenState extends State<CalendarScreen> {
           zone: widget.index.zone,
           medicationHistory: history,
           medicationNow: widget.now(),
-          retryMedication: editing.retryMedication,
+          retryMedication: _editorMedicationRetry(editing),
           save: (_) => throw const UnsupportedEventEdit(),
           saveMedication: (change) async {
             await editing.saveMedication!(change);
@@ -1162,21 +1162,34 @@ class CalendarScreenState extends State<CalendarScreen> {
     try {
       final editing = widget.editing!;
       final history = MedicationHistory.find(widget.index.snapshot, pending.id);
-      final state = history == null
-          ? medicationRepairState(pending.id, pending.repair!)
-          : null;
-      final plan =
-          history ??
-          (state == null ? null : MedicationHistory.forRepair(state));
-      if (plan == null || editing.saveMedication == null) {
+      if (history == null || editing.saveMedication == null) {
         throw const UnsupportedEventEdit();
       }
-      _editMedicationHistory(plan, editing);
+      _editMedicationHistory(history, editing);
     } on Exception catch (error) {
       setState(
         () => _operationError = eventWriteError(Dates(context).l10n, error),
       );
     }
+  }
+
+  Future<void> Function(String)? _editorMedicationRetry(
+    CalendarEditing editing,
+  ) {
+    final retry = editing.retryMedication;
+    if (retry == null) return null;
+    return (id) async {
+      try {
+        await retry(id);
+      } on MedicationRepairRequired catch (error) {
+        if (mounted) {
+          setState(
+            () => _operationError = eventWriteError(Dates(context).l10n, error),
+          );
+        }
+        rethrow;
+      }
+    };
   }
 
   Future<void> _retryMedication(String id) async {
@@ -1202,7 +1215,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     PendingMedicationWrite pending,
     int index,
   ) {
-    final repair = pending.repair != null;
+    final repair = pending.needsRepair;
     final label = repair
         ? dates.l10n.medicationRepairPlan(pending.name)
         : dates.l10n.medicationRetryPlan(pending.name);
@@ -1289,7 +1302,7 @@ class CalendarScreenState extends State<CalendarScreen> {
             editing,
             medication: MedicationChange.end(
               plan,
-              choice == 2 ? DateTime.utc(1) : event.start,
+              event.start,
               deleteWhole: choice == 2,
             ),
           ),

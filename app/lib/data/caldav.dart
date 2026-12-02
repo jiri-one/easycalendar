@@ -961,6 +961,8 @@ class CalDavClient {
     );
   }
 
+  Future<T> compensateEventWrite<T>(Future<T> Function() restore) => restore();
+
   Future<String?> putResource(
     Uri calendar,
     Uri href,

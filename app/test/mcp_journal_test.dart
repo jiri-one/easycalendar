@@ -67,6 +67,42 @@ void main() {
     },
   );
 
+  test('settles collection and visibility steps and records their results', () {
+    final journal = ChangeJournal(':memory:');
+    addTearDown(journal.close);
+    final batch = journal.batch('test');
+    final renamed = batch.begin(
+      ChangeKind.calendar,
+      calendar,
+      calendar,
+      before: calendarMetadata('Before', null),
+      after: calendarMetadata('After', '#123456'),
+    );
+    final hidden = batch.begin(
+      ChangeKind.visibility,
+      calendar,
+      calendar,
+      before: visibilityValue(true),
+      after: visibilityValue(false),
+    );
+
+    expect(
+      journal.settle(
+        journal.pending().first,
+        calendarMetadata('After', '#123456'),
+        '"collection"',
+      ),
+      isTrue,
+    );
+    expect(
+      journal.settle(journal.pending().single, visibilityValue(false), null),
+      isTrue,
+    );
+    expect(batch.steps.map((step) => step.id), [renamed, hidden]);
+    expect(batch.steps.first.afterEtag, '"collection"');
+    expect(batch.steps.last.after, visibilityValue(false));
+  });
+
   test('settles an interrupted undo and records its own undo', () {
     final journal = ChangeJournal(':memory:');
     addTearDown(journal.close);
@@ -104,9 +140,15 @@ void main() {
     journal = ChangeJournal(file);
     for (var index = 0; index < 500; index++) {
       final failed = journal.batch('event_update');
-      failed.cancel(
-        failed.begin(ChangeKind.event, calendar, href, before: [1], after: [2]),
+      failed.begin(ChangeKind.event, calendar, href, before: [1], after: [2]);
+      expect(
+        journal.settle(journal.pending(changeId: failed.id).single, [
+          1,
+        ], '"old"'),
+        isTrue,
       );
+      failed.beginDelivery('fixture@example.invalid', {});
+      failed.finishDelivery('draft');
     }
     journal.close();
     journal = ChangeJournal(file);

@@ -16,7 +16,7 @@ final class EasyCalendarMcp extends MCPServer with ToolsSupport {
     : super.fromStreamChannel(
         stdioChannel(input: stdin, output: stdout),
         implementation: Implementation(name: 'easycalendar', version: '0.1.0'),
-        instructions: 'Use calendar_list to discover calendar hrefs. Use event_get or event_list to obtain resource hrefs, recurrence IDs and ETags. Changes return a changeId for change_undo.',
+        instructions: 'Use calendar_list to discover calendar hrefs. Use event_get or event_list to obtain resource hrefs, recurrence IDs and ETags. Use medication_plan_get to read medication plans. Changes return a changeId for change_undo.',
       ) {
     for (final tool in _tools) {
       registerTool(
@@ -142,6 +142,93 @@ final _limit = Schema.int(minimum: 1, maximum: 200);
 final _changeId = Schema.string(
   description: 'The changeId returned by a write or changes_list.',
   maxLength: 40,
+);
+final _planId = Schema.string(
+  description: 'Medication plan ID from medication_plan_get or an event tool.',
+  minLength: 1,
+  maxLength: 200,
+);
+final _planMoment = Schema.string(
+  description: 'Local YYYY-MM-DDTHH:mm[:ss] in the plan time zone, or an exact UTC time ending in Z.',
+  maxLength: 30,
+);
+final _planRevision = Schema.int(
+  description: 'The current revision returned by medication_plan_get.',
+  minimum: 1,
+);
+final _planClock = Schema.string(
+  description: 'Time in HH:mm format.',
+  maxLength: 5,
+);
+final _medicationPlan = Schema.object(
+  additionalProperties: false,
+  required: ['calendar', 'name', 'start', 'packs'],
+  properties: {
+    'calendar': _calendar,
+    'name': Schema.string(maxLength: 200),
+    'unit': Schema.string(
+      description: 'Custom unit as written. Choose unit or unitPreset.',
+      maxLength: 60,
+    ),
+    'unitPreset': _choices([
+      'tbl',
+      'tablet',
+      'capsule',
+      'vial',
+      'ampoule',
+      'sachet',
+      'drop',
+      'millilitre',
+    ]),
+    'start': Schema.string(
+      description: 'First dose in the plan time zone, YYYY-MM-DDTHH:mm.',
+      maxLength: 19,
+    ),
+    'timeZone': Schema.string(
+      description: 'IANA time zone. Defaults to the desktop zone on create and stays fixed on change.',
+      maxLength: 80,
+    ),
+    'person': Schema.string(maxLength: 200),
+    'doctor': Schema.string(maxLength: 200),
+    'phone': Schema.string(maxLength: 100),
+    'packs': Schema.list(
+      maxItems: 32,
+      items: Schema.object(
+        required: ['units', 'unitsPerDose', 'times'],
+        additionalProperties: false,
+        properties: {
+          'units': Schema.num(
+            description: 'Total units in the pack, with up to two decimals.',
+          ),
+          'unitsPerDose': Schema.num(
+            description: 'Units per dose, with up to two decimals.',
+          ),
+          'times': Schema.list(items: _planClock, maxItems: 24),
+          'weekdays': Schema.list(
+            description: 'ISO weekdays from 1 (Monday) to 7 (Sunday). Supply one time for a weekday pack. Omit for daily doses.',
+            items: Schema.int(minimum: 1, maximum: 7),
+            maxItems: 7,
+          ),
+          'notes': Schema.string(maxLength: 1000),
+        },
+      ),
+    ),
+    'skips': Schema.list(items: _day, maxItems: 366),
+    'doseReminder': Schema.bool(
+      description: 'Reminder at each dose. Defaults to true.',
+    ),
+    'callReminder': Schema.object(
+      additionalProperties: false,
+      properties: {
+        'enabled': Schema.bool(description: 'Defaults to true.'),
+        'workingDays': Schema.int(
+          description:
+              'Czech working days before supply ends. Defaults to five.',
+        ),
+        'time': _planClock,
+      },
+    ),
+  },
 );
 final _eventFields = <String, Schema>{
   'calendar': _calendar,
@@ -282,7 +369,7 @@ final _tools = [
   ),
   _tool(
     'event_update',
-    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose use only with start to move one occurrence, or use medication_plan_save for the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
+    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose supply start alone and use only for a recurring dose or all for a single dose. Use medication_plan_save for the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
     {
       ..._eventKey,
       'scope': _scope,
@@ -300,9 +387,43 @@ final _tools = [
   ),
   _tool(
     'event_delete',
-    'Delete an event, this occurrence, or this and following using the exact ETag. For medication use only to remove one dose, or medication_plan_end for the plan. You can also delete the call reminder. With scheduling enabled, the server can send cancellations to participants.',
+    'Delete an event, this occurrence, or this and following using the exact ETag. For medication use only to remove a recurring dose or all to remove a single dose or the call reminder. Use medication_plan_end for the plan. With scheduling enabled, the server can send cancellations to participants.',
     {..._eventKey, 'scope': _scope},
     required: ['href', 'etag', 'scope'],
+    destructive: true,
+  ),
+  _tool(
+    'medication_plan_get',
+    'Read a medication plan by planId or any member href. Returns saveInput, the remaining dose and call schedule and editable stock from at (defaults to now). The desktop opens the events as one plan.',
+    {'planId': _planId, 'href': _href, 'at': _planMoment},
+    readOnly: true,
+  ),
+  _tool(
+    'medication_plan_save',
+    'Create a medication plan or recompute it from effectiveAt (defaults to now). Use dryRun to preview without writes. To change a plan, pass planId and expectedRevision from saveInput. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores every resource changed by the call. The desktop opens the events as one plan.',
+    {
+      'plan': _medicationPlan,
+      'planId': _planId,
+      'expectedRevision': _planRevision,
+      'effectiveAt': _planMoment,
+      'remainingUnits': Schema.num(
+        description: 'Optional new balance of the active pack at effectiveAt.',
+      ),
+      'dryRun': Schema.bool(),
+    },
+    required: ['plan'],
+    destructive: true,
+  ),
+  _tool(
+    'medication_plan_end',
+    'End a plan from effectiveAt (defaults to now), keeping earlier doses, or set deleteWhole to remove every plan resource. Pass the expectedRevision. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores every resource changed by the call. The desktop opens surviving events as one plan.',
+    {
+      'planId': _planId,
+      'expectedRevision': _planRevision,
+      'effectiveAt': _planMoment,
+      'deleteWhole': Schema.bool(),
+    },
+    required: ['planId', 'expectedRevision'],
     destructive: true,
   ),
   _tool(

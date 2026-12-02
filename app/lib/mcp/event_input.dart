@@ -22,7 +22,7 @@ DateTime parseDay(String value) {
   return IcalDate.parse(value.replaceAll('-', ''), tz.UTC).wall;
 }
 
-DateTime _wallTime(String value, bool allDay) {
+DateTime parseWallTime(String value, bool allDay) {
   if (allDay) return parseDay(value);
   if (!RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$').hasMatch(value) ||
       value.startsWith('0000') ||
@@ -163,9 +163,9 @@ EventDraft eventDraft(
   }
   final start = startValue == null
       ? previous!.times.start
-      : _wallTime(startValue, allDay);
+      : parseWallTime(startValue, allDay);
   final end = endValue != null
-      ? _wallTime(endValue, allDay)
+      ? parseWallTime(endValue, allDay)
       : previous != null
       ? previous.times.end.add(start.difference(previous.times.start))
       : start.add(Duration(hours: allDay ? 24 : 1));

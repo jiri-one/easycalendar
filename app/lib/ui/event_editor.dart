@@ -10,6 +10,7 @@ import '../core/event_edit.dart';
 import '../core/icalendar.dart';
 import '../core/medication_edit.dart';
 import '../core/medication_plan.dart';
+import '../core/medication_text.dart';
 import '../data/account_service.dart';
 import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
@@ -38,7 +39,8 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
       ],
     ].join('\n'),
   MedicationWritePending() => l.medicationWritePending,
-  MedicationRepairRequired() => l.medicationRepairRequired,
+  MedicationRepairRequired(:final canReopen) =>
+    canReopen ? l.medicationRepairRequired : l.medicationRepairGone,
   PartialCalendarWrite(:final source?, :final destination?) => [
     l.writeNeedsSync,
     source.path,
@@ -47,7 +49,7 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
-  MedicationProblem() => medicationProblemText(l, error),
+  MedicationProblem() => medicationProblemMessage(l.localeName, error),
   _ => l.storageError,
 };
 
@@ -451,6 +453,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
       try {
         if (await action() && mounted) Navigator.pop(context);
       } on MedicationRepairRequired {
+        _retryPlanId = null;
         if (mounted) Navigator.pop(context);
       } on PartialCalendarWrite catch (error) {
         _retryPlanId ??= error.planId;
@@ -706,10 +709,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                           ? null
                           : () => _run(
                               () => widget.endMedication!(
-                                _medicationForm.currentState!.change(
-                                  history.calendar,
-                                  ended: true,
-                                ),
+                                _medicationForm.currentState!.end(),
                               ),
                             ),
                       icon: const Icon(Icons.stop_circle_outlined),

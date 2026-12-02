@@ -46,6 +46,15 @@ bool canCompensate(Object error) {
 
 ToolFailure describeError(Object error) => switch (error) {
   ToolFailure() => error,
+  MedicationWritePending() => const ToolFailure(
+    'medication_write_pending',
+    'Finish the pending plan save in the desktop calendar first.',
+  ),
+  MedicationRepairRequired(:final partial) => ToolFailure(
+    'conflict',
+    'The plan changed during a retry. Read the current plan before saving again.',
+    medicationWriteDetails(partial),
+  ),
   ResourceConflict() => const ToolFailure(
     'conflict',
     'The calendar changed. Read the current version before retrying.',
@@ -77,9 +86,10 @@ ToolFailure describeError(Object error) => switch (error) {
     'input_limit',
     'Calendar data exceeded a size limit.',
   ),
-  PartialCalendarWrite() => const ToolFailure(
+  PartialCalendarWrite() => ToolFailure(
     'partial_write',
     'The result of the write could not be fully verified. Check the journal and sync before retrying.',
+    medicationWriteDetails(error),
   ),
   CalendarImportStopped() => ToolFailure(
     'partial_import',
@@ -117,6 +127,14 @@ ToolFailure describeError(Object error) => switch (error) {
     'internal',
     'EasyCalendar could not complete the operation.',
   ),
+};
+
+Map<String, Object?> medicationWriteDetails(PartialCalendarWrite error) => {
+  if (error.planId != null) ...{
+    'planId': error.planId,
+    'present': error.present.map((href) => href.toString()).toList(),
+    'unconfirmed': error.unconfirmed.map((href) => href.toString()).toList(),
+  },
 };
 
 IcalProperty? _detachedDate(String event) =>

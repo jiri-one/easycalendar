@@ -10,12 +10,16 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
 import '../core/calendar_preferences.dart';
+import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import '../core/event_index.dart';
 import '../core/event_mutation.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
+import '../core/medication_edit.dart';
 import '../core/medication_metadata.dart';
+import '../core/medication_plan.dart';
+import '../core/medication_text.dart';
 import '../data/cache.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
@@ -28,6 +32,7 @@ import 'event_input.dart';
 import 'journal.dart';
 import 'journaled_dav.dart';
 import 'linux.dart';
+import 'medication_input.dart';
 
 class CalendarTools {
   CalendarTools(this.directory) : desktop = LinuxCalendarControl(directory);
@@ -89,7 +94,8 @@ class CalendarTools {
             answer = await session.run(name, args);
           } catch (error) {
             failure = describeError(error);
-            if (canCompensate(error) &&
+            if (error is! MedicationRepairRequired &&
+                canCompensate(error) &&
                 session.batch.steps.every((step) => step.state != 'pending')) {
               rollbackConflicts = await session.rollback();
             }
@@ -102,7 +108,10 @@ class CalendarTools {
               'At least one write lacks a verified result. Check the journal and the listed resources.',
             );
           }
-          final changed = steps.isNotEmpty || delivery != null;
+          final changed =
+              steps.isNotEmpty ||
+              delivery != null ||
+              journal.plannerCall(changeId: session.batch.id) != null;
           final desktopSync = steps.isNotEmpty || name == 'sync_now'
               ? await session.notifyDesktop()
               : null;
@@ -124,6 +133,7 @@ class CalendarTools {
           };
           if (failure != null) {
             throw ToolFailure(failure.code, failure.message, {
+              ...?session.plannerFailureDetails,
               ...failure.details,
               ...effects,
             });
@@ -194,6 +204,7 @@ class _Session {
   late final _desktopCalendars = app.calendars();
   late final _dav = _openDav();
   Future<String>? _desktopSync;
+  Json? plannerFailureDetails;
 
   Future<String> notifyDesktop() => _desktopSync ??= desktop.notifySync();
 
@@ -219,6 +230,17 @@ class _Session {
     'event_create' => _eventCreate(args),
     'event_update' => _eventChange(args, delete: false),
     'event_delete' => _eventChange(args, delete: true),
+    'medication_plan_get' => _withPlanner(
+      (writer, snapshot, text) => _medicationGet(args, writer, snapshot, text),
+    ),
+    'medication_plan_save' => _withPlanner(
+      (writer, snapshot, text) =>
+          _medicationWrite(args, writer, snapshot, text),
+    ),
+    'medication_plan_end' => _withPlanner(
+      (writer, snapshot, text) =>
+          _medicationWrite(args, writer, snapshot, text, end: true),
+    ),
     'invitation_respond' => _invitationRespond(args),
     'calendar_import' => _calendarImport(args),
     'calendar_export' => _calendarExport(args),
@@ -558,7 +580,8 @@ class _Session {
     final planId = medicationIdOf(source.master);
     if (planId != null) {
       final dose = medicationRoleOf(source.master) == 'dose';
-      final singleDose = dose && requested == EditScope.only;
+      final singleScope = source.recurring ? EditScope.only : EditScope.all;
+      final singleDose = dose && requested == singleScope;
       final move =
           singleDose &&
           changes?.length == 1 &&
@@ -567,7 +590,7 @@ class _Session {
       final remove =
           delete &&
           (singleDose ||
-              !dose && !source.recurring && requested != EditScope.following);
+              !dose && !source.recurring && requested == EditScope.all);
       if (!move && !remove) {
         throw ToolFailure(
           'medication_plan',
@@ -576,9 +599,7 @@ class _Session {
         );
       }
     }
-    final scope = planId != null && !source.recurring
-        ? EditScope.all
-        : requested;
+    final scope = requested;
     if (scope != EditScope.all &&
         (!source.recurring || args['recurrenceId'] == null)) {
       invalid(
@@ -612,6 +633,351 @@ class _Session {
     }
     return {'scope': requested.name, 'href': resource.href.toString()};
   }, lookupAddresses: true);
+
+  Future<Json> _withPlanner(
+    Future<Json> Function(EventWriter, CalendarSnapshot, MedicationText) action,
+  ) => _usingCache((cache, dav) async {
+    final local = await zone;
+    final text = await medicationTextFor(
+      CalendarPreferences(await _prefs),
+      Platform.environment,
+    );
+    final writer = EventWriter(cache, dav, local, strictEtags: true);
+    await CalendarSync(cache, dav).run();
+    try {
+      return await action(writer, await cache.snapshot(), text);
+    } on MedicationProblem catch (error) {
+      throw ToolFailure(
+        'invalid_input',
+        medicationProblemMessage(text.language, error),
+        {'fieldProblem': error.name},
+      );
+    }
+  });
+
+  Future<Json> _medicationGet(
+    Json args,
+    EventWriter writer,
+    CalendarSnapshot snapshot,
+    MedicationText text,
+  ) async {
+    final requested = args['planId'] as String?;
+    final href = args['href'] as String?;
+    if ((requested == null) == (href == null)) {
+      invalid('Supply exactly one planId or href.');
+    }
+    final id =
+        requested ??
+        medicationIdIn(
+          await _resource(writer.client, snapshot.calendars, args),
+        );
+    final history = id == null ? null : MedicationHistory.find(snapshot, id);
+    if (history == null) throw _noMedicationPlan();
+    final state = history.state;
+    final plan = state.plan;
+    final now = writer.now();
+    final at = medicationCutoff(args['at'] as String?, plan.zone, now);
+    final usage = history.usageBefore(at);
+    final MedicationSchedule schedule;
+    try {
+      schedule = previewMedication(
+        plan,
+        usage: usage,
+        now: now,
+        cutoff: at,
+      ).schedule;
+    } on MedicationProblem catch (error) {
+      if (error != MedicationProblem.noDose) rethrow;
+      return _medicationDescription(
+        history,
+        text,
+        at,
+        usage,
+        const MedicationSchedule([], null, null, 0, callBeforeCutoff: false),
+      );
+    }
+    return _medicationDescription(history, text, at, usage, schedule);
+  }
+
+  Json _medicationDescription(
+    MedicationHistory history,
+    MedicationText text,
+    DateTime at,
+    MedicationUsage usage,
+    MedicationSchedule schedule,
+  ) {
+    final state = history.state;
+    return {
+      'planId': state.id,
+      'revision': state.revision,
+      'calendar': history.calendar.toString(),
+      'ended': state.ended,
+      'at': at.toIso8601String(),
+      'saveInput': {
+        'planId': state.id,
+        'expectedRevision': state.revision,
+        'plan': medicationPlanJson(state.plan, history.calendar),
+      },
+      'summary': medicationSummaryJson(
+        state.plan,
+        schedule,
+        text,
+        stock: medicationStockAt(state.plan, usage),
+      ),
+      'hrefs': _medicationHrefs(history),
+    };
+  }
+
+  ToolFailure _noMedicationPlan() => const ToolFailure(
+    'not_found',
+    'No medication plan was found. Read a plan by its ID or an event href.',
+  );
+
+  List<String> _medicationHrefs(MedicationHistory? history) => [
+    for (final record in history?.records ?? const <MedicationRecord>[])
+      record.resource.href.toString(),
+  ];
+
+  String _plannerKey(Json args, bool end) {
+    Object? canonical(Object? value) => switch (value) {
+      Map() => {
+        for (final key in (value.keys.cast<String>().toList()..sort()))
+          key: canonical(value[key]),
+      },
+      List() => value.map(canonical).toList(),
+      _ => value,
+    };
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(
+              canonical({
+                ...args,
+                'planId': null,
+                'effectiveAt': null,
+                'dryRun': null,
+                'end': end,
+              }),
+            ),
+          ),
+        )
+        .toString();
+  }
+
+  Future<Json> _medicationWrite(
+    Json args,
+    EventWriter writer,
+    CalendarSnapshot snapshot,
+    MedicationText text, {
+    bool end = false,
+  }) async {
+    final suppliedId = args['planId'] as String?;
+    final expected = args['expectedRevision'] as int?;
+    final dryRun = args['dryRun'] == true;
+    final deleteWhole = args['deleteWhole'] == true;
+    final effectiveAt = args['effectiveAt'] as String?;
+    if (expected != null && suppliedId == null) {
+      invalid('Supply the planId with expectedRevision.');
+    }
+    final id = suppliedId ?? randomCalendarUid();
+    if (id.trim().isEmpty) invalid('Supply a non-empty planId.');
+    final key = _plannerKey(args, end);
+    final pending = batch.journal.plannerCall(planId: id);
+    if (!dryRun && await app.hasMedicationIntent(id)) {
+      throw const MedicationWritePending();
+    }
+    if (!dryRun && pending != null && pending.key == key) {
+      final originalAt = pending.result['effectiveAt'] as String;
+      final planZone = resolveCalendarZone(
+        pending.result['timeZone'] as String,
+      )!;
+      if (effectiveAt == null ||
+          medicationCutoff(effectiveAt, planZone, writer.now()) !=
+              DateTime.parse(originalAt)) {
+        throw ToolFailure(
+          'medication_write_pending',
+          'Repeat the original request with this planId and effectiveAt to finish saving.',
+          {'planId': id, 'effectiveAt': originalAt},
+        );
+      }
+      return _resumeMedication(pending, writer);
+    }
+
+    final history = MedicationHistory.find(snapshot, id);
+    if (expected != null && history == null) throw _noMedicationPlan();
+    if (history?.state.revision != expected) throw const ResourceConflict();
+    if (end && history == null) throw _noMedicationPlan();
+    if (!dryRun && pending != null && expected == null) {
+      throw ToolFailure(
+        'medication_write_pending',
+        'Finish the pending request or undo its journal entry before creating this plan again.',
+        {'planId': id, 'effectiveAt': pending.result['effectiveAt']},
+      );
+    }
+
+    final now = writer.now();
+    final MedicationChange change;
+    final Json? summary;
+    final DateTime at;
+    if (end) {
+      final existing = history!;
+      change = MedicationChange.end(
+        existing,
+        deleteWhole
+            ? DateTime.utc(1)
+            : medicationCutoff(effectiveAt, existing.state.plan.zone, now),
+        deleteWhole: deleteWhole,
+      );
+      at = change.cutoff!;
+      summary = null;
+    } else {
+      final input = (args['plan'] as Map).cast<String, Object?>();
+      final calendar = _calendar(
+        snapshot.calendars,
+        input['calendar'] as String,
+      );
+      if (!calendar.writable) throw const UnsupportedEventEdit();
+      final plan = medicationPlanInput(
+        input,
+        writer.zone,
+        existingZone: history?.state.plan.zone,
+      );
+      at = medicationCutoff(effectiveAt, plan.zone, now);
+      final cutoff = history == null ? null : at;
+      final usage = cutoff == null
+          ? const MedicationUsage()
+          : history!.usageBefore(cutoff);
+      final remaining = args['remainingUnits'] as num?;
+      final preview = previewMedication(
+        plan,
+        usage: usage,
+        now: history == null ? at : now,
+        cutoff: cutoff,
+        remainingUnits: remaining,
+      );
+      change = MedicationChange.save(
+        plan,
+        calendar.href,
+        preview,
+        text,
+        id: id,
+        history: history,
+        cutoff: cutoff,
+      );
+      summary = medicationSummaryJson(
+        plan,
+        preview.schedule,
+        text,
+        stock: remaining != null && preview.adjustment != null
+            ? (
+                pack: preview.adjustment!.pack,
+                hundredths: medicationHundredths(remaining),
+              )
+            : medicationStockAt(plan, usage),
+      );
+    }
+    final result = {
+      'planId': id,
+      'revision': change.state.revision,
+      'calendar': change.calendar.toString(),
+      'ended': change.state.ended,
+      'timeZone': change.state.plan.zone.name,
+      'effectiveAt': at.toIso8601String(),
+      'summary': ?summary,
+      if (end) 'deletedWhole': deleteWhole,
+    };
+    if (dryRun) return {...result, 'dryRun': true};
+
+    plannerFailureDetails = {
+      'planId': id,
+      'effectiveAt': result['effectiveAt'],
+    };
+    await _runMedicationWrite(
+      writer,
+      id,
+      () => writer.saveMedication(
+        change,
+        journalIntent: (payload) {
+          if (pending != null) {
+            batch.journal.discardPlannerCall(pending.changeId);
+          }
+          batch.beginPlannerCall(key, id, payload, result);
+        },
+      ),
+    );
+    return {
+      ...result,
+      'hrefs': _medicationHrefs(
+        MedicationHistory.find(await writer.cache.snapshot(), id),
+      ),
+    };
+  }
+
+  Future<Json> _resumeMedication(
+    PlannerCall pending,
+    EventWriter writer,
+  ) async {
+    batch.resumePlannerCall(pending);
+    final id = pending.planId;
+    plannerFailureDetails = {
+      'planId': id,
+      'effectiveAt': pending.result['effectiveAt'],
+    };
+    await _runMedicationWrite(writer, id, () async {
+      await _settlePlannerSteps(id, writer);
+      await writer.resumeJournaledMedication(id, pending.payload);
+      await _settlePlannerSteps(id, writer);
+    });
+    return {
+      ...pending.result,
+      'hrefs': _medicationHrefs(
+        MedicationHistory.find(await writer.cache.snapshot(), id),
+      ),
+    };
+  }
+
+  Future<void> _settlePlannerSteps(String id, EventWriter writer) async {
+    try {
+      for (final step in batch.journal.pending(changeId: batch.id)) {
+        await _settleStep(step);
+      }
+    } on Exception {
+      throw await _plannerPartial(writer, id);
+    }
+  }
+
+  Future<void> _runMedicationWrite(
+    EventWriter writer,
+    String id,
+    Future<void> Function() write,
+  ) async {
+    try {
+      await write();
+      if (batch.journal.pending(changeId: batch.id).isNotEmpty) {
+        throw await _plannerPartial(writer, id);
+      }
+      batch.journal.discardPlannerCall(batch.id);
+    } on PartialCalendarWrite {
+      rethrow;
+    } on Exception {
+      batch.journal.discardPlannerCall(batch.id);
+      rethrow;
+    }
+  }
+
+  Future<PartialCalendarWrite> _plannerPartial(
+    EventWriter writer,
+    String id,
+  ) async => PartialCalendarWrite(
+    planId: id,
+    present: [
+      for (final resource in (await writer.cache.snapshot()).resources)
+        if (medicationIdIn(resource) == id) resource.href,
+    ],
+    unconfirmed: [
+      for (final step in batch.journal.pending(changeId: batch.id)) step.href,
+    ],
+  );
 
   Future<File> _icsFile(String value, {required bool read}) async {
     final file = File(value);
@@ -953,6 +1319,12 @@ class _Session {
     for (final step in batch.journal.pending()) {
       try {
         await _settleStep(step);
+      } on TimeoutException {
+        break;
+      } on http.ClientException {
+        break;
+      } on SocketException {
+        break;
       } on Exception {
         continue;
       }
@@ -967,7 +1339,12 @@ class _Session {
     }
     final original = batch.journal.steps(id);
     final delivery = batch.journal.delivery(id);
-    if (original.isEmpty && delivery == null) {
+    final pendingPlan = batch.journal.plannerCall(changeId: id);
+    if (pendingPlan != null &&
+        await app.hasMedicationIntent(pendingPlan.planId)) {
+      throw const MedicationWritePending();
+    }
+    if (original.isEmpty && delivery == null && pendingPlan == null) {
       throw const ToolFailure(
         'not_found',
         'No journal entry with that ID exists for this account.',
@@ -976,7 +1353,9 @@ class _Session {
     final active = original.reversed
         .where((step) => step.reversedBy == null && step.state != 'rolled_back')
         .toList();
-    if (active.isEmpty && (delivery == null || delivery.acknowledged)) {
+    if (active.isEmpty &&
+        pendingPlan == null &&
+        (delivery == null || delivery.acknowledged)) {
       throw const ToolFailure(
         'already_undone',
         'That change has already been undone or rolled back.',
@@ -994,6 +1373,7 @@ class _Session {
       }
     }
     if (delivery != null) batch.acknowledgeDelivery(id);
+    if (pendingPlan != null) batch.journal.discardPlannerCall(id);
     return {
       'undone': id,
       'calendarRestored': active.isNotEmpty,

@@ -10,6 +10,7 @@ import 'event_mutation.dart';
 import 'icalendar.dart';
 import 'medication_metadata.dart';
 import 'medication_plan.dart';
+import 'medication_text.dart';
 
 class MedicationRecord {
   const MedicationRecord(this.resource, this.master, this.state, this.dose);
@@ -40,22 +41,18 @@ class MedicationRecord {
 }
 
 class MedicationHistory {
-  MedicationHistory._(this.records, this.state);
-
-  factory MedicationHistory.forRepair(MedicationState state) =>
-      MedicationHistory._(const [], state);
+  MedicationHistory._(this.records);
 
   final List<MedicationRecord> records;
 
-  final MedicationState state;
+  MedicationState get state => records.first.state;
   Uri get calendar =>
       records
           .where((record) => record.resource.calendar == state.calendar)
           .firstOrNull
           ?.resource
           .calendar ??
-      records.firstOrNull?.resource.calendar ??
-      state.calendar!;
+      records.first.resource.calendar;
 
   static final _idLine = RegExp(
     '^$medicationIdProperty[:;]',
@@ -107,7 +104,7 @@ class MedicationHistory {
         throw const ResourceConflict();
       }
     }
-    return MedicationHistory._(List.unmodifiable(records), canonical);
+    return MedicationHistory._(List.unmodifiable(records));
   }
 
   DateTime? _lastCutoff;
@@ -182,11 +179,61 @@ class MedicationChange {
   final DateTime? cutoff;
   final bool deleteWhole;
 
+  factory MedicationChange.save(
+    MedicationPlan plan,
+    Uri calendar,
+    MedicationPreview preview,
+    MedicationText text, {
+    required String id,
+    MedicationHistory? history,
+    DateTime? cutoff,
+  }) {
+    final schedule = preview.schedule;
+    final oldCall = history?.state.call;
+    final oldCallRemains =
+        oldCall != null &&
+        cutoff != null &&
+        plan.instant(oldCall)?.isBefore(cutoff) == true;
+    final state = MedicationState(
+      id,
+      (history?.state.revision ?? 0) + 1,
+      plan,
+      schedule.last,
+      schedule.callBeforeCutoff
+          ? (oldCallRemains ? oldCall : null)
+          : schedule.call,
+      calendar: calendar,
+      stock: [
+        for (final item in history?.state.stock ?? const <MedicationStock>[])
+          if (cutoff == null || !item.at.isAfter(cutoff)) item,
+        ?preview.adjustment,
+      ],
+    );
+    return MedicationChange(
+      calendar: calendar,
+      state: state,
+      history: history,
+      cutoff: cutoff,
+      drafts: medicationDrafts(
+        state,
+        schedule,
+        calendar,
+        packNote: text.packEnd,
+        splitNote: text.split,
+        unitLabel: (count) => text.unitLabel(plan, count),
+        callTitle: text.callTitle,
+        supplyNote: text.supplyEnd,
+        phoneNote: text.phoneNote,
+      ),
+    );
+  }
+
   factory MedicationChange.end(
     MedicationHistory history,
     DateTime cutoff, {
     bool deleteWhole = false,
   }) {
+    if (deleteWhole) cutoff = DateTime.utc(1);
     final old = history.state;
     return MedicationChange(
       calendar: history.calendar,
@@ -206,6 +253,45 @@ class MedicationChange {
       deleteWhole: deleteWhole,
     );
   }
+}
+
+typedef MedicationPreview = ({
+  MedicationSchedule schedule,
+  MedicationStock? adjustment,
+});
+
+MedicationPreview previewMedication(
+  MedicationPlan plan, {
+  required MedicationUsage usage,
+  required DateTime now,
+  DateTime? cutoff,
+  num? remainingUnits,
+}) {
+  MedicationStock? adjustment;
+  if (remainingUnits != null) {
+    final stock = medicationStockAt(plan, usage);
+    if (stock == null ||
+        cutoff == null ||
+        !validMedicationQuantity(remainingUnits, allowZero: true)) {
+      throw MedicationProblem.stock;
+    }
+    final delta = stock.hundredths - medicationHundredths(remainingUnits);
+    if (delta != 0) {
+      adjustment = (at: cutoff, pack: stock.pack, hundredths: delta);
+      final consumed = medicationHundredths(usage.units[stock.pack] ?? 0);
+      usage = MedicationUsage(
+        units: {
+          ...usage.units,
+          stock.pack: medicationQuantity(consumed + delta),
+        },
+        last: usage.last,
+      );
+    }
+  }
+  return (
+    schedule: scheduleMedication(plan, cutoff: cutoff, now: now, usage: usage),
+    adjustment: adjustment,
+  );
 }
 
 String medicationSeriesUid(EventDraft draft) {

@@ -5,6 +5,7 @@ import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_plan.dart';
+import 'package:easycalendar/mcp/journal.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
@@ -36,6 +37,86 @@ void main() {
     expect(await mcp.request('ping'), isEmpty);
   });
 
+  test('settles a pending scheduling rewrite against DAViCal Go', () async {
+    final proxy = await DavTestProxy.start();
+    final profile = await McpProfile.create(proxy.uri);
+    final mcp = await McpProcess.start(profile);
+    await mcp.initialize();
+    final created = await mcp.call('calendar_create', {
+      'name': 'Scheduling settlement',
+    });
+    final calendar = Uri.parse(map(created['calendar'])['href'] as String);
+    final remote = http.Client();
+    addTearDown(remote.close);
+    addTearDown(() async {
+      final result = await remote.delete(
+        testDav.resolve(calendar.path),
+        headers: {'Authorization': basicAuthorization()},
+      );
+      expect(result.statusCode, 204);
+    });
+    final since = DateTime.now().microsecondsSinceEpoch;
+    final ics =
+        """
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:easycalendar-scheduling-settle-$since
+DTSTAMP:20261001T120000Z
+DTSTART:20261219T180000Z
+ORGANIZER:mailto:attendee@example.invalid
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:organizer@example.invalid
+SUMMARY:Meeting for journal settlement
+END:VEVENT
+END:VCALENDAR
+""";
+    final journalPath = Directory(path.join(profile.appDirectory, 'mcp'))
+        .listSync()
+        .singleWhere((entry) => entry.path.endsWith('-journal.sqlite'))
+        .path;
+    final journal = ChangeJournal(journalPath);
+    final interrupted = journal.batch('calendar_import');
+    final member = calendar.resolve('scheduling-rewrite.ics');
+    interrupted.begin(
+      ChangeKind.event,
+      calendar,
+      member,
+      after: encodeIcalendar(ics),
+    );
+    journal.close();
+    final uncertain = {'changeId': interrupted.id};
+    final href = member.toString();
+    final put = await remote.put(
+      testDav.resolve(member.path),
+      body: encodeIcalendar(ics),
+      headers: {
+        'Authorization': basicAuthorization(),
+        'If-None-Match': '*',
+        'Content-Type': 'text/calendar; charset=utf-8',
+      },
+    );
+    expect(put.statusCode, 201);
+    final stored = await mcp.call('event_get', {'href': href, 'raw': true});
+    final scheduled = Platform.environment['ENABLE_SCHEDULING'] == 'true';
+    expect(
+      (stored['icalendar'] as String).contains('SCHEDULE-STATUS='),
+      scheduled,
+    );
+
+    proxy.reject = (request) => request.method == 'GET' ? 503 : null;
+    Future<Map<String, Object?>> journalStep() async {
+      final item = maps((await mcp.call('changes_list'))['changes'])
+          .singleWhere((item) => item['changeId'] == uncertain['changeId']);
+      return maps(item['steps']).single;
+    }
+
+    expect((await journalStep())['state'], 'uncertain');
+    proxy.reject = null;
+    expect((await journalStep())['state'], 'applied');
+    await undo(mcp, uncertain);
+    await mcp.call('event_get', {'href': href}, 'not_found');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('stdio tools and conditional undo against DAViCal Go', () async {
     final proxy = await DavTestProxy.start();
     final profile = await McpProfile.create(proxy.uri);
@@ -53,6 +134,9 @@ void main() {
       'event_create',
       'event_update',
       'event_delete',
+      'medication_plan_get',
+      'medication_plan_save',
+      'medication_plan_end',
       'invitation_respond',
       'calendar_import',
       'calendar_export',
@@ -441,7 +525,7 @@ END:VCALENDAR
       isoprinosin(
         packs: const [
           MedicationPack(4, 1, [420]),
-          MedicationPack(4, 1, [420]),
+          MedicationPack(4.5, 1, [420]),
         ],
       ),
       calendar: realCalendar,
@@ -530,6 +614,37 @@ END:VCALENDAR
       'scope': 'all',
     });
     await undo(mcp, removedCall);
+    await mcp.call('event_update', {
+      ...key(await get(mcp, planHrefs.last)),
+      'scope': 'all',
+      'changes': {'start': '2026-12-03T08:30'},
+    }, 'medication_plan');
+    await mcp.call('event_update', {
+      ...key(await get(mcp, planHrefs.first)),
+      'scope': 'only',
+      'changes': {'start': '2026-12-03T08:30', 'end': '2026-12-03T09:30'},
+    }, 'medication_plan');
+
+    final single = await get(mcp, planHrefs[planHrefs.length - 2]);
+    expect(single['recurring'], false);
+    await mcp.call('event_delete', {
+      ...key(single),
+      'scope': 'only',
+    }, 'medication_plan');
+    final movedSingle = await mcp.call('event_update', {
+      ...key(single),
+      'scope': 'all',
+      'changes': {'start': '2026-12-11T08:00'},
+    });
+    final shifted = await get(mcp, single['href'] as String);
+    expect(shifted['localStart'], '2026-12-11T08:00:00');
+    expect(shifted['localEnd'], '2026-12-11T08:30:00');
+    await undo(mcp, movedSingle);
+    final deletedSingle = await mcp.call('event_delete', {
+      ...key(await get(mcp, single['href'] as String)),
+      'scope': 'all',
+    });
+    await undo(mcp, deletedSingle);
     expect(await readPlan(), rawPlan);
 
     var puts = 0;

@@ -120,14 +120,10 @@ class EasyCalendarApp extends StatelessWidget {
       CalendarLanguage.en => const Locale('en'),
       CalendarLanguage.system =>
         locale ??
-            switch (desktop.messages
-                ?.split(RegExp(r'[-_.@]'))
-                .first
-                .toLowerCase()) {
-              'cs' => const Locale('cs'),
+            (switch (calendarMessageLanguage(desktop.messages)) {
+              final name? => Locale(name),
               null => null,
-              _ => const Locale('en'),
-            },
+            }),
     };
     final family = preferences.fontFamily;
     final points = family == null ? desktop.points : preferences.fontPoints;

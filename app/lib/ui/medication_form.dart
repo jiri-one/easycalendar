@@ -4,47 +4,13 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import '../core/medication_edit.dart';
-import '../core/medication_metadata.dart';
 import '../core/medication_plan.dart';
-import '../l10n/app_localizations.dart';
+import '../core/medication_text.dart';
 import 'event_reminders.dart';
 import 'presentation.dart';
 
-String medicationMoment(Dates dates, DateTime moment) =>
-    '${dates.weekday(moment)} ${dates.shortDate(moment)} ${dates.time(moment)}';
-
-String medicationProblemText(AppLocalizations l, MedicationProblem problem) =>
-    switch (problem) {
-      MedicationProblem.nameOrUnit => l.medicationBadName,
-      MedicationProblem.contact => l.medicationBadContact,
-      MedicationProblem.firstDose => l.medicationBadStart,
-      MedicationProblem.cutoff => l.medicationBadCutoff,
-      MedicationProblem.stock => l.medicationBadStock,
-      MedicationProblem.pack => l.medicationBadPack,
-      MedicationProblem.times => l.medicationBadTimes,
-      MedicationProblem.skips => l.medicationBadSkips,
-      MedicationProblem.call => l.medicationBadCall,
-      MedicationProblem.consumed => l.medicationBadConsumed,
-      MedicationProblem.split => l.medicationBadSplit,
-      MedicationProblem.noDose => l.medicationBadNoDose,
-      MedicationProblem.tooLong => l.medicationBadLength,
-      MedicationProblem.clockGap => l.medicationBadClock,
-    };
-
-String medicationUnitLabel(
-  AppLocalizations l,
-  MedicationUnit unit,
-  num count,
-) => switch (unit) {
-  MedicationUnit.tbl => l.medicationTbl,
-  MedicationUnit.tablet => l.medicationTablet(count),
-  MedicationUnit.capsule => l.medicationCapsule(count),
-  MedicationUnit.vial => l.medicationVial(count),
-  MedicationUnit.ampoule => l.medicationAmpoule(count),
-  MedicationUnit.sachet => l.medicationSachet(count),
-  MedicationUnit.drop => l.medicationDrop(count),
-  MedicationUnit.millilitre => l.medicationMl,
-};
+MedicationText medicationTexts(Dates dates) =>
+    MedicationText(dates.l10n.localeName, dates.locale);
 
 class MedicationForm extends StatefulWidget {
   const MedicationForm({
@@ -72,6 +38,7 @@ class MedicationForm extends StatefulWidget {
 
 class MedicationFormState extends State<MedicationForm> {
   late final Dates _dates;
+  late final MedicationText _texts;
   late final TextEditingController _name;
   late final TextEditingController _unit;
   late final TextEditingController _person;
@@ -105,6 +72,7 @@ class MedicationFormState extends State<MedicationForm> {
     if (_ready) return;
     _ready = true;
     _dates = Dates(context);
+    _texts = medicationTexts(_dates);
     final plan = _history?.state.plan;
     final start = plan?.start ?? widget.start;
     final cutWall = wallIn(widget.now, _zone);
@@ -219,102 +187,42 @@ class MedicationFormState extends State<MedicationForm> {
   MedicationUsage _usage(DateTime? cutoff) =>
       cutoff == null ? const MedicationUsage() : _history!.usageBefore(cutoff);
 
-  String _unitLabel(MedicationPlan plan, num count) {
-    final preset = plan.unitPreset;
-    return preset == null
-        ? plan.unit
-        : medicationUnitLabel(_dates.l10n, preset, count);
-  }
-
-  MedicationStock? _adjustment(
+  num? _stockAmount(
     MedicationPlan plan,
     MedicationUsage usage,
     DateTime? cutoff,
   ) {
     final input = _stockInput;
-    if (input == null || input.at != cutoff) return null;
-    final stock = medicationStockAt(plan, usage);
-    if (stock == null || input.pack != stock.pack) return null;
-    final amount = _parseQuantity(input.value);
-    if (amount == null || !validMedicationQuantity(amount, allowZero: true)) {
-      throw MedicationProblem.stock;
+    if (input == null ||
+        input.at != cutoff ||
+        input.pack != medicationStockAt(plan, usage)?.pack) {
+      return null;
     }
-    final delta = stock.hundredths - medicationHundredths(amount);
-    return delta == 0
-        ? null
-        : (at: input.at, pack: input.pack, hundredths: delta);
+    return _parseQuantity(input.value) ?? (throw MedicationProblem.stock);
   }
 
-  MedicationUsage _withStock(
-    MedicationUsage usage,
-    MedicationStock? adjustment,
-  ) {
-    if (adjustment == null) return usage;
-    final consumed = medicationHundredths(usage.units[adjustment.pack] ?? 0);
-    return MedicationUsage(
-      units: {
-        ...usage.units,
-        adjustment.pack: medicationQuantity(consumed + adjustment.hundredths),
-      },
-      last: usage.last,
-    );
-  }
-
-  MedicationChange change(Uri calendar, {bool ended = false}) {
-    final plan = ended ? _history!.state.plan : _plan();
+  MedicationChange change(Uri calendar) {
+    final plan = _plan();
     final cutoff = _cutoff();
     final usage = _usage(cutoff);
-    final adjustment = ended ? null : _adjustment(plan, usage, cutoff);
-    final schedule = scheduleMedication(
+    return MedicationChange.save(
       plan,
-      cutoff: cutoff,
-      now: widget.now,
-      usage: _withStock(usage, adjustment),
-      ended: ended,
-    );
-    final l = _dates.l10n;
-    final oldCall = _history?.state.call;
-    final oldCallRemains =
-        oldCall != null &&
-        cutoff != null &&
-        plan.instant(oldCall)?.isBefore(cutoff) == true;
-    final state = MedicationState(
-      _history?.state.id ?? randomCalendarUid(),
-      (_history?.state.revision ?? 0) + 1,
-      plan,
-      schedule.last,
-      schedule.callBeforeCutoff
-          ? (oldCallRemains ? oldCall : null)
-          : schedule.call,
-      ended: ended,
-      calendar: calendar,
-      stock: [
-        for (final item in _history?.state.stock ?? const <MedicationStock>[])
-          if (cutoff == null || !item.at.isAfter(cutoff)) item,
-        ?adjustment,
-      ],
-    );
-    return MedicationChange(
-      calendar: calendar,
-      state: state,
+      calendar,
+      previewMedication(
+        plan,
+        cutoff: cutoff,
+        now: widget.now,
+        usage: usage,
+        remainingUnits: _stockAmount(plan, usage, cutoff),
+      ),
+      _texts,
+      id: _history?.state.id ?? randomCalendarUid(),
       history: _history,
       cutoff: cutoff,
-      drafts: medicationDrafts(
-        state,
-        schedule,
-        calendar,
-        packNote: (pack, end) =>
-            l.medicationPackEnd(pack, medicationMoment(_dates, end)),
-        splitNote: (amount, unit) =>
-            l.medicationSplit(medicationQuantityText(amount), unit),
-        unitLabel: (count) => _unitLabel(plan, count),
-        callTitle: l.medicationCallTitle,
-        supplyNote: (end) =>
-            l.medicationSupplyEnd(medicationMoment(_dates, end)),
-        phoneNote: l.medicationPhoneNote,
-      ),
     );
   }
+
+  MedicationChange end() => MedicationChange.end(_history!, _cutoff()!);
 
   void _edit([VoidCallback? update]) => setState(() {
     update?.call();
@@ -339,64 +247,6 @@ class MedicationFormState extends State<MedicationForm> {
     WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
   }
 
-  String _description(MedicationPlan plan, MedicationSchedule schedule) {
-    final l = _dates.l10n;
-    final groups = <int, List<MedicationDose>>{};
-    for (final dose in schedule.doses) {
-      groups.putIfAbsent(dose.pack, () => []).add(dose);
-    }
-    String date(DateTime at) => medicationMoment(_dates, at);
-    return [
-      plan.forPerson(plan.name),
-      if (schedule.doses.isEmpty) l.medicationNoFuture,
-      for (final MapEntry(key: pack, value: doses) in groups.entries)
-        ..._packSummary(plan, pack, doses),
-      if (schedule.remainder > 0)
-        '${date(schedule.last!)} • ${l.medicationRemainder(medicationQuantityText(schedule.remainder), _unitLabel(plan, schedule.remainder))}',
-      if (schedule.call case final call?)
-        l.medicationSummaryCall(
-          l.medicationCallTitle(plan.callSubject),
-          date(call),
-        )
-      else if (plan.doctor.isNotEmpty || plan.phone.isNotEmpty)
-        [plan.doctor, plan.phone].where((value) => value.isNotEmpty).join(', '),
-      if (schedule.callBeforeCutoff) l.medicationPastCall,
-      if (schedule.callAdjusted) l.medicationCallAdjusted,
-    ].join('\n');
-  }
-
-  Iterable<String> _packSummary(
-    MedicationPlan plan,
-    int pack,
-    List<MedicationDose> doses,
-  ) sync* {
-    final l = _dates.l10n;
-    final size = plan.packs[pack].perDose;
-    final full = doses.where((dose) => dose.units == size).toList();
-    String date(DateTime at) => medicationMoment(_dates, at);
-    if (full.isNotEmpty) {
-      final first = date(full.first.at);
-      yield l.medicationSummaryPack(
-        pack + 1,
-        full.length == 1 ? first : '$first – ${date(full.last.at)}',
-        full.length,
-        medicationQuantityText(size),
-        _unitLabel(plan, size),
-      );
-    }
-    for (final dose in full) {
-      if (dose.fromNext > 0) {
-        yield l.medicationSummarySplit(
-          date(dose.at),
-          l.medicationSplit(
-            medicationQuantityText(dose.fromNext),
-            _unitLabel(plan, dose.fromNext),
-          ),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = _dates.l10n;
@@ -413,17 +263,18 @@ class MedicationFormState extends State<MedicationForm> {
       }
       final plan = _plan();
       if (cutoff != null) stock = medicationStockAt(plan, usage);
-      summary = _description(
+      summary = _texts.summary(
         plan,
-        scheduleMedication(
+        previewMedication(
           plan,
           cutoff: cutoff,
           now: widget.now,
-          usage: _withStock(usage, _adjustment(plan, usage, cutoff)),
-        ),
+          usage: usage,
+          remainingUnits: _stockAmount(plan, usage, cutoff),
+        ).schedule,
       );
     } on MedicationProblem catch (problem) {
-      summary = medicationProblemText(l, problem);
+      summary = medicationProblemMessage(l.localeName, problem);
     } on Exception {
       summary = l.unsupportedEdit;
     }
@@ -438,7 +289,7 @@ class MedicationFormState extends State<MedicationForm> {
             _unitPreset?.index ?? MedicationUnit.values.length,
             [
               for (final preset in MedicationUnit.values)
-                medicationUnitLabel(l, preset, 1),
+                _texts.unit(preset, 1),
               l.medicationCustomUnit,
             ],
             enabled

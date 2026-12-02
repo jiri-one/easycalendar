@@ -225,6 +225,45 @@ END:VCALENDAR
       await Future<void>.delayed(const Duration(milliseconds: 220));
       await screenshot('desktop-after-undo');
 
+      final medication = await mcp.call('medication_plan_save', {
+        'plan': {
+          'calendar': calendar.toString(),
+          'name': 'MCP live medication',
+          'start': '${today}T08:00',
+          'unitPreset': 'tablet',
+          'packs': [
+            {
+              'units': 3,
+              'unitsPerDose': 1,
+              'times': ['08:00'],
+            },
+          ],
+          'callReminder': {'enabled': false},
+        },
+      });
+      expect(medication['desktopSync'], 'requested');
+      final dose = Uri.parse((medication['hrefs'] as List).single as String);
+      await calendarContains(
+        (hrefs) => hrefs.contains(dose),
+        'Medication plan',
+      );
+      final medicationResource = await fromCache(
+        (cache) async => (await cache.snapshot()).resources.singleWhere(
+          (resource) => resource.href == dose,
+        ),
+      );
+      expect(
+        medicationResource.raw,
+        contains('SUMMARY:MCP live medication 1 tablet'),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      await screenshot('desktop-medication-plan');
+      await undo(mcp, medication);
+      await calendarContains(
+        (hrefs) => !hrefs.contains(dose),
+        'Medication undo',
+      );
+
       window.kill();
       await window.exitCode.timeout(const Duration(seconds: 8));
       await profile.waitFor(() async => !await profile.hasOwner(calendarAppId));

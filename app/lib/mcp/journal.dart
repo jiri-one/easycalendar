@@ -11,6 +11,15 @@ import 'errors.dart';
 
 enum ChangeKind { event, calendar, visibility }
 
+typedef PlannerCall = ({
+  String key,
+  String changeId,
+  String stamp,
+  String planId,
+  String payload,
+  Map<String, Object?> result,
+});
+
 class ChangeStep {
   ChangeStep(Row row)
     : id = row['id'] as int,
@@ -104,9 +113,16 @@ CREATE TABLE IF NOT EXISTS step (
   after_etag TEXT,
   state TEXT NOT NULL DEFAULT 'pending',
   reverses INTEGER REFERENCES step(id),
-  reversed_by TEXT
+  reversed_by TEXT,
+  compensates INTEGER REFERENCES step(id)
 )
 ''');
+    final columns = _db.select('PRAGMA table_info(step)');
+    if (!columns.any((column) => column['name'] == 'compensates')) {
+      _db.execute(
+        'ALTER TABLE step ADD compensates INTEGER REFERENCES step(id)',
+      );
+    }
     _db.execute(
       'CREATE INDEX IF NOT EXISTS steps_by_change ON step(change_id)',
     );
@@ -121,11 +137,43 @@ CREATE TABLE IF NOT EXISTS reply_delivery (
   acknowledged INTEGER NOT NULL DEFAULT 0
 )
 ''');
+    _db.execute('''
+CREATE TABLE IF NOT EXISTS planner_call (
+  request_key TEXT NOT NULL,
+  change_id TEXT NOT NULL UNIQUE,
+  operation TEXT NOT NULL,
+  stamp TEXT NOT NULL,
+  plan_id TEXT NOT NULL PRIMARY KEY,
+  payload TEXT NOT NULL,
+  result TEXT NOT NULL
+)
+''');
   }
 
   final Database _db;
 
   ChangeBatch batch(String operation) => ChangeBatch(this, operation);
+
+  PlannerCall? plannerCall({String? planId, String? changeId}) {
+    final row = _db.select(
+      'SELECT * FROM planner_call WHERE plan_id = ? OR change_id = ?',
+      [planId, changeId],
+    ).singleOrNull;
+    return row == null
+        ? null
+        : (
+            key: row['request_key'] as String,
+            changeId: row['change_id'] as String,
+            stamp: row['stamp'] as String,
+            planId: row['plan_id'] as String,
+            payload: row['payload'] as String,
+            result: (jsonDecode(row['result'] as String) as Map)
+                .cast<String, Object?>(),
+          );
+  }
+
+  void discardPlannerCall(String changeId) =>
+      _db.execute('DELETE FROM planner_call WHERE change_id = ?', [changeId]);
 
   List<ChangeStep> pending({String? changeId}) => _db
       .select(
@@ -142,7 +190,7 @@ CREATE TABLE IF NOT EXISTS reply_delivery (
               (expected != null && etag == expected ||
                   journalBytesEqual(current, value) ||
                   step.kind == ChangeKind.event &&
-                      journalCalendarBytesEqual(current, value));
+                      sameDavCalendarContent(current, value));
     if (matches(step.after, step.afterEtag)) {
       _apply(step.id, etag: etag, stored: current);
       return true;
@@ -157,15 +205,16 @@ CREATE TABLE IF NOT EXISTS reply_delivery (
   void _cancel(int step) =>
       _db.execute("UPDATE step SET state = 'cancelled' WHERE id = ?", [step]);
 
-  void _apply(int step, {String? etag, List<int>? stored, int? compensates}) {
+  void _apply(int step, {String? etag, List<int>? stored}) {
     _db.execute('BEGIN IMMEDIATE');
     try {
       final row = _db.select(
-        'SELECT change_id, reverses FROM step WHERE id = ?',
+        'SELECT change_id, reverses, compensates FROM step WHERE id = ?',
         [step],
       ).single;
       final changeId = row['change_id'];
       final original = row['reverses'];
+      final compensates = row['compensates'];
       if (stored != null) {
         _db.execute('UPDATE step SET after_value = ? WHERE id = ?', [
           Uint8List.fromList(stored),
@@ -223,6 +272,8 @@ SELECT change_id, operation, stamp FROM (
   SELECT change_id, operation, stamp FROM step WHERE state != 'cancelled'
   UNION
   SELECT change_id, operation, stamp FROM reply_delivery WHERE state != 'draft'
+  UNION
+  SELECT change_id, operation, stamp FROM planner_call
 )
 ORDER BY stamp DESC LIMIT ?
 ''',
@@ -237,6 +288,12 @@ ORDER BY stamp DESC LIMIT ?
             .toList(),
         if (delivery(row['change_id'] as String) case final reply?)
           'replyDelivery': reply.summary(),
+        if (plannerCall(changeId: row['change_id'] as String)
+            case final call?) ...{
+          'planId': call.planId,
+          'effectiveAt': call.result['effectiveAt'],
+          'planWrite': 'pending',
+        },
       },
   ];
 
@@ -251,6 +308,7 @@ SELECT change_id FROM (
   UNION
   SELECT change_id, stamp FROM reply_delivery
 )
+WHERE change_id NOT IN (SELECT change_id FROM planner_call)
 ORDER BY stamp DESC LIMIT -1 OFFSET 500
 ''');
       _db.execute('DELETE FROM step WHERE change_id IN expired');
@@ -266,13 +324,32 @@ class ChangeBatch {
 
   final ChangeJournal journal;
   final String operation;
-  final String id = randomCalendarUid();
-  final String _stamp = DateTime.now().toUtc().toIso8601String();
+  String _id = randomCalendarUid();
+  String get id => _id;
+  String _stamp = DateTime.now().toUtc().toIso8601String();
   Database get _db => journal._db;
   List<ChangeStep> get steps => journal.steps(id);
   ReplyDeliveryRecord? get delivery => journal.delivery(id);
   ChangeStep? reversing;
   bool rollingBack = false;
+
+  void resumePlannerCall(PlannerCall call) {
+    _id = call.changeId;
+    _stamp = call.stamp;
+  }
+
+  void beginPlannerCall(
+    String key,
+    String planId,
+    String payload,
+    Map<String, Object?> result,
+  ) => _db.execute(
+    '''
+INSERT INTO planner_call (request_key, change_id, operation, stamp, plan_id, payload, result)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+''',
+    [key, id, operation, _stamp, planId, payload, jsonEncode(result)],
+  );
 
   int begin(
     ChangeKind kind,
@@ -281,12 +358,13 @@ class ChangeBatch {
     List<int>? before,
     List<int>? after,
     String? beforeEtag,
+    int? compensates,
   }) {
     _db.execute(
       '''
 INSERT INTO step (change_id, operation, stamp, kind, calendar, href,
-                  before_value, after_value, before_etag, reverses)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  before_value, after_value, before_etag, reverses, compensates)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ''',
       [
         id,
@@ -299,6 +377,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         if (after == null) null else Uint8List.fromList(after),
         beforeEtag,
         reversing?.id,
+        compensates ?? (rollingBack ? reversing?.id : null),
       ],
     );
     return _db.lastInsertRowId;
@@ -310,21 +389,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     }
   }
 
-  void applied(int step, {String? etag, List<int>? stored, int? compensates}) =>
-      journal._apply(
-        step,
-        etag: etag,
-        stored: stored,
-        compensates: compensates ?? (rollingBack ? reversing?.id : null),
-      );
+  void applied(int step, {String? etag, List<int>? stored}) =>
+      journal._apply(step, etag: etag, stored: stored);
 
-  void record(int step, EventWriteReceipt receipt, {int? compensates}) =>
-      applied(
-        step,
-        etag: receipt.after?.etag,
-        stored: receipt.after?.bytes,
-        compensates: compensates,
-      );
+  void record(int step, EventWriteReceipt receipt) =>
+      applied(step, etag: receipt.after?.etag, stored: receipt.after?.bytes);
 
   void cancel(int step) => journal._cancel(step);
 
@@ -387,10 +456,6 @@ bool decodeVisibility(List<int> bytes) => bytes.single == 1;
 bool journalBytesEqual(List<int> left, List<int> right) =>
     left.length == right.length &&
     Iterable<int>.generate(left.length).every((i) => left[i] == right[i]);
-
-bool journalCalendarBytesEqual(List<int> left, List<int> right) =>
-    latin1.decode(left).replaceAll('\r\n', '\n') ==
-    latin1.decode(right).replaceAll('\r\n', '\n');
 
 bool isCurrentResource(CalendarResource? current, ChangeStep step) =>
     step.after == null

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'calendar.dart';
 import 'calendar_time.dart';
 import 'icalendar.dart';
 import 'medication_plan.dart';
@@ -18,6 +19,23 @@ typedef MedicationStock = ({DateTime at, int pack, int hundredths});
 
 String? medicationIdOf(IcalComponent event) =>
     event.property(medicationIdProperty)?.text;
+
+String? medicationIdIn(CalendarResource resource) {
+  if (!_medicationIdLine.hasMatch(resource.raw)) return null;
+  for (final root in resource.parse().calendars) {
+    for (final event in root.components('VEVENT')) {
+      if (event.property('RECURRENCE-ID') != null) continue;
+      if (medicationIdOf(event) case final id?) return id;
+    }
+  }
+  return null;
+}
+
+final _medicationIdLine = RegExp(
+  '^$medicationIdProperty[:;]',
+  caseSensitive: false,
+  multiLine: true,
+);
 
 String medicationRoleOf(IcalComponent event) =>
     event.property(medicationDoseProperty)?.text == medicationCallMarker

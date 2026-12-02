@@ -4,7 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../core/calendar.dart';
 
-typedef PendingMedicationWrite = ({String id, String name, String? repair});
+typedef PendingMedicationWrite = ({String id, String name, bool needsRepair});
 
 class CalendarCache {
   CalendarCache._(this._db);
@@ -46,14 +46,24 @@ class CalendarCache {
         onUpgrade: (db, old, _) async {
           if (old < 2) await _createPreferences(db);
           if (old < 3) {
-            await db.execute(
-              'ALTER TABLE calendar ADD available INTEGER NOT NULL DEFAULT 1',
+            await _addColumn(
+              db,
+              'calendar',
+              'available',
+              'INTEGER NOT NULL DEFAULT 1',
             );
-            await db.execute('ALTER TABLE calendar ADD marker TEXT');
+            await _addColumn(db, 'calendar', 'marker', 'TEXT');
             await _fillMarkers(db);
           }
           if (old < 4) await _createMedicationWrites(db);
-          if (old < 5) await _addMedicationRepair(db);
+          if (old < 5) {
+            await _addColumn(
+              db,
+              'medication_write',
+              'needs_repair',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+          }
         },
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onCreate: (db, _) async {
@@ -101,13 +111,18 @@ CREATE TABLE IF NOT EXISTS medication_write (
   name TEXT NOT NULL,
   intent TEXT NOT NULL,
   payload TEXT,
-  repair_payload TEXT
+  needs_repair INTEGER NOT NULL DEFAULT 0
 )''');
 
-  static Future<void> _addMedicationRepair(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(medication_write)');
-    if (columns.any((column) => column['name'] == 'repair_payload')) return;
-    await db.execute('ALTER TABLE medication_write ADD repair_payload TEXT');
+  static Future<void> _addColumn(
+    Database db,
+    String table,
+    String name,
+    String type,
+  ) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    if (columns.any((column) => column['name'] == name)) return;
+    await db.execute('ALTER TABLE $table ADD $name $type');
   }
 
   final Database _db;
@@ -166,7 +181,7 @@ CREATE TABLE IF NOT EXISTS medication_write (
   Future<({String intent, String? payload})?> medicationWrite(String id) async {
     final row = (await _db.query(
       'medication_write',
-      where: 'id = ? AND (payload IS NOT NULL OR repair_payload IS NULL)',
+      where: 'id = ? AND (payload IS NOT NULL OR needs_repair = 0)',
       whereArgs: [id],
     )).firstOrNull;
     return row == null
@@ -174,18 +189,30 @@ CREATE TABLE IF NOT EXISTS medication_write (
         : (intent: row['intent'] as String, payload: row['payload'] as String?);
   }
 
+  Future<bool> hasMedicationIntent(String id) async {
+    final tables = await _db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'medication_write'",
+    );
+    if (tables.isEmpty) return false;
+    return (await _db.query(
+      'medication_write',
+      columns: ['id'],
+      where: 'id = ? AND payload IS NOT NULL',
+      whereArgs: [id],
+      limit: 1,
+    )).isNotEmpty;
+  }
+
   Future<List<PendingMedicationWrite>> pendingMedicationWrites() async => [
     for (final row in await _db.query(
       'medication_write',
-      where: 'payload IS NOT NULL OR repair_payload IS NOT NULL',
+      where: 'payload IS NOT NULL OR needs_repair = 1',
       orderBy: 'name, id',
     ))
       (
         id: row['id'] as String,
         name: row['name'] as String,
-        repair: row['payload'] == null
-            ? row['repair_payload'] as String?
-            : null,
+        needsRepair: row['payload'] == null && row['needs_repair'] == 1,
       ),
   ];
 
@@ -214,31 +241,34 @@ ON CONFLICT(id) DO UPDATE SET name = excluded.name, intent = excluded.intent,
   Future<void> completeMedicationWrite(String id, String intent) async {
     await _db.update(
       'medication_write',
-      {'payload': null, 'repair_payload': null},
+      {'payload': null, 'needs_repair': 0},
       where: 'id = ? AND intent = ?',
       whereArgs: [id, intent],
     );
   }
 
-  Future<void> discardMedicationWrite(String id, String intent) =>
-      _db.transaction((tx) async {
-        await tx.delete(
-          'medication_write',
-          where: 'id = ? AND intent = ? AND repair_payload IS NULL',
-          whereArgs: [id, intent],
-        );
-        await tx.update(
-          'medication_write',
-          {'payload': null},
-          where: 'id = ? AND intent = ?',
-          whereArgs: [id, intent],
-        );
-      });
+  Future<void> discardMedicationWrite(
+    String id,
+    String intent, {
+    bool clearRepair = false,
+  }) => _db.transaction((tx) async {
+    await tx.delete(
+      'medication_write',
+      where: 'id = ? AND intent = ? AND (? = 1 OR needs_repair = 0)',
+      whereArgs: [id, intent, clearRepair ? 1 : 0],
+    );
+    await tx.update(
+      'medication_write',
+      {'payload': null},
+      where: 'id = ? AND intent = ?',
+      whereArgs: [id, intent],
+    );
+  });
 
   Future<void> markMedicationRepair(String id, String intent) async {
     await _db.rawUpdate(
       '''
-UPDATE medication_write SET repair_payload = payload, payload = NULL
+UPDATE medication_write SET needs_repair = 1, payload = NULL
 WHERE id = ? AND intent = ? AND payload IS NOT NULL
 ''',
       [id, intent],
