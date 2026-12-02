@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -11,18 +13,134 @@ import '../core/event_edit.dart';
 import '../core/event_mutation.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
+import '../core/medication_edit.dart';
+import '../core/medication_metadata.dart';
 import 'cache.dart';
 import 'caldav.dart';
+
+typedef _MedicationWrite = ({
+  CalendarResource? before,
+  Uri calendar,
+  Uri href,
+  List<int>? bytes,
+});
+
+String _encodeMedicationWrites(List<_MedicationWrite> writes) => jsonEncode([
+  for (final write in writes)
+    [
+      write.calendar.toString(),
+      write.href.toString(),
+      write.before?.etag,
+      if (write.before case final before?) base64Encode(before.bytes) else null,
+      if (write.bytes case final bytes?) base64Encode(bytes) else null,
+    ],
+]);
+
+List<_MedicationWrite> _decodeMedicationWrites(String payload) {
+  final items = jsonDecode(payload) as List<dynamic>;
+  return [
+    for (final item in items)
+      if (item case [
+        String calendar,
+        String href,
+        String? etag,
+        String? before,
+        String? after,
+      ])
+        (
+          calendar: Uri.parse(calendar),
+          href: Uri.parse(href),
+          before: etag == null
+              ? null
+              : CalendarResource.bytes(
+                  calendar: Uri.parse(calendar),
+                  href: Uri.parse(href),
+                  etag: etag,
+                  bytes: base64Decode(before!),
+                ),
+          bytes: after == null ? null : base64Decode(after),
+        )
+      else
+        throw const FormatException('Invalid medication write'),
+  ];
+}
+
+List<int> _withMedicationReceipt(String raw, String receipt) {
+  final doc = IcalDocument.parse(raw);
+  final root = doc.calendars.single;
+  return encodeIcalendar(
+    doc
+        .replacing(
+          root,
+          root.withChildren([
+            for (final child in root.children)
+              if (child is IcalComponent &&
+                  child.name == 'VEVENT' &&
+                  child.property('RECURRENCE-ID') == null)
+                child.setting(medicationWriteProperty, receipt)
+              else
+                child,
+          ]),
+        )
+        .serialize(),
+  );
+}
+
+bool _matchesMedicationWrite(CalendarResource stored, List<int> bytes) {
+  IcalComponent? master(IcalDocument doc) => doc.wellFormed
+      ? doc.calendars.single
+            .components('VEVENT')
+            .where((event) => event.property('RECURRENCE-ID') == null)
+            .singleOrNull
+      : null;
+  final expected = master(IcalDocument.parse(decodeIcalendar(bytes)));
+  final actual = master(stored.parse());
+  if (actual == null || expected == null) return false;
+  for (final name in [
+    medicationWriteProperty,
+    medicationIdProperty,
+    medicationPlanProperty,
+    medicationDoseProperty,
+    'UID',
+    'DTSTART',
+    'DTEND',
+    'DURATION',
+    'RRULE',
+    'RDATE',
+    'EXDATE',
+  ]) {
+    final old = expected.property(name);
+    final current = actual.property(name);
+    if (old?.text != current?.text ||
+        old?.parameter('TZID') != current?.parameter('TZID')) {
+      return false;
+    }
+  }
+  return true;
+}
 
 class EventMissing implements Exception {
   const EventMissing();
 }
 
 class PartialCalendarWrite implements Exception {
-  const PartialCalendarWrite({this.source, this.destination});
+  const PartialCalendarWrite({
+    this.source,
+    this.destination,
+    this.planId,
+    this.present = const [],
+    this.unconfirmed = const [],
+  });
 
   final Uri? source;
   final Uri? destination;
+  final String? planId;
+  final List<Uri> present;
+  final List<Uri> unconfirmed;
+}
+
+class MedicationWritePending implements Exception {
+  const MedicationWritePending();
 }
 
 class CalendarImportStopped implements Exception {
@@ -84,6 +202,266 @@ class EventWriter {
         newCalendarEvent(draft, uid, now(), zone).serialize(),
       ),
     );
+  }
+
+  Future<void> saveMedication(MedicationChange change) async {
+    final state = change.state;
+    final intent = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([state.encode(), change.cutoff?.microsecondsSinceEpoch]),
+          ),
+        )
+        .toString();
+    final pending = await cache.medicationWrite(state.id);
+    if (pending?.payload case final payload?) {
+      if (pending!.intent != intent) throw const MedicationWritePending();
+      return _applyMedicationWrites(
+        state.id,
+        intent,
+        _decodeMedicationWrites(payload),
+        retrying: true,
+      );
+    }
+    if (pending?.intent == intent) return;
+
+    final stamp = now();
+    final receipt = randomCalendarUid();
+    final source = change.history;
+    final cached = MedicationHistory.find(await cache.snapshot(), state.id);
+    final original = <_MedicationWrite>[];
+    if (source != null) {
+      if (cached == null || cached.records.length != source.records.length) {
+        throw const ResourceConflict();
+      }
+      final etags = {
+        for (final record in cached.records)
+          record.resource.href: record.resource.etag,
+      };
+      final cutoff = change.cutoff!;
+      final encoded = state.encode();
+      var stateSaved = false;
+      for (final record in source.records) {
+        final before = record.resource;
+        if (etags[before.href] != before.etag) throw const ResourceConflict();
+        final fresh = await client.getResourceForWrite(
+          before.calendar,
+          before.href,
+        );
+        if (fresh == null || fresh.etag != before.etag) {
+          throw const ResourceConflict();
+        }
+        final raw = record.endAt(
+          fresh,
+          cutoff,
+          stamp,
+          plan: stateSaved ? null : encoded,
+        );
+        stateSaved |= raw != null;
+        if (raw != fresh.raw) {
+          original.add((
+            before: fresh,
+            calendar: fresh.calendar,
+            href: fresh.href,
+            bytes: raw == null ? null : _withMedicationReceipt(raw, receipt),
+          ));
+        }
+      }
+    } else if (cached != null) {
+      throw const ResourceConflict();
+    }
+
+    final writes = <_MedicationWrite>[];
+    for (final draft in change.drafts) {
+      final uid = randomCalendarUid();
+      writes.add((
+        before: null,
+        calendar: change.calendar,
+        href: _href(change.calendar, uid),
+        bytes: _withMedicationReceipt(
+          newCalendarEvent(draft, uid, stamp, state.plan.zone).serialize(),
+          receipt,
+        ),
+      ));
+    }
+    writes.addAll(original);
+    for (final calendar in writes.map((write) => write.calendar).toSet()) {
+      await _writable(calendar);
+    }
+    await cache.beginMedicationWrite(
+      state.id,
+      state.plan.forPerson(state.plan.name),
+      intent,
+      _encodeMedicationWrites(writes),
+    );
+    await _applyMedicationWrites(state.id, intent, writes, retrying: false);
+  }
+
+  Future<void> retryMedication(String id) async {
+    final pending = await cache.medicationWrite(id);
+    if (pending?.payload case final payload?) {
+      await _applyMedicationWrites(
+        id,
+        pending!.intent,
+        _decodeMedicationWrites(payload),
+        retrying: true,
+      );
+    }
+  }
+
+  Future<List<_MedicationWrite>> _remainingMedicationWrites(
+    List<_MedicationWrite> writes,
+  ) async {
+    for (final calendar in writes.map((write) => write.calendar).toSet()) {
+      await _writable(calendar);
+    }
+    final remaining = <_MedicationWrite>[];
+    for (final write in writes) {
+      final stored = await client.getResourceForWrite(
+        write.calendar,
+        write.href,
+      );
+      final before = write.before;
+      final bytes = write.bytes;
+      if (bytes == null && stored == null ||
+          bytes != null &&
+              stored != null &&
+              _matchesMedicationWrite(stored, bytes)) {
+        continue;
+      }
+      if (stored?.etag != before?.etag &&
+          (before == null || stored == null || stored.raw != before.raw)) {
+        throw const ResourceConflict();
+      }
+      remaining.add((
+        before: stored,
+        calendar: write.calendar,
+        href: write.href,
+        bytes: bytes,
+      ));
+    }
+    return remaining;
+  }
+
+  Future<void> _applyMedicationWrites(
+    String id,
+    String intent,
+    List<_MedicationWrite> writes, {
+    required bool retrying,
+  }) async {
+    final completed = <(_MedicationWrite, String?)>[];
+    _MedicationWrite? inFlight;
+    try {
+      final remaining = retrying
+          ? await _remainingMedicationWrites(writes)
+          : writes;
+      for (final write in remaining) {
+        inFlight = write;
+        final before = write.before;
+        final bytes = write.bytes;
+        final etag = before == null
+            ? await _insert(write.calendar, write.href, bytes!)
+            : (await _replaceBytes(before, bytes))?.$1;
+        completed.add((write, etag));
+        inFlight = null;
+      }
+    } on Exception catch (error) {
+      if (inFlight != null &&
+          (_uncertain(error) ||
+              error is DavFailure &&
+                  (error.status == null || error.status == 408))) {
+        throw await _medicationPartial(id, writes, inFlight: inFlight.href);
+      }
+      var rollbackFailed = false;
+      for (final (write, etag) in completed.reversed) {
+        try {
+          await _restoreMedication(write, etag);
+        } on Exception {
+          rollbackFailed = true;
+        }
+      }
+      if (rollbackFailed || retrying) {
+        throw await _medicationPartial(id, writes);
+      }
+      await cache.discardMedicationWrite(id, intent);
+      rethrow;
+    }
+
+    try {
+      final acknowledgments = {
+        for (final (write, etag) in completed) write.href: etag,
+      };
+      for (final write in writes) {
+        final bytes = write.bytes;
+        if (bytes == null) {
+          await cache.applyWrite(write.calendar, {write.href: null});
+        } else {
+          await _refresh(
+            write.calendar,
+            write.href,
+            written: (acknowledgments[write.href], bytes),
+          );
+        }
+      }
+      await cache.completeMedicationWrite(id, intent);
+    } on Exception {
+      throw await _medicationPartial(id, writes);
+    }
+  }
+
+  Future<PartialCalendarWrite> _medicationPartial(
+    String id,
+    List<_MedicationWrite> writes, {
+    Uri? inFlight,
+  }) async {
+    final present = <Uri>[];
+    final unconfirmed = <Uri>[];
+    for (final write in writes) {
+      try {
+        final stored = await client.getResource(write.calendar, write.href);
+        final bytes = write.bytes;
+        if (stored != null &&
+            (write.href == inFlight ||
+                write.before == null ||
+                stored.etag != write.before!.etag)) {
+          present.add(write.href);
+        }
+        if (write.href == inFlight &&
+            (bytes == null
+                ? stored != null
+                : stored == null || !_matchesMedicationWrite(stored, bytes))) {
+          unconfirmed.add(write.href);
+        }
+        await cache.applyWrite(write.calendar, {write.href: stored});
+      } on Exception {
+        if (!unconfirmed.contains(write.href)) unconfirmed.add(write.href);
+      }
+    }
+    return PartialCalendarWrite(
+      planId: id,
+      present: present,
+      unconfirmed: unconfirmed,
+    );
+  }
+
+  Future<void> _restoreMedication(_MedicationWrite write, String? etag) async {
+    final before = write.before;
+    if (write.bytes == null) {
+      await _insert(write.calendar, write.href, before!.bytes);
+    } else {
+      final stored = await client.getResourceForWrite(
+        write.calendar,
+        write.href,
+      );
+      if (stored == null ||
+          (ResourcePrecondition.usableEtag(etag)
+              ? stored.etag != etag
+              : stored.raw != decodeIcalendar(write.bytes!))) {
+        throw const ResourceConflict();
+      }
+      await _replaceBytes(stored, before?.bytes);
+    }
+    await _refresh(write.calendar, write.href, written: null);
   }
 
   Future<int> importFile(
@@ -519,15 +897,17 @@ class EventWriter {
         const ResourcePrecondition.newResource(),
       );
 
-  Future<(String?, List<int>)?> _replace(
+  Future<(String?, List<int>)?> _replace(CalendarResource fresh, String? raw) =>
+      _replaceBytes(fresh, raw == null ? null : encodeIcalendar(raw));
+
+  Future<(String?, List<int>)?> _replaceBytes(
     CalendarResource fresh,
-    String? raw,
+    List<int>? bytes,
   ) async {
-    if (raw == null) {
+    if (bytes == null) {
       await client.deleteResource(fresh);
       return null;
     }
-    final bytes = encodeIcalendar(raw);
     final etag = await client.putResource(
       fresh.calendar,
       fresh.href,

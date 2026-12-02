@@ -156,7 +156,7 @@ class CalendarService {
       } on UnsupportedEventEdit {
         throw CalendarError.unsupportedEdit;
       } on PartialCalendarWrite catch (error) {
-        if (error.source != null) rethrow;
+        if (error.source != null || error.planId != null) rethrow;
         throw CalendarError.writeNeedsSync;
       } on FormatException {
         throw CalendarError.unsupportedEdit;

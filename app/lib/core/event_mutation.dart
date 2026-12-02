@@ -5,6 +5,7 @@ import 'calendar_time.dart';
 import 'calendar_zones.dart';
 import 'event_edit.dart';
 import 'icalendar.dart';
+import 'medication_metadata.dart';
 import 'invitation.dart' show MeetingInvitation, calendarAddress;
 import 'recurrence.dart';
 
@@ -274,33 +275,53 @@ IcalComponent newCalendarEvent(
   DateTime now,
   tz.Location local,
 ) {
-  if (!draft.times.valid) throw const UnsupportedEventEdit();
+  if (!draft.times.valid ||
+      draft.kind == EventKind.medication &&
+          (draft.medication == null || draft.times.allDay)) {
+    throw const UnsupportedEventEdit();
+  }
   final stamp = icalDateValue(now.toUtc(), utc: true);
-  final event = _end(
-    _start(
-      IcalComponent.create('VEVENT', [
-        IcalProperty.value('UID', uid),
-        IcalProperty.value('DTSTAMP', stamp),
-        IcalProperty.value('CREATED', stamp),
-        IcalProperty.value('LAST-MODIFIED', stamp),
-        IcalProperty.value('SUMMARY', escapeIcalText(draft.title)),
-        if (draft.location.isNotEmpty)
-          IcalProperty.value('LOCATION', escapeIcalText(draft.location)),
-        if (draft.notes.isNotEmpty)
-          IcalProperty.value('DESCRIPTION', escapeIcalText(draft.notes)),
-        if (draft.rule case final rule?) IcalProperty.value('RRULE', rule),
-        if (draft.kind == EventKind.birthday) ...[
-          IcalProperty.value('CATEGORIES', birthdayCategory),
-          if (draft.birthYear case final year?)
-            IcalProperty.value(birthYearProperty, '$year'),
-        ],
-        for (final alarm in draft.alarms) alarm.component(draft.title),
-      ]),
-      draft.times,
-    ),
+  final started = _start(
+    IcalComponent.create('VEVENT', [
+      IcalProperty.value('UID', uid),
+      IcalProperty.value('DTSTAMP', stamp),
+      IcalProperty.value('CREATED', stamp),
+      IcalProperty.value('LAST-MODIFIED', stamp),
+      IcalProperty.value('SUMMARY', escapeIcalText(draft.title)),
+      if (draft.location.isNotEmpty)
+        IcalProperty.value('LOCATION', escapeIcalText(draft.location)),
+      if (draft.notes.isNotEmpty)
+        IcalProperty.value('DESCRIPTION', escapeIcalText(draft.notes)),
+      if (draft.rule case final rule?) IcalProperty.value('RRULE', rule),
+      if (draft.kind == EventKind.birthday) ...[
+        IcalProperty.value('CATEGORIES', birthdayCategory),
+        if (draft.birthYear case final year?)
+          IcalProperty.value(birthYearProperty, '$year'),
+      ],
+      if (draft.medication case final medication?) ...[
+        IcalProperty.value('CATEGORIES', medicationCategory),
+        IcalProperty.value(medicationIdProperty, escapeIcalText(medication.id)),
+        IcalProperty.value(
+          medicationPlanProperty,
+          escapeIcalText(medication.encode()),
+        ),
+        IcalProperty.value(
+          medicationDoseProperty,
+          escapeIcalText(draft.dose?.encode() ?? medicationCallMarker),
+        ),
+        IcalProperty.value('TRANSP', 'TRANSPARENT'),
+        IcalProperty.value(
+          'DURATION',
+          icalDuration(draft.times.end.difference(draft.times.start)),
+        ),
+      ],
+      for (final alarm in draft.alarms) alarm.component(draft.title),
+    ]),
     draft.times,
-    local,
   );
+  final event = draft.medication == null
+      ? _end(started, draft.times, local)
+      : started;
   return withEventZone(
     IcalComponent.create('VCALENDAR', [
       IcalProperty.value('VERSION', '2.0'),
@@ -481,6 +502,63 @@ class EventResource {
       overrides.isNotEmpty ||
       master.property('RRULE') != null ||
       master.property('RDATE') != null;
+
+  String? endMedicationAt(DateTime now, {String? plan}) {
+    _checkRanges();
+    final start = date.instant()!;
+    final zoneId = master.property('DTSTART')?.parameter('TZID');
+    if (date.allDay ||
+        master.properties('RRULE').length > 1 ||
+        zoneId != null && _zones.resolve(zoneId) == null) {
+      throw const UnsupportedEventEdit();
+    }
+    for (final (id, node) in overrides) {
+      final moved = node.property('DTSTART');
+      if (moved != null &&
+          _zones.date(moved, local).instant()!.isBefore(anchor) !=
+              id.isBefore(anchor)) {
+        throw const UnsupportedEventEdit();
+      }
+    }
+    final rule = master.property('RRULE');
+    final affectsFuture =
+        !start.isBefore(anchor) ||
+        _futureOverrides.isNotEmpty ||
+        _hasFutureRdates ||
+        rule != null &&
+            EventRule.parse(
+              rule.rawValue,
+              date,
+            ).starts(date, anchor, DateTime.utc(10000)).isNotEmpty;
+    if (affectsFuture &&
+        [master, ..._futureOverrides].any(
+          (node) =>
+              node.property('ORGANIZER') != null ||
+              node.property('ATTENDEE') != null,
+        )) {
+      throw const UnsupportedEventEdit();
+    }
+    final raw = affectsFuture
+        ? _following(null, now, null, null).original
+        : document.serialize();
+    if (plan == null || raw == null) return raw;
+    final current = IcalDocument.parse(raw);
+    final calendar = current.calendars.single;
+    return current
+        .replacing(
+          calendar,
+          calendar.withChildren([
+            for (final child in calendar.children)
+              if (child is IcalComponent &&
+                  child.name == 'VEVENT' &&
+                  child.property('RECURRENCE-ID') == null)
+                child.setting(medicationPlanProperty, escapeIcalText(plan))
+              else
+                child,
+          ]),
+        )
+        .serialize();
+  }
 
   IcalComponent _target(EditScope scope) =>
       scope == EditScope.only ? occurrence ?? master : master;
@@ -898,7 +976,7 @@ class EventResource {
     EventResource? timingBaseline,
   ) {
     if (master.properties('RRULE').length > 1 ||
-        anchor.isBefore(date.instant()!)) {
+        patch != null && anchor.isBefore(date.instant()!)) {
       throw const UnsupportedEventEdit();
     }
     final property = master.property('RRULE');
@@ -906,7 +984,7 @@ class EventResource {
     final rule = raw == null ? null : EventRule.parse(raw, date);
     var countBefore = 0;
     if (rule?.count != null) {
-      countBefore = anchor == date.instant()
+      countBefore = !anchor.isAfter(date.instant()!)
           ? 0
           : 1 + rule!.starts(date, date.instant()!, anchor).take(200000).length;
       if (countBefore > 200000) throw const UnsupportedEventEdit();
@@ -1087,6 +1165,17 @@ class EventResource {
             when start.instant()!.isBefore(anchor))
           (start, property, item.start),
   ]..sort((a, b) => a.$1.instant()!.compareTo(b.$1.instant()!));
+
+  bool get _hasFutureRdates => master
+      .properties('RDATE')
+      .any(
+        (property) => icalDateList(property).any(
+          (item) => !_zones
+              .date(property, local, item.start)
+              .instant()!
+              .isBefore(anchor),
+        ),
+      );
 
   IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
       node.withChildren([

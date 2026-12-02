@@ -4,6 +4,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../core/calendar.dart';
 
+typedef PendingMedicationWrite = ({String id, String name});
+
 class CalendarCache {
   CalendarCache._(this._db);
 
@@ -12,7 +14,7 @@ class CalendarCache {
     final db = await databaseFactoryFfi.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onUpgrade: (db, old, _) async {
           if (old < 2) await _createPreferences(db);
           if (old < 3) {
@@ -22,6 +24,7 @@ class CalendarCache {
             await db.execute('ALTER TABLE calendar ADD marker TEXT');
             await _fillMarkers(db);
           }
+          if (old < 4) await _createMedicationWrites(db);
         },
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onCreate: (db, _) async {
@@ -52,6 +55,7 @@ CREATE TABLE resource (
   PRIMARY KEY (calendar, href)
 )''');
           await _createPreferences(db);
+          await _createMedicationWrites(db);
         },
       ),
     );
@@ -61,6 +65,14 @@ CREATE TABLE resource (
   static Future<void> _createPreferences(Database db) => db.execute(
     'CREATE TABLE preference (name TEXT PRIMARY KEY, value TEXT NOT NULL)',
   );
+
+  static Future<void> _createMedicationWrites(Database db) => db.execute('''
+CREATE TABLE medication_write (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  intent TEXT NOT NULL,
+  payload TEXT
+)''');
 
   final Database _db;
 
@@ -99,6 +111,7 @@ CREATE TABLE resource (
   }) => _db.transaction((tx) async {
     if (replace) {
       await tx.delete('calendar');
+      await tx.delete('medication_write');
       await tx.delete(
         'preference',
         where: 'name = ?',
@@ -113,6 +126,63 @@ CREATE TABLE resource (
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     await _saveCalendars(tx, calendars);
   });
+
+  Future<({String intent, String? payload})?> medicationWrite(String id) async {
+    final row = (await _db.query(
+      'medication_write',
+      where: 'id = ?',
+      whereArgs: [id],
+    )).firstOrNull;
+    return row == null
+        ? null
+        : (intent: row['intent'] as String, payload: row['payload'] as String?);
+  }
+
+  Future<List<PendingMedicationWrite>> pendingMedicationWrites() async => [
+    for (final row in await _db.query(
+      'medication_write',
+      where: 'payload IS NOT NULL',
+      orderBy: 'name, id',
+    ))
+      (id: row['id'] as String, name: row['name'] as String),
+  ];
+
+  Future<void> beginMedicationWrite(
+    String id,
+    String name,
+    String intent,
+    String payload,
+  ) => _db.transaction((tx) async {
+    final pending = await tx.query(
+      'medication_write',
+      where: 'id = ? AND payload IS NOT NULL',
+      whereArgs: [id],
+    );
+    if (pending.isNotEmpty) throw const ResourceConflict();
+    await tx.insert('medication_write', {
+      'id': id,
+      'name': name,
+      'intent': intent,
+      'payload': payload,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  });
+
+  Future<void> completeMedicationWrite(String id, String intent) async {
+    await _db.update(
+      'medication_write',
+      {'payload': null},
+      where: 'id = ? AND intent = ?',
+      whereArgs: [id, intent],
+    );
+  }
+
+  Future<void> discardMedicationWrite(String id, String intent) async {
+    await _db.delete(
+      'medication_write',
+      where: 'id = ? AND intent = ?',
+      whereArgs: [id, intent],
+    );
+  }
 
   Future<void> saveCalendars(
     List<CalendarInfo> calendars, {

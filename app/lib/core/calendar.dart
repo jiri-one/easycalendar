@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'icalendar.dart';
+import 'medication_metadata.dart';
 
 class Account {
   const Account({
@@ -150,7 +151,7 @@ class CalendarSnapshot {
   final List<CalendarResource> resources;
 }
 
-enum EventKind { event, birthday }
+enum EventKind { event, birthday, medication }
 
 // Other clients file birthdays under this category, and the birth year has no standard property.
 const birthdayCategory = 'Birthday';
@@ -159,14 +160,17 @@ const birthYearProperty = 'X-EASYCALENDAR-BIRTH-YEAR';
 bool isBirthdayCategory(String value) =>
     const {'birthday', 'narozeniny'}.contains(value.trim().toLowerCase());
 
-EventKind eventKindOf(IcalComponent event) =>
-    event
-        .properties('CATEGORIES')
-        .any(
-          (property) => icalTextList(property.rawValue).any(isBirthdayCategory),
-        )
-    ? EventKind.birthday
-    : EventKind.event;
+EventKind eventKindOf(IcalComponent event) {
+  if (medicationIdOf(event) != null) return EventKind.medication;
+  return event
+          .properties('CATEGORIES')
+          .any(
+            (property) =>
+                icalTextList(property.rawValue).any(isBirthdayCategory),
+          )
+      ? EventKind.birthday
+      : EventKind.event;
+}
 
 int? birthYearOf(IcalComponent event) {
   final year = int.tryParse(

@@ -55,6 +55,7 @@ class EventIndex {
 
   final tz.Location zone;
   final CalendarSnapshot _snapshot;
+  CalendarSnapshot get snapshot => _snapshot;
   late final List<_Series> _series;
   final _token = Capability();
   var _inWorker = false;
