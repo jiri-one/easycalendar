@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:timezone/timezone.dart' as tz;
+
 import 'calendar.dart';
 import 'calendar_time.dart';
 import 'icalendar.dart';
@@ -10,7 +12,49 @@ const medicationIdProperty = 'X-EASYCALENDAR-MEDICATION-ID';
 const medicationPlanProperty = 'X-EASYCALENDAR-MEDICATION-PLAN';
 const medicationDoseProperty = 'X-EASYCALENDAR-MEDICATION-DOSE';
 const medicationWriteProperty = 'X-EASYCALENDAR-MEDICATION-WRITE-ID';
+const medicationTakenProperty = 'X-EASYCALENDAR-MEDICATION-TAKEN';
 const medicationCallMarker = 'call';
+
+enum MedicationDoseProblem implements Exception {
+  notDose,
+  futureDay,
+  recurrenceId,
+}
+
+class TakenDoseAtCutoff implements Exception {
+  const TakenDoseAtCutoff(this.title, this.wallTime);
+
+  final String title;
+  final DateTime wallTime;
+}
+
+extension MedicationDoseEvent on CalendarEvent {
+  bool get doseTaken => _doseRecord?.property(medicationTakenProperty) != null;
+
+  DateTime? get doseTakenAt {
+    final raw = _doseRecord?.property(medicationTakenProperty)?.rawValue;
+    if (raw == null || !RegExp(r'^\d{8}T\d{6}Z$').hasMatch(raw)) return null;
+    try {
+      return IcalDate.parse(raw, tz.UTC).instant()?.toUtc();
+    } on FormatException {
+      return null;
+    }
+  }
+
+  IcalComponent? get _doseRecord {
+    final source = this.source;
+    if (source == null ||
+        !isMedicationDose(source.master) ||
+        source.recurring && identical(source.master, source.component)) {
+      return null;
+    }
+    return source.component;
+  }
+}
+
+bool isMedicationDose(IcalComponent master) =>
+    medicationIdOf(master)?.isNotEmpty == true &&
+    MedicationDetail.read(master) != null;
 
 bool isMedicationCategory(String value) =>
     const {'medication', 'lék'}.contains(value.trim().toLowerCase());

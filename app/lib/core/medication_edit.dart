@@ -21,6 +21,13 @@ class MedicationRecord {
   final MedicationState state;
   final MedicationDetail? dose;
 
+  EventResource _eventResource(CalendarResource fresh, DateTime anchor) =>
+      EventResource(
+        fresh,
+        EventSource(resource, master, master, anchor),
+        state.plan.zone,
+      );
+
   String? endAt(
     CalendarResource fresh,
     DateTime cutoff,
@@ -33,11 +40,7 @@ class MedicationRecord {
         : cutoff.add(
             Duration(microseconds: Duration.microsecondsPerSecond - fraction),
           );
-    return EventResource(
-      fresh,
-      EventSource(resource, master, master, boundary),
-      state.plan.zone,
-    ).endMedicationAt(now, plan: plan);
+    return _eventResource(fresh, boundary).endMedicationAt(now, plan: plan);
   }
 }
 
@@ -110,27 +113,76 @@ class MedicationHistory {
 
   DateTime? _lastCutoff;
   MedicationUsage? _lastUsage;
+  DateTime? _overviewAt;
+  MedicationDoseOverview? _overview;
+
+  late final _doses = records.where((record) => record.dose != null).toList();
+  late final _details = {
+    for (final item in _doses) item.resource.href: item.dose!,
+  };
+  late final _doseIndex = EventIndex(
+    CalendarSnapshot([
+      for (final href in _doses.map((item) => item.resource.calendar).toSet())
+        CalendarInfo(href: href, name: ''),
+    ], _doses.map((item) => item.resource).toList()),
+    state.plan.zone,
+  );
+
+  Iterable<CalendarEvent> _dosesThrough(DateTime at) {
+    final window = _doseIndex.window(
+      DateTime.utc(1),
+      shiftDays(wallIn(at, state.plan.zone), 1),
+    );
+    if (window.truncated) throw MedicationProblem.tooLong;
+    return window.events.where(
+      (event) => !event.cancelled && !event.start.isAfter(at),
+    );
+  }
+
+  MedicationDoseOverview doseOverview(DateTime at) {
+    if (_overviewAt == at) return _overview!;
+    final packNumbers = state.plan.packNumbers;
+    final counts = <int, ({int due, int taken})>{
+      for (final pack in packNumbers) pack: (due: 0, taken: 0),
+    };
+    final missing = <CalendarEvent>[];
+    var omitted = 0;
+    for (final event in _dosesThrough(at).toList().reversed) {
+      final dose = _details[event.source!.resource.href]!;
+      final pack = dose.pack < packNumbers.length
+          ? packNumbers[dose.pack]
+          : dose.physicalPack ?? dose.pack;
+      final count = counts[pack] ?? (due: 0, taken: 0);
+      final taken = event.doseTaken;
+      counts[pack] = (due: count.due + 1, taken: count.taken + (taken ? 1 : 0));
+      if (!taken) {
+        if (missing.length < 10) {
+          missing.add(event);
+        } else {
+          omitted++;
+        }
+      }
+    }
+    _overviewAt = at;
+    return _overview = (packs: counts, missing: missing, more: omitted);
+  }
+
+  void checkTakenCutoff(DateTime cutoff) {
+    for (final record in _doses) {
+      if (!record.resource.raw.toUpperCase().contains(
+        medicationTakenProperty,
+      )) {
+        continue;
+      }
+      record
+          ._eventResource(record.resource, cutoff)
+          .checkMedicationCutoff(cutoff);
+    }
+  }
 
   MedicationUsage usageBefore(DateTime cutoff) {
     if (_lastCutoff == cutoff) return _lastUsage!;
     final zone = state.plan.zone;
-    final doses = [
-      for (final record in records)
-        if (record.dose != null) record,
-    ];
-    final index = EventIndex(
-      CalendarSnapshot([
-        for (final href in doses.map((item) => item.resource.calendar).toSet())
-          CalendarInfo(href: href, name: ''),
-      ], doses.map((item) => item.resource).toList()),
-      zone,
-    );
-    final window = index.window(
-      DateTime.utc(1),
-      shiftDays(wallIn(cutoff, zone), 1),
-    );
-    if (window.truncated) throw MedicationProblem.tooLong;
-    final details = {for (final item in doses) item.resource.href: item.dose!};
     final used = <int, int>{};
     DateTime? last;
     void consume(int pack, int hundredths) => used.update(
@@ -138,10 +190,10 @@ class MedicationHistory {
       (before) => before + hundredths,
       ifAbsent: () => hundredths,
     );
-    for (final event in window.events) {
-      if (event.cancelled || !event.start.isBefore(cutoff)) continue;
+    for (final event in _dosesThrough(cutoff)) {
+      if (!event.start.isBefore(cutoff)) continue;
       if (event.allDay) throw const UnsupportedEventEdit();
-      final dose = details[event.source!.resource.href]!;
+      final dose = _details[event.source!.resource.href]!;
       final next = medicationHundredths(dose.fromNext);
       consume(dose.pack, medicationHundredths(dose.units) - next);
       if (dose.laterUnits.isNotEmpty) {
@@ -169,6 +221,12 @@ class MedicationHistory {
   }
 }
 
+typedef MedicationDoseOverview = ({
+  Map<int, ({int due, int taken})> packs,
+  List<CalendarEvent> missing,
+  int more,
+});
+
 class MedicationChange {
   const MedicationChange({
     required this.calendar,
@@ -195,6 +253,7 @@ class MedicationChange {
     MedicationHistory? history,
     DateTime? cutoff,
   }) {
+    if (cutoff != null) history?.checkTakenCutoff(cutoff);
     final schedule = preview.schedule;
     final oldCall = history?.state.call;
     final oldCallRemains =
@@ -242,6 +301,7 @@ class MedicationChange {
     bool deleteWhole = false,
   }) {
     if (deleteWhole) cutoff = DateTime.utc(1);
+    history.checkTakenCutoff(cutoff);
     final old = history.state;
     return MedicationChange(
       calendar: history.calendar,

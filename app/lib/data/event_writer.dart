@@ -205,6 +205,20 @@ class WriteHistory {
   }
 }
 
+class MedicationDoseUndo {
+  const MedicationDoseUndo._(
+    this._source,
+    this._before,
+    this._after,
+    this.saved,
+  );
+
+  final EventSource _source;
+  final EventResource _before;
+  final EventResource _after;
+  final CalendarResource saved;
+}
+
 class EventWriter {
   EventWriter(
     this.cache,
@@ -232,6 +246,78 @@ class EventWriter {
         newCalendarEvent(draft, uid, now(), zone).serialize(),
       ),
     );
+  }
+
+  Future<MedicationDoseUndo?> setMedicationDoseTaken(
+    EventSource source,
+    bool taken,
+  ) async {
+    final stamp = now();
+    return _writeDose(
+      source,
+      EventResource(source.resource, source, zone),
+      (latest) => latest.setMedicationDoseTaken(taken, stamp),
+    );
+  }
+
+  Future<void> undoMedicationDose(MedicationDoseUndo undo) async {
+    await _writeDose(
+      undo._source,
+      undo._after,
+      (latest) => latest.restoreMedicationDose(undo._before),
+    );
+  }
+
+  Future<MedicationDoseUndo?> _writeDose(
+    EventSource source,
+    EventResource baseline,
+    String Function(EventResource) change,
+  ) async {
+    final calendar = source.resource.calendar;
+    final href = source.resource.href;
+    await _writable(calendar);
+    for (var attempt = 0; ; attempt++) {
+      final CalendarResource fresh;
+      try {
+        fresh = await _fresh(source);
+      } on EventMissing {
+        if (attempt != 0) throw const ResourceConflict();
+        rethrow;
+      }
+      final latest = EventResource(fresh, source, zone);
+      if (baseline.medicationDoseConflicts(latest)) {
+        throw const ResourceConflict();
+      }
+      final raw = change(latest);
+      if (raw == fresh.raw) return null;
+      final (String?, List<int>)? written;
+      try {
+        written = await _replace(fresh, raw);
+      } on ResourceConflict {
+        if (attempt == 1) rethrow;
+        continue;
+      } on Exception catch (error) {
+        if (_uncertain(error)) throw const PartialCalendarWrite();
+        rethrow;
+      }
+      history.record(href, fresh.etag, written?.$1);
+      final saved = await _refresh(calendar, href, written: written);
+      if (saved == null) throw const PartialCalendarWrite();
+      final after = saved.etag == written?.$1
+          ? saved
+          : CalendarResource(
+              calendar: calendar,
+              href: href,
+              etag: '',
+              raw: raw,
+            );
+      return MedicationDoseUndo._(
+        source,
+        latest,
+        EventResource(after, source, zone),
+        saved,
+      );
+    }
   }
 
   Future<void> saveMedication(
@@ -948,7 +1034,7 @@ class EventWriter {
     return calendar.replace(pathSegments: [...parts, '$uid.ics'], query: null);
   }
 
-  Future<void> _refresh(
+  Future<CalendarResource?> _refresh(
     Uri calendar,
     Uri href, {
     required (String?, List<int>)? written,
@@ -970,6 +1056,7 @@ class EventWriter {
         ResourcePrecondition.existing(saved);
       }
       await cache.applyWrite(calendar, {href: saved});
+      return saved;
     } catch (_) {
       throw const PartialCalendarWrite();
     }

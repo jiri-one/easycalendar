@@ -1,5 +1,6 @@
 import 'package:intl/intl.dart';
 
+import 'medication_metadata.dart';
 import 'medication_plan.dart';
 
 class MedicationText {
@@ -18,6 +19,32 @@ class MedicationText {
 
   String moment(DateTime at) =>
       '${_weekday.format(at)} ${_date.format(at)} ${_clock.format(at)}';
+
+  String takenCutoff(TakenDoseAtCutoff error) {
+    final dose = '${error.title} (${moment(error.wallTime)})';
+    return _czech
+        ? 'Dávka $dose je zaznamenaná jako vzatá. Zvolte pozdější začátek změny nebo nejdřív zrušte záznam.'
+        : 'Dose $dose is recorded as taken. Choose a later start for the change or clear the record first.';
+  }
+
+  String doseProblem(MedicationDoseProblem error) => switch (error) {
+    MedicationDoseProblem.notDose =>
+      _czech
+          ? 'Záznam lze změnit jen u plánované dávky léku.'
+          : 'Only a scheduled medication dose can have a taken record.',
+    MedicationDoseProblem.futureDay =>
+      _czech
+          ? 'Záznam lze změnit u dnešní nebo dřívější dávky v časovém pásmu plánu.'
+          : 'The record can be changed for doses today or earlier in the plan’s time zone.',
+    MedicationDoseProblem.recurrenceId =>
+      _czech
+          ? 'Zadejte recurrenceId u opakované dávky a vynechte ho u jednorázové dávky.'
+          : 'Pass recurrenceId for a recurring dose and omit it for a single dose.',
+  };
+
+  String genericPlanGuard(String id) => _czech
+      ? 'Pro plán $id použijte medication_plan_get, medication_plan_save nebo medication_plan_end. Pro záznam dávky použijte medication_dose_taken. Běžné nástroje mohou přesunout či smazat jednu dávku nebo smazat připomínku k zavolání.'
+      : 'Use medication_plan_get, medication_plan_save or medication_plan_end for $id. Use medication_dose_taken to record a dose. Generic event tools can move or delete one dose, or delete the call reminder.';
 
   String unitLabel(MedicationPlan plan, num count) => switch (plan.unitPreset) {
     final preset? => unit(preset, count),

@@ -505,8 +505,156 @@ class EventResource {
       master.property('RRULE') != null ||
       master.property('RDATE') != null;
 
+  bool medicationDoseConflicts(EventResource latest) =>
+      _recurring != latest._recurring ||
+      master.serialize() != latest.master.serialize() ||
+      occurrence?.serialize() != latest.occurrence?.serialize();
+
+  String setMedicationDoseTaken(bool taken, DateTime now) {
+    final plan = MedicationState.read(master)?.plan;
+    final target = occurrence ?? master;
+    final status = target.property('STATUS') ?? master.property('STATUS');
+    if (plan == null ||
+        !isMedicationDose(master) ||
+        date.allDay ||
+        status?.rawValue.toUpperCase() == 'CANCELLED') {
+      throw MedicationDoseProblem.notDose;
+    }
+    _checkRanges();
+    _checkAnchor();
+    if (occurrence == null &&
+        _zones.lists(master.properties('EXDATE'), anchor, local)) {
+      throw const ResourceConflict();
+    }
+    if (dayOf(wallIn(_doseStart(target, anchor), plan.zone))
+        .isAfter(dayOf(wallIn(now, plan.zone)))) {
+      throw MedicationDoseProblem.futureDay;
+    }
+    final recorded =
+        (!_recurring || occurrence != null) &&
+        target.property(medicationTakenProperty) != null;
+    if (taken == recorded) return document.serialize();
+
+    final node = !_recurring ? master : occurrence ?? _doseOverrideTemplate();
+    final title = node.property('SUMMARY') ?? master.property('SUMMARY');
+    final rawTitle = title?.rawValue ?? '';
+    const prefix = '✓ ';
+    if (taken) {
+      final marked = _withoutDoseAlarms(node)
+          .setting(
+            medicationTakenProperty,
+            icalDateValue(now.toUtc(), utc: true),
+          )
+          .setting(
+            'SUMMARY',
+            rawTitle.startsWith(prefix) ? rawTitle : '$prefix$rawTitle',
+            header: title?.header,
+          );
+      return _replaceDose(marked);
+    }
+    var unmarked = node.withChildren([
+      for (final child in node.children)
+        if (child is! IcalProperty || child.name != medicationTakenProperty)
+          child,
+    ]);
+    if (rawTitle.startsWith(prefix)) {
+      final plain = rawTitle.substring(prefix.length);
+      unmarked = unmarked.setting(
+        'SUMMARY',
+        plain.isEmpty && _recurring && master.property('SUMMARY') == null
+            ? null
+            : plain,
+      );
+    }
+    if (_recurring) {
+      if (_produces(master, anchor) &&
+          !_zones.lists(master.properties('EXDATE'), anchor, local) &&
+          _doseContents(unmarked) == _doseContents(_doseOverrideTemplate())) {
+        return _replaceDose(null);
+      }
+      unmarked = _withoutDoseAlarms(unmarked)
+          .adding(master.components('VALARM'));
+    } else if (plan.doseAlarm && unmarked.components('VALARM').isEmpty) {
+      unmarked = unmarked.adding([
+        const EventAlarm.before(Duration.zero)
+            .component(unmarked.property('SUMMARY')?.text ?? ''),
+      ]);
+    }
+    return _replaceDose(unmarked);
+  }
+
+  String restoreMedicationDose(EventResource before) =>
+      _replaceDose(_recurring ? before.occurrence : before.master);
+
+  DateTime _doseStart(IcalComponent node, DateTime id) {
+    if (node.property('DTSTART') case final start?
+        when !identical(node, master)) {
+      return _zones.date(start, local).instant()!;
+    }
+    return id;
+  }
+
+  IcalComponent _doseOverrideTemplate() {
+    final times = _timesAt(_pivot, useRdate: true);
+    final node = _anchorProperty(_withoutRecurrence(master), 'RECURRENCE-ID');
+    return _end(_start(node, times), times, local, zones: _zones);
+  }
+
+  static IcalComponent _withoutDoseAlarms(IcalComponent node) =>
+      node.withChildren([
+        for (final child in node.children)
+          if (child is! IcalComponent || child.name != 'VALARM') child,
+      ]);
+
+  static String _doseContents(IcalComponent node) {
+    // A plan rewrite can refresh the master's metadata while keeping its past overrides.
+    const seriesMetadata = {
+      'DTSTAMP',
+      'LAST-MODIFIED',
+      'SEQUENCE',
+      medicationPlanProperty,
+      medicationWriteProperty,
+    };
+    final parts = [
+      for (final child in _withoutDoseAlarms(node).children)
+        switch (child) {
+          IcalProperty(:final name) when seriesMetadata.contains(name) => '',
+          IcalProperty(:final header, :final rawValue) => '$header:$rawValue',
+          _ => child.serialize(),
+        },
+    ].where((part) => part.isNotEmpty).toList()..sort();
+    return parts.join('\u0000');
+  }
+
+  String _replaceDose(IcalComponent? node) {
+    final existing = _recurring ? occurrence : master;
+    return _serialize(
+      root.withChildren([
+        for (final child in root.children)
+          if (identical(child, existing)) ?node else child,
+        if (existing == null) ?node,
+      ]),
+    );
+  }
+
+  void checkMedicationCutoff(DateTime cutoff) {
+    if (!isMedicationDose(master)) return;
+    for (final (id, node)
+        in _recurring ? overrides : [(date.instant()!, master)]) {
+      if (node.property(medicationTakenProperty) == null) continue;
+      final at = _doseStart(node, id);
+      if (!at.isBefore(cutoff)) {
+        throw TakenDoseAtCutoff(
+          (node.property('SUMMARY') ?? master.property('SUMMARY'))?.text ?? '',
+          wallIn(at, local),
+        );
+      }
+    }
+  }
+
   String? endMedicationAt(DateTime now, {String? plan}) {
     _checkRanges();
+    checkMedicationCutoff(anchor);
     final start = date.instant()!;
     final zoneId = master.property('DTSTART')?.parameter('TZID');
     if (date.allDay ||
@@ -1021,14 +1169,7 @@ class EventResource {
         ]),
       );
     }
-    var node =
-        occurrence ??
-        master.withChildren([
-          for (final child in master.children)
-            if (child is! IcalProperty ||
-                !['RRULE', 'EXDATE', 'RDATE', 'EXRULE'].contains(child.name))
-              child,
-        ]);
+    var node = occurrence ?? _withoutRecurrence(master);
     final base = timingBaseline ?? this;
     final times = occurrence == null
         ? base._seriesTimes(base._pivot, patch, useRdate: true)
@@ -1055,6 +1196,19 @@ class EventResource {
       ]),
     );
   }
+
+  static IcalComponent _withoutRecurrence(IcalComponent node) =>
+      node.withChildren([
+        for (final child in node.children)
+          if (child is! IcalProperty ||
+              !const {
+                'RRULE',
+                'EXDATE',
+                'RDATE',
+                'EXRULE',
+              }.contains(child.name))
+            child,
+      ]);
 
   ({String? original, String? next}) _following(
     EventPatch? patch,

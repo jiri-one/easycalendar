@@ -1,0 +1,301 @@
+import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/event_edit.dart';
+import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_mutation.dart';
+import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
+import 'package:easycalendar/core/medication_plan.dart';
+import 'package:easycalendar/core/medication_text.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:timezone/data/latest_all.dart' as zones;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'support/medication.dart';
+
+CalendarSnapshot snapshot(List<CalendarResource> resources) =>
+    CalendarSnapshot([medicationCalendar], resources);
+
+CalendarResource withRaw(CalendarResource resource, String raw) =>
+    CalendarResource(
+      calendar: resource.calendar,
+      href: resource.href,
+      etag: resource.etag,
+      raw: raw,
+    );
+
+List<CalendarEvent> doses(List<CalendarResource> resources) =>
+    EventIndex(snapshot(resources), tz.getLocation('Europe/Prague'))
+        .window(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 29))
+        .events
+        .where((event) => isMedicationDose(event.source!.master))
+        .toList();
+
+EventResource resourceFor(CalendarEvent event) {
+  final source = event.source!;
+  return EventResource(
+    source.resource,
+    source,
+    tz.getLocation('Europe/Prague'),
+  );
+}
+
+CalendarResource record(
+  CalendarEvent event,
+  DateTime now, {
+  bool taken = true,
+}) => withRaw(
+  event.source!.resource,
+  resourceFor(event).setMedicationDoseTaken(taken, now),
+);
+
+void main() {
+  setUpAll(zones.initializeTimeZones);
+  setUpAll(initializeDateFormatting);
+
+  test(
+    'recurring record is an override and an unmark removes just that override',
+    () {
+      final seed = doses(medicationResources(medicationChange(isoprinosin())))
+          .first;
+      final original = seed.source!.resource;
+      final marked = record(seed, medicationNow);
+      final event = doses([marked]).first;
+      expect(event.doseTaken, isTrue);
+      expect(event.doseTakenAt, medicationNow);
+      expect(event.title, '✓ Isoprinosin 2 tbl');
+      final source = event.source!;
+      expect(source.master.serialize(), seed.source!.master.serialize());
+      expect(
+        source.component.property(medicationTakenProperty)?.rawValue,
+        '20261202T180000Z',
+      );
+      expect(
+        source.component.property('RECURRENCE-ID')?.rawValue,
+        '20261202T190000',
+      );
+      expect(source.component.property('RRULE'), isNull);
+      expect(source.component.components('VALARM'), isEmpty);
+      expect(
+        source.component.property(medicationPlanProperty)?.rawValue,
+        source.master.property(medicationPlanProperty)?.rawValue,
+      );
+      expect(
+        record(event, medicationNow.add(const Duration(minutes: 5))).raw,
+        marked.raw,
+      );
+      expect(record(event, medicationNow, taken: false).raw, original.raw);
+    },
+  );
+
+  test('single dose retains unknown data and gets the planner alarm back', () {
+    for (final alarm in [true, false]) {
+      final original = medicationResources(
+        medicationChange(
+          isoprinosin(
+            packs: const [
+              MedicationPack(2, 2, [1140]),
+            ],
+            doseAlarm: alarm,
+            callLead: null,
+          ),
+        ),
+      ).single;
+      final raw = original.raw.replaceFirst(
+        'SUMMARY:Isoprinosin',
+        'X-UNKNOWN;LANGUAGE=cs:value\r\nSUMMARY:✓ Isoprinosin',
+      );
+      final event = doses([withRaw(original, raw)]).single;
+      expect(event.doseTaken, isFalse);
+      final marked = doses([record(event, medicationNow)]).single;
+      expect(marked.title, '✓ Isoprinosin 2 tbl');
+      expect(marked.source!.component.components('VALARM'), isEmpty);
+      expect(marked.source!.recurring, isFalse);
+      final unmarked = doses([record(marked, medicationNow, taken: false)])
+          .single;
+      expect(unmarked.title, 'Isoprinosin 2 tbl');
+      expect(unmarked.doseTaken, isFalse);
+      expect(
+        unmarked.source!.component.property('X-UNKNOWN')?.header,
+        'X-UNKNOWN;LANGUAGE=cs',
+      );
+      expect(
+        unmarked.source!.component
+            .components('VALARM')
+            .map((node) => node.property('TRIGGER')?.rawValue),
+        alarm ? ['PT0S'] : [],
+      );
+    }
+  });
+
+  test('a moved occurrence keeps its time and custom data, with master alarms on unmark', () {
+    final event = doses(medicationResources(medicationChange(isoprinosin())))
+        .first;
+    final original = event.source!.resource;
+    final before = EventDraft.forEvent(event, isoprinosin().zone);
+    final after = before.withTimes(
+      EventTimes(
+        DateTime.utc(2026, 12, 2, 20),
+        DateTime.utc(2026, 12, 2, 20, 30),
+        allDay: false,
+        tzid: 'Europe/Prague',
+      ),
+    );
+    final moved = resourceFor(event)
+        .mutate(EventPatch(before, after), EditScope.only, medicationNow)
+        .original!;
+    final movedEvent = doses([
+      withRaw(
+        original,
+        moved.replaceFirst(
+          'RECURRENCE-ID;',
+          'X-THIRD-PARTY:value\r\nRECURRENCE-ID;',
+        ),
+      ),
+    ]).first;
+    final marked = doses([record(movedEvent, medicationNow)]).first;
+    final cleared = doses([record(marked, medicationNow, taken: false)]).first;
+    expect(marked.start, movedEvent.start);
+    expect(cleared.start, movedEvent.start);
+    expect(cleared.source!.anchor, event.source!.anchor);
+    expect(cleared.source!.component.property('X-THIRD-PARTY')?.text, 'value');
+    expect(
+      cleared.source!.component.components('VALARM').single.serialize(),
+      cleared.source!.master.components('VALARM').single.serialize(),
+    );
+  });
+
+  test('only doses today or earlier in their own zone qualify', () {
+    final plan = isoprinosin();
+    final items = medicationResources(medicationChange(plan));
+    final events = EventIndex(
+      snapshot(items),
+      tz.UTC,
+    ).window(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 29)).events;
+    final call = events.singleWhere(
+      (event) => !isMedicationDose(event.source!.master),
+    );
+    final ordinary = withRaw(
+      items.first,
+      items.first.raw.replaceAll(medicationIdProperty, 'X-UNKNOWN-ID'),
+    );
+    final plain = EventIndex(snapshot([ordinary]), tz.UTC)
+        .window(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 29))
+        .events
+        .first;
+    for (final event in [call, plain]) {
+      expect(
+        () => record(event, medicationNow),
+        throwsA(MedicationDoseProblem.notDose),
+      );
+    }
+    final nextDayDose = doses(items)[1];
+    expect(
+      () => record(nextDayDose, medicationNow),
+      throwsA(MedicationDoseProblem.futureDay),
+    );
+    expect(record(nextDayDose, DateTime.utc(2026, 12, 2, 23)), isNotNull);
+  });
+
+  test(
+    'plan save and end keep earlier records and reject an inclusive cutoff',
+    () {
+      final plan = isoprinosin();
+      final change = medicationChange(plan);
+      final original = medicationResources(change);
+      final event = doses(original).first;
+      final marked = record(event, medicationNow);
+      final resources = [
+        for (final item in original) item.href == marked.href ? marked : item,
+      ];
+      final history = MedicationHistory.find(
+        snapshot(resources),
+        change.state.id,
+      )!;
+      final unmarked = MedicationHistory.find(
+        snapshot(original),
+        change.state.id,
+      )!;
+      final cutoff = event.start.add(const Duration(hours: 1));
+      expect(
+        history.usageBefore(cutoff).units,
+        unmarked.usageBefore(cutoff).units,
+      );
+      final text = MedicationText('en', 'en');
+      MedicationChange save(DateTime at) => MedicationChange.save(
+        plan,
+        medicationCalendar.href,
+        previewMedication(
+          plan,
+          usage: history.usageBefore(at),
+          now: medicationNow,
+          cutoff: at,
+        ),
+        text,
+        id: change.state.id,
+        history: history,
+        cutoff: at,
+      );
+      expect(() => save(event.start), throwsA(isA<TakenDoseAtCutoff>()));
+      expect(
+        () => MedicationChange.end(history, event.start),
+        throwsA(isA<TakenDoseAtCutoff>()),
+      );
+      final saved = save(cutoff);
+      final ended = MedicationChange.end(history, cutoff);
+      for (final edit in [saved, ended]) {
+        final revised = [
+          for (final record in history.records)
+            if (record.endAt(
+                  record.resource,
+                  edit.cutoff!,
+                  medicationNow,
+                  plan: edit.state.encode(),
+                )
+                case final raw?)
+              withRaw(record.resource, raw),
+        ];
+        final entries = doses(revised);
+        final kept = entries.single;
+        expect(kept.doseTakenAt, medicationNow);
+        final cleared = record(kept, medicationNow, taken: false);
+        expect(
+          cleared.parse().calendars.single.components('VEVENT'),
+          hasLength(1),
+        );
+      }
+    },
+  );
+
+  test('overview groups continuing entries, includes finished packs and caps misses', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(50, 2, [420, 720, 1140]),
+        MedicationPack(50, 1, [420, 720, 1140], continuesPreviousPack: true),
+        MedicationPack(3, 1, [420, 720, 1140]),
+      ],
+    );
+    final change = medicationChange(plan);
+    final original = medicationResources(change);
+    final now = DateTime.utc(2026, 12, 28, 8);
+    final events = doses(original);
+    final selected = [events.first, events[25]];
+    final marks = {
+      for (final event in selected)
+        event.source!.resource.href: record(event, now),
+    };
+    final history = MedicationHistory.find(
+      snapshot([for (final item in original) marks[item.href] ?? item]),
+      change.state.id,
+    )!;
+    final results = history.doseOverview(now);
+    expect(results.packs, {0: (due: 75, taken: 2), 1: (due: 2, taken: 0)});
+    expect(results.missing, hasLength(10));
+    expect(results.missing.first.start.toUtc(), DateTime.utc(2026, 12, 28, 6));
+    expect(
+      results.missing.first.start.isAfter(results.missing.last.start),
+      isTrue,
+    );
+    expect(results.more, 65);
+  });
+}
