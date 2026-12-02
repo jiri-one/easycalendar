@@ -92,6 +92,30 @@ The launcher builds from the local Git `HEAD` and reuses the release when its bu
 
 The launcher needs Python 3.10+, Git and the Linux build dependencies above. Set `EASYCALENDAR_FLUTTER_BIN` if Flutter is outside the launcher’s search paths. If CMake or Ninja is missing from `PATH`, it looks in `~/Android/Sdk/cmake`. Install `desktop-file-utils` for desktop entry validation and registration, and `libnotify` for build notifications.
 
+## AI agents
+
+EasyCalendar MCP lets a local agent search and edit events, work with recurring occurrences and reminders, answer invitations, manage calendars, import or export `.ics` files, and sync. It uses the configured EasyCalendar account and the unlocked desktop keyring. An open window updates automatically. The server also works while the window is closed.
+
+Each write returns a `changeId`. Use `changes_list` to find previous writes and `change_undo` to restore one tool call, including a split series or a multi-event import. Undo checks the affected versions before writing. A created calendar with items is kept. Removing an empty calendar requires safe conditional collection deletion, which DAViCal Go does not provide. A delivered invitation reply stays with the organizer. Undo restores the calendar copy and offers to send a new reply.
+
+From the repository root, build and install the launcher:
+
+```sh
+./scripts/linux_mcp.py --install
+claude mcp add --scope user --transport stdio easycalendar -- "$HOME/.local/bin/easycalendar-mcp"
+```
+
+For Codex, add this to `~/.codex/config.toml` with the absolute path for your account:
+
+```toml
+[mcp_servers.easycalendar]
+command = "/home/you/.local/bin/easycalendar-mcp"
+env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ"]
+startup_timeout_sec = 120
+```
+
+The launcher builds the Dart executable from committed Git inputs on demand and keeps the last working build. Installation creates the command symlink. Start the agent in the same Linux session as EasyCalendar.
+
 ## Test
 
 Run the launcher tests from the repository root with `python3 -B -m unittest discover -s scripts`.
@@ -107,6 +131,8 @@ flutter test
 ```
 
 The integration tests use rootless Podman and synthetic accounts at `127.0.0.1:18142`. Set `ENABLE_SCHEDULING=true` for both the server startup and integration test commands to exercise implicit DAViCal delivery. After starting the server, run `./integration_test_server/server.sh proxy` and set `EASYCALENDAR_CADDY=true` for the integration tests to include Caddy compression. Run the script with `reset` to recreate its database. The SMTP tests require Python 3 and OpenSSL and use a loopback sink.
+
+The MCP tests use a private D-Bus session and a GNOME Keyring with synthetic credentials. Build the stdio server with `dart build cli -t bin/easycalendar_mcp.dart` and set `EASYCALENDAR_MCP_TEST_BIN` to the absolute path of the resulting executable. Set `EASYCALENDAR_MCP_TEST_DESKTOP` to the Linux desktop executable to include the live-window test, which also needs Xvfb, ImageMagick and the XTest library. The isolated keyring setup uses Python GObject bindings for libsecret.
 
 Widget tests run headlessly with Liberation Sans from `/usr/share/fonts/liberation`. Set `--dart-define=EASYCALENDAR_FONT_DIR=/path/to/fonts` if the font is installed elsewhere. To save PNGs, pass `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots` to `flutter test`.
 

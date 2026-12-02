@@ -92,6 +92,30 @@ Spouštěč sestavuje z místního Git `HEAD` a znovu použije hotové vydání,
 
 Spouštěč potřebuje Python 3.10+, Git a závislosti pro sestavení na Linuxu uvedené výše. Pokud je Flutter mimo cesty, kde ho spouštěč hledá, nastavte `EASYCALENDAR_FLUTTER_BIN`. Když v `PATH` chybí CMake nebo Ninja, hledá je v `~/Android/Sdk/cmake`. Pro kontrolu a registraci desktopového záznamu nainstalujte `desktop-file-utils`, pro oznámení o sestavení `libnotify`.
 
+## Agenti AI
+
+EasyCalendar MCP umožňuje místnímu agentovi hledat a upravovat události včetně jednotlivých výskytů a připomenutí, odpovídat na pozvánky, spravovat kalendáře, importovat či exportovat soubory `.ics` a synchronizovat. Používá účet nastavený v EasyCalendaru a odemčenou systémovou klíčenku. Otevřené okno se aktualizuje automaticky. Server funguje i při zavřeném okně.
+
+Každý zápis vrací `changeId`. Předchozí zápisy najdete přes `changes_list` a pomocí `change_undo` můžete vrátit celé volání včetně rozdělení série nebo importu více událostí. Před zápisem se ověří verze dotčených položek. Vytvořený kalendář s položkami zůstane zachován. Odstranění prázdného kalendáře vyžaduje bezpečné podmíněné mazání kolekce, které DAViCal Go neposkytuje. Doručená odpověď na pozvánku zůstává organizátorovi. Vrácení obnoví kopii v kalendáři a nabídne možnost odeslat novou odpověď.
+
+Z kořene repozitáře sestavte a nainstalujte spouštěč:
+
+```sh
+./scripts/linux_mcp.py --install
+claude mcp add --scope user --transport stdio easycalendar -- "$HOME/.local/bin/easycalendar-mcp"
+```
+
+Pro Codex přidejte do `~/.codex/config.toml` tento záznam s absolutní cestou ke svému spouštěči:
+
+```toml
+[mcp_servers.easycalendar]
+command = "/home/you/.local/bin/easycalendar-mcp"
+env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ"]
+startup_timeout_sec = 120
+```
+
+Spouštěč podle potřeby sestaví program v Dartu ze souborů uložených v Gitu a uchová poslední funkční verzi. Instalace vytvoří symbolický odkaz na spouštěč. Agenta spusťte ve stejné linuxové relaci jako EasyCalendar.
+
 ## Testy
 
 Testy spouštěče spustíte z kořene repozitáře příkazem `python3 -B -m unittest discover -s scripts`.
@@ -107,6 +131,8 @@ flutter test
 ```
 
 Integrační testy používají rootless Podman a syntetické účty na `127.0.0.1:18142`. Pro implicitní doručování v DAViCalu nastavte `ENABLE_SCHEDULING=true` při startu serveru i při integračních testech. Po startu serveru spusťte `./integration_test_server/server.sh proxy` a nastavte `EASYCALENDAR_CADDY=true`, aby integrační testy zahrnuly i kompresi přes Caddy. Parametr `reset` znovu vytvoří databázi skriptu. Testy SMTP potřebují Python 3 a OpenSSL a poštu zachytávají na loopbacku.
+
+Testy MCP používají vlastní relaci D-Bus a klíčenku GNOME se zkušebními údaji. Server sestavte příkazem `dart build cli -t bin/easycalendar_mcp.dart` a absolutní cestu ke spustitelnému souboru nastavte v `EASYCALENDAR_MCP_TEST_BIN`. Proměnná `EASYCALENDAR_MCP_TEST_DESKTOP` s cestou ke spustitelnému souboru desktopové aplikace zapne test otevřeného okna, který potřebuje Xvfb, ImageMagick a knihovnu XTest. Příprava izolované klíčenky používá vazby Pythonu na libsecret přes GObject.
 
 Widget testy běží bez obrazovky s písmem Liberation Sans z `/usr/share/fonts/liberation`. Pokud je písmo nainstalované jinde, nastavte `--dart-define=EASYCALENDAR_FONT_DIR=/cesta/k/pismum`. Pro uložení PNG předejte příkazu `flutter test` parametr `--dart-define=EASYCALENDAR_SCREENSHOTS=../.ai/screenshots`.
 
