@@ -9,6 +9,7 @@ import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
 import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
@@ -201,6 +202,39 @@ class _Server {
     return http.Response(xml.buildDocument().toXmlString(), 207);
   }
 }
+
+Future<(_Server, EventWriter, CalendarEvent)> _doseWriter() async {
+  final plan = isoprinosin();
+  final target = medicationResources(medicationChange(plan)).first;
+  final server = await _Server.withCache('');
+  final cache = server.writer.cache;
+  server.live[target.href] = (target.raw, target.etag);
+  await cache.saveCalendars([medicationCalendar]);
+  await cache.applyWrite(medicationCalendar.href, {target.href: target});
+  final writer = EventWriter(
+    cache,
+    server.client,
+    plan.zone,
+    now: () => medicationNow,
+  );
+  final event = EventIndex(
+    await cache.snapshot(),
+    plan.zone,
+  ).between(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 3)).single;
+  return (server, writer, event);
+}
+
+CalendarEvent _storedDose(CalendarResource resource, CalendarEvent event) =>
+    EventIndex(
+      CalendarSnapshot([medicationCalendar], [resource]),
+      isoprinosin().zone,
+    ).resourceEvent(event.source!.anchor)!;
+
+String _ack(String raw, String stamp) => raw.replaceFirst(
+  'BEGIN:VEVENT',
+  'BEGIN:VEVENT\r\nX-MOZ-LASTACK:$stamp\r\n'
+      'X-MOZ-SNOOZE-TIME-20261202T180000Z:$stamp\r\nX-MOZ-GENERATION:2',
+);
 
 void main() {
   setUpAll(zones.initializeTimeZones);
@@ -1104,4 +1138,151 @@ void main() {
       expect(response.serverFailure, status == '3.8' ? '3.8' : null);
     });
   }
+  test(
+    'dose PUT retries after 412 and uses the fresh Thunderbird master',
+    () async {
+      final (server, writer, event) = await _doseWriter();
+      final source = event.source!;
+      final href = source.resource.href;
+      final fresh = _ack(source.resource.raw, '20261202T175959Z')
+          .replaceFirst('SUMMARY:Isoprinosin', 'SUMMARY:Updated Isoprinosin')
+          .replaceFirst('TRIGGER:PT0S', 'TRIGGER:-PT5M');
+      var attempts = 0;
+      server.intercept = (request) {
+        if (request.method == 'PUT' && ++attempts == 1) {
+          server.live[href] = (fresh, '"remote"');
+          return http.Response('', 412);
+        }
+        return null;
+      };
+      final undo = (await writer.setMedicationDoseTaken(source, true))!;
+      expect(attempts, 2);
+      final saved = _storedDose(undo.saved, event);
+      expect(saved.doseTakenAt, medicationNow);
+      expect(saved.title, '✓ Updated Isoprinosin 2 tbl');
+      expect(undo.saved.raw, contains('X-MOZ-LASTACK:20261202T175959Z'));
+      await writer.undoMedicationDose(undo);
+      expect(server.live[href]!.$1, fresh);
+    },
+  );
+
+  test(
+    'Thunderbird acknowledgements allow recording, clear and undo of a clear',
+    () async {
+      final (server, writer, event) = await _doseWriter();
+      final source = event.source!;
+      final href = source.resource.href;
+      final changed = _ack(source.resource.raw, '20261202T175900Z');
+      server.live[href] = (changed, '"ack"');
+      final mark = (await writer.setMedicationDoseTaken(source, true))!;
+      final marked = _storedDose(mark.saved, event);
+      final newer = '20261202T180001Z';
+      server.live[href] = (
+        mark.saved.raw.replaceAll('20261202T175900Z', newer),
+        '"newer"',
+      );
+      final clear = (await writer.setMedicationDoseTaken(
+        marked.source!,
+        false,
+      ))!;
+      expect(clear.saved.raw, changed.replaceAll('20261202T175900Z', newer));
+      final latest = '20261202T180002Z';
+      server.live[href] = (
+        clear.saved.raw.replaceAll(newer, latest),
+        '"latest"',
+      );
+      await writer.undoMedicationDose(clear);
+      final restored = (await writer.cache.snapshot()).resources.single;
+      expect(_storedDose(restored, event).doseTakenAt, medicationNow);
+      expect(
+        restored
+            .parse()
+            .calendars
+            .single
+            .components('VEVENT')
+            .first
+            .property('X-MOZ-LASTACK')
+            ?.rawValue,
+        latest,
+      );
+    },
+  );
+
+  test(
+    'a dose schedule conflict refreshes the cache and a second mark works',
+    () async {
+      final (server, writer, event) = await _doseWriter();
+      final source = event.source!;
+      final fresh = source.resource.raw.replaceFirst(
+        'DURATION:PT30M',
+        'DURATION:PT20M',
+      );
+      expect(fresh, isNot(source.resource.raw));
+      server.live[source.resource.href] = (fresh, '"changed"');
+      await expectLater(
+        writer.setMedicationDoseTaken(source, true),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(server.mutations, isEmpty);
+      final stored = (await writer.cache.snapshot()).resources.single;
+      expect(stored.raw, fresh);
+      final current = _storedDose(stored, event);
+      expect(
+        await writer.setMedicationDoseTaken(current.source!, true),
+        isNotNull,
+      );
+    },
+  );
+
+  test(
+    'undo protects third-party changes to the recorded occurrence',
+    () async {
+      final (server, writer, event) = await _doseWriter();
+      final mark = (await writer.setMedicationDoseTaken(event.source!, true))!;
+      final raw = mark.saved.raw.replaceFirst(
+        'SUMMARY:✓ Isoprinosin',
+        'SUMMARY:✓ Renamed',
+      );
+      server.live[mark.saved.href] = (raw, '"renamed"');
+      await expectLater(
+        writer.undoMedicationDose(mark),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect((await writer.cache.snapshot()).resources.single.raw, raw);
+    },
+  );
+
+  test(
+    'whole-plan deletion removes resources including taken records',
+    () async {
+      final (server, writer, event) = await _doseWriter();
+      final mark = (await writer.setMedicationDoseTaken(event.source!, true))!;
+      final history = MedicationHistory.find(
+        await writer.cache.snapshot(),
+        medicationIdIn(mark.saved)!,
+      )!;
+      await writer.saveMedication(
+        MedicationChange.end(history, medicationNow, deleteWhole: true),
+      );
+      expect(server.live, isNot(contains(mark.saved.href)));
+      expect((await writer.cache.snapshot()).resources, isEmpty);
+    },
+  );
+
+  test(
+    'oversized calendar PUT is refused before reaching the server',
+    () async {
+      final server = _Server(_ics());
+      await expectLater(
+        server.client.putResource(
+          _calendar.href,
+          _href,
+          List<int>.filled(maxCalendarBytes + 1, 0),
+          const ResourcePrecondition.newResource(),
+        ),
+        throwsA(isA<CalendarInputLimit>()),
+      );
+      expect(server.mutations, isEmpty);
+    },
+  );
 }

@@ -65,7 +65,10 @@ class CalendarCache {
             );
           }
         },
-        onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+        onConfigure: (db) async {
+          await db.rawQuery('PRAGMA busy_timeout = 5000');
+          await db.execute('PRAGMA foreign_keys = ON');
+        },
         onCreate: (db, _) async {
           await db.execute('''
 CREATE TABLE account (

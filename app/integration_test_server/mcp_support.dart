@@ -34,7 +34,22 @@ class McpProfile {
     final directory = await Directory.systemTemp.createTemp(
       'easycalendar-mcp-test-',
     );
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() async {
+      final deadline = Stopwatch()..start();
+      while (true) {
+        try {
+          await directory.delete(recursive: true);
+          return;
+        } on FileSystemException catch (error) {
+          // Private FUSE mounts can still be disconnecting after D-Bus exits.
+          if (error.osError?.errorCode != 107 ||
+              deadline.elapsed >= const Duration(seconds: 3)) {
+            rethrow;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+    });
     final environment = {
       'PATH': Platform.environment['PATH']!,
       'TMPDIR': directory.path,

@@ -1,11 +1,38 @@
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+import '../core/calendar.dart';
 import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
+import '../core/medication_metadata.dart';
 import '../core/medication_plan.dart';
 import '../core/medication_text.dart';
 import 'event_input.dart';
+
+DateTime? medicationDoseAnchor(
+  CalendarResource resource,
+  String? recurrenceId,
+) {
+  final events = resource
+      .parse()
+      .calendars
+      .expand((root) => root.components('VEVENT'))
+      .toList();
+  final master = events
+      .where((event) => event.property('RECURRENCE-ID') == null)
+      .singleOrNull;
+  if (master == null || !isMedicationDose(master)) {
+    throw MedicationDoseProblem.notDose;
+  }
+  final recurring =
+      events.length > 1 ||
+      master.property('RRULE') != null ||
+      master.property('RDATE') != null;
+  if (recurring != (recurrenceId != null)) {
+    throw MedicationDoseProblem.recurrenceId;
+  }
+  return recurrenceId == null ? null : recurrenceAnchor(recurrenceId);
+}
 
 Future<MedicationText> medicationTextFor(
   CalendarPreferences preferences,

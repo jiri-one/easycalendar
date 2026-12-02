@@ -224,6 +224,7 @@
   "medicationDeleteDose": "Smazat tento výskyt",
   "medicationEndFromDose": "Ukončit plán od tohoto výskytu",
   "medicationDeletePlan": "Smazat celý plán",
+  "medicationDeleteRecords": "{count, plural, one{Smaže 1 záznam o vzaté dávce} few{Smaže {count} záznamy o vzatých dávkách} other{Smaže {count} záznamů o vzatých dávkách}}",
   "medicationDeleteTitle": "Smazat události plánu léku",
   "medicationDeletePending": "Plán léku smazán",
   "medicationDoctorLabel": "Lékař",
@@ -325,5 +326,45 @@
   "manageCalendars": "Spravovat kalendáře",
   "createCalendar": "Vytvořit kalendář",
   "newCalendarName": "Název nového kalendáře",
-  "calendarHomeRequired": "Pro vytváření kalendářů se připojte pomocí adresy serveru CalDAV."
+  "calendarHomeRequired": "Pro vytváření kalendářů se připojte pomocí adresy serveru CalDAV.",
+  "medicationTaken": "Vzato",
+  "medicationClearTaken": "Zrušit záznam",
+  "medicationTakenCleared": "Záznam zrušen",
+  "medicationTakenShortcut": "Zaznamenat dávku nebo zrušit záznam",
+  "medicationTakenYesterday": "včera",
+  "medicationTakenToday": "dnes",
+  "medicationTakenAt": "Vzato {day} {time}",
+  "@medicationTakenAt": {
+    "placeholders": {
+      "day": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationTakenCount": "{pack} · Vzato {taken} z {due}",
+  "@medicationTakenCount": {
+    "placeholders": {
+      "pack": {
+        "type": "String"
+      },
+      "taken": {
+        "type": "int"
+      },
+      "due": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationMissingRecords": "Dřívější dávky bez záznamu",
+  "medicationMoreMissing": "a dalších {count}",
+  "@medicationMoreMissing": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

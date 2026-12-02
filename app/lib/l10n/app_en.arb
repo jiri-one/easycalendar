@@ -246,6 +246,8 @@
   "medicationDeleteDose": "Delete this occurrence",
   "medicationEndFromDose": "End the plan from this occurrence",
   "medicationDeletePlan": "Delete the whole plan",
+  "medicationDeleteRecords": "{count, plural, one{Deletes 1 taken dose record} other{Deletes {count} taken dose records}}",
+  "@medicationDeleteRecords": {"placeholders": {"count": {"type": "int"}}},
   "medicationDeleteTitle": "Delete medication events",
   "medicationDeletePending": "Medication plan deleted",
   "medicationDoctorLabel": "Doctor",
@@ -470,5 +472,45 @@
   "manageCalendars": "Manage Calendars",
   "createCalendar": "Create Calendar",
   "newCalendarName": "New calendar name",
-  "calendarHomeRequired": "Connect using the CalDAV server address to create calendars."
+  "calendarHomeRequired": "Connect using the CalDAV server address to create calendars.",
+  "medicationTaken": "Taken",
+  "medicationClearTaken": "Clear dose record",
+  "medicationTakenCleared": "Dose record cleared",
+  "medicationTakenShortcut": "Record or clear a dose",
+  "medicationTakenYesterday": "yesterday",
+  "medicationTakenToday": "today",
+  "medicationTakenAt": "Taken {day} at {time}",
+  "@medicationTakenAt": {
+    "placeholders": {
+      "day": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationTakenCount": "{pack} · Taken {taken} of {due} due",
+  "@medicationTakenCount": {
+    "placeholders": {
+      "pack": {
+        "type": "String"
+      },
+      "taken": {
+        "type": "int"
+      },
+      "due": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationMissingRecords": "Past doses without a record",
+  "medicationMoreMissing": "and {count} more",
+  "@medicationMoreMissing": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

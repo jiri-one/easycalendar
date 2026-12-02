@@ -21,7 +21,9 @@ import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
+import 'package:easycalendar/core/medication_text.dart';
 import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
@@ -366,6 +368,7 @@ class _WindowChannel {
 Future<void> _paint(
   WidgetTester tester,
   Widget child, {
+  String font = _fontName,
   Locale? locale = const Locale('cs'),
   DesktopAppearance desktop = const DesktopAppearance(),
   ValueNotifier<CalendarPreferences>? preferences,
@@ -377,7 +380,7 @@ Future<void> _paint(
       key: _frame,
       child: EasyCalendarApp(
         home: child,
-        font: _fontName,
+        font: font,
         locale: locale,
         desktop: desktop,
         preferences: preferences,
@@ -387,6 +390,19 @@ Future<void> _paint(
     ),
   );
   await tester.pumpAndSettle();
+}
+
+Future<String> _doseScreenshotFont(WidgetTester tester) async {
+  const path = String.fromEnvironment('EASYCALENDAR_VZATO_FONT');
+  if (path.isEmpty) return _fontName;
+  const family = 'Dose screenshot';
+  await tester.runAsync(() async {
+    final bytes = await File(path).readAsBytes();
+    await (FontLoader(
+      family,
+    )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+  });
+  return family;
 }
 
 Future<void> _shot(WidgetTester tester, String name, {Finder? crop}) async {
@@ -5203,6 +5219,493 @@ void main() {
     });
   }
 
+  for (final (language, points) in [
+    ('cs', 12.0),
+    ('cs', 18.0),
+    ('en', 12.0),
+    ('en', 18.0),
+  ]) {
+    final tag = '$language-${points.toInt()}pt';
+    testWidgets('dose record, focus and overview at $tag', (tester) async {
+      final family = await _doseScreenshotFont(tester);
+      final plan = isoprinosin();
+      final original = MedicationChange.save(
+        plan,
+        medicationCalendar.href,
+        previewMedication(
+          plan,
+          usage: const MedicationUsage(),
+          now: medicationNow,
+        ),
+        MedicationText(language, language),
+        id: 'dose-record-widget',
+      );
+      final calendar = medicationCalendar;
+      final resources = medicationResources(original);
+      final current = ValueNotifier(CalendarSnapshot([calendar], resources));
+      addTearDown(current.dispose);
+      final now = DateTime.utc(2026, 12, 3, 11, 4);
+      final calls = <bool>[];
+      var undos = 0;
+      var offline = true;
+      Object? undoError = CalendarError.network;
+      final offlineMessage = language == 'cs'
+          ? 'Server je nedostupný. Změny vyžadují připojení.'
+          : 'The server is unavailable. Changes need a connection.';
+      final editing = CalendarEditing(
+        create: (_) async {},
+        update: (_, _, _, _) async {},
+        saveDefaults: (_, _) async {},
+        saveMedication: (_) async {},
+        setDoseTaken: (source, taken) async {
+          if (offline) throw CalendarError.network;
+          calls.add(taken);
+          final snapshot = current.value;
+          final raw = EventResource(
+            source.resource,
+            source,
+            prague,
+          ).setMedicationDoseTaken(taken, now);
+          current.value = CalendarSnapshot(snapshot.calendars, [
+            for (final item in snapshot.resources)
+              if (item.href == source.resource.href)
+                CalendarResource(
+                  calendar: item.calendar,
+                  href: item.href,
+                  etag: item.etag,
+                  raw: raw,
+                )
+              else
+                item,
+          ]);
+          return () async {
+            if (undoError case final error?) throw error;
+            undos++;
+            current.value = snapshot;
+          };
+        },
+      );
+      await _size(tester, const Size(1440, 1020));
+      await _paint(
+        tester,
+        ValueListenableBuilder(
+          valueListenable: current,
+          builder: (_, sample, _) =>
+              screen(now: now, sample: sample, editing: editing),
+        ),
+        font: family,
+        locale: Locale(language),
+        desktop: DesktopAppearance(family: family, points: points),
+      );
+      final cs = language == 'cs';
+      final taken = cs ? 'Vzato' : 'Taken';
+      final cleared = cs ? 'Záznam zrušen' : 'Dose record cleared';
+      final clear = cs ? 'Zrušit záznam' : 'Clear dose record';
+      final edit = cs ? 'Upravit plán léku' : 'Edit medication plan';
+      final plain = chip('Isoprinosin 2 tbl');
+      final marked = chip('✓ Isoprinosin 2 tbl');
+      Future<void> waitFor(Finder finder) async {
+        for (
+          var attempt = 0;
+          attempt < 30 && finder.evaluate().isEmpty;
+          attempt++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(finder, findsWidgets);
+      }
+
+      Future<void> open(Finder finder) async {
+        await waitFor(finder);
+        await tester.tap(finder.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(EventDetails), findsOneWidget);
+      }
+
+      Future<void> focusAction(String label) async {
+        final action = find.text(label).first;
+        expect(find.byTooltip('$label (Alt+V)'), findsOneWidget);
+        for (
+          var i = 0;
+          i < 10 && !Focus.of(tester.element(action)).hasPrimaryFocus;
+          i++
+        ) {
+          await _press(tester, LogicalKeyboardKey.tab);
+        }
+        expect(Focus.of(tester.element(action)).hasPrimaryFocus, isTrue);
+      }
+
+      final panel = find
+          .ancestor(
+            of: find.byType(EventDetails),
+            matching: find.byType(OutlinedPanel),
+          )
+          .first;
+      await open(plain);
+      await focusAction(taken);
+      await _shot(tester, 'vzato-action-$tag', crop: panel);
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyV,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(find.text(offlineMessage), findsOneWidget);
+      expect(calls, isEmpty);
+      offline = false;
+      await open(plain);
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyV,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(calls, [true]);
+      await waitFor(marked);
+      final markedBar = find.textContaining('$taken · Isoprinosin 2 tbl');
+      expect(markedBar, findsOneWidget);
+      await _shot(tester, 'vzato-undo-$tag');
+      await tester.pump(const Duration(seconds: 6));
+      expect(markedBar, findsNothing);
+      await control(tester, LogicalKeyboardKey.keyZ);
+      expect(undos, 0);
+
+      await open(marked);
+      expect(
+        find.textContaining(cs ? 'Vzato dnes 12:04' : 'Taken today at 12:04'),
+        findsOneWidget,
+      );
+      await focusAction(clear);
+      await _shot(tester, 'vzato-recorded-$tag', crop: panel);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(calls, [true, false]);
+      final clearBar = find.textContaining('$cleared · Isoprinosin 2 tbl');
+      expect(clearBar, findsOneWidget);
+      await control(tester, LogicalKeyboardKey.keyZ);
+      expect(undos, 0);
+      expect(find.text(offlineMessage), findsOneWidget);
+      expect(clearBar, findsOneWidget);
+      undoError = null;
+      await control(tester, LogicalKeyboardKey.keyZ);
+      expect(undos, 1);
+      await open(marked);
+      final editButton = find.widgetWithText(OutlinedButton, edit);
+      await tester.ensureVisible(editButton);
+      await tapText(tester, edit);
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyS,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(
+        find.text(cs ? '1. balení · Vzato 1 z 3' : 'Pack 1 · Taken 1 of 3 due'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          cs ? 'Dřívější dávky bez záznamu' : 'Past doses without a record',
+        ),
+        findsOneWidget,
+      );
+      await _shot(tester, 'vzato-overview-$tag');
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final language in ['cs', 'en']) {
+    for (final size in [const Size(1100, 825), const Size(1600, 900)]) {
+      final tag = '$language-${size.width.toInt()}x${size.height.toInt()}';
+      testWidgets('recorded dose layout and future-day actions at $tag', (
+        tester,
+      ) async {
+        final family = await _doseScreenshotFont(tester);
+        final cs = language == 'cs';
+        final now = DateTime.utc(2026, 12, 3, 5);
+        final resources = medicationResources(
+          medicationChange(
+            isoprinosin(skips: [DateTime.utc(2026, 12, 4)]),
+            czech: cs,
+          ),
+        );
+        final current = ValueNotifier(
+          CalendarSnapshot([medicationCalendar], resources),
+        );
+        addTearDown(current.dispose);
+        List<CalendarEvent> readEvents() => EventIndex(
+          current.value,
+          prague,
+        ).between(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 5));
+        void replace(EventSource source, String raw) {
+          current.value = CalendarSnapshot(current.value.calendars, [
+            for (final item in current.value.resources)
+              if (item.href == source.resource.href)
+                CalendarResource(
+                  calendar: item.calendar,
+                  href: item.href,
+                  etag: item.etag,
+                  raw: raw,
+                )
+              else
+                item,
+          ]);
+        }
+
+        for (final event in readEvents().where(
+          (event) => event.start.day == 2,
+        )) {
+          final source = event.source!;
+          replace(
+            source,
+            EventResource(
+              source.resource,
+              source,
+              prague,
+            ).setMedicationDoseTaken(true, DateTime.utc(2026, 12, 2, 11, 4)),
+          );
+          final recorded = readEvents().singleWhere((other) => other.doseTaken);
+          final draft = EventDraft.forEvent(recorded, prague);
+          final times = draft.times;
+          const shift = Duration(days: 2);
+          final moved = draft.withTimes(
+            EventTimes(
+              times.start.add(shift),
+              times.end.add(shift),
+              allDay: false,
+              tzid: times.tzid,
+            ),
+          );
+          final marked = recorded.source!;
+          replace(
+            marked,
+            EventResource(marked.resource, marked, prague)
+                .mutate(
+                  EventPatch(draft, moved),
+                  EditScope.only,
+                  now.add(shift),
+                )
+                .original!,
+          );
+        }
+        for (final hour in [7, 12, 19]) {
+          final event = readEvents().singleWhere(
+            (event) => event.start.day == 3 && event.start.hour == hour,
+          );
+          final source = event.source!;
+          replace(
+            source,
+            EventResource(
+              source.resource,
+              source,
+              prague,
+            ).setMedicationDoseTaken(true, now),
+          );
+        }
+        var syncs = 0;
+        var clears = 0;
+        final editing = CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async =>
+              fail('A future-day move must be refused immediately'),
+          saveDefaults: (_, _) async {},
+          saveMedication: (_) async =>
+              fail('Whole deletion is undone before writing'),
+          setDoseTaken: (source, taken) async {
+            expect(taken, isFalse);
+            clears++;
+            replace(
+              source,
+              EventResource(
+                source.resource,
+                source,
+                prague,
+              ).setMedicationDoseTaken(taken, now),
+            );
+            return () async => throw const PartialCalendarWrite();
+          },
+        );
+        await _size(tester, size);
+        await _paint(
+          tester,
+          ValueListenableBuilder(
+            valueListenable: current,
+            builder: (_, sample, _) => screen(
+              now: now,
+              sample: sample,
+              editing: editing,
+              sync: () => syncs++,
+            ),
+          ),
+          font: family,
+          locale: Locale(language),
+          desktop: DesktopAppearance(family: family, points: 18),
+        );
+        Finder doseOn(int day) => find.byWidgetPredicate(
+          (widget) =>
+              widget is EventChip &&
+              widget.event.doseTaken &&
+              widget.event.start.day == day,
+        );
+        final today = doseOn(3);
+        final later = doseOn(4);
+        for (
+          var attempt = 0;
+          attempt < 30 && later.evaluate().isEmpty;
+          attempt++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(today, findsNWidgets(3));
+        final titles = monthTitle(tester, '✓ Isoprinosin 2 tbl');
+        expect(
+          titles.where((line) => line.startsWith('✓\u00a0Isoprinosin')).length,
+          greaterThanOrEqualTo(3),
+        );
+        expect(titles, isNot(contains('✓…')));
+        await _shot(tester, 'month-$tag');
+
+        final drag = await tester.startGesture(
+          tester.getCenter(today.first),
+          kind: PointerDeviceKind.mouse,
+        );
+        await drag.moveBy(const Offset(20, 0));
+        await tester.pump();
+        await drag.moveTo(tester.getCenter(later));
+        await tester.pump();
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            cs ? 'Nejdřív zrušte záznam' : 'Clear the record first',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            cs ? 'Přesun události čeká na uložení' : 'Event move pending',
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(today.first);
+        await tester.pumpAndSettle();
+        await _press(tester, LogicalKeyboardKey.delete);
+        final delete = cs ? 'Smazat celý plán' : 'Delete the whole plan';
+        expect(
+          find.textContaining(
+            cs ? '4 záznamy o vzatých dávkách' : '4 taken dose records',
+          ),
+          findsOneWidget,
+        );
+        await _shot(tester, 'delete-$tag');
+        await tester.tap(find.textContaining(delete));
+        await tester.pumpAndSettle();
+        expect(today, findsNothing);
+        await control(tester, LogicalKeyboardKey.keyZ);
+        expect(today, findsNWidgets(3));
+
+        await tester.tap(later);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            cs ? 'Vzato včera 12:04' : RegExp(r'Taken yesterday at 12:04\s+PM'),
+          ),
+          findsOneWidget,
+        );
+        final clear = find
+            .text(cs ? 'Zrušit záznam' : 'Clear dose record')
+            .first;
+        for (
+          var i = 0;
+          i < 10 && !Focus.of(tester.element(clear)).hasPrimaryFocus;
+          i++
+        ) {
+          await _press(tester, LogicalKeyboardKey.tab);
+        }
+        expect(Focus.of(tester.element(clear)).hasPrimaryFocus, isTrue);
+        await _shot(tester, 'future-clear-$tag');
+        if (size.width == 1100) {
+          await _press(tester, LogicalKeyboardKey.enter);
+        } else {
+          await _press(
+            tester,
+            LogicalKeyboardKey.keyV,
+            modifier: LogicalKeyboardKey.altLeft,
+          );
+        }
+        expect(clears, 1);
+        final bar = find.textContaining(
+          cs
+              ? 'Záznam zrušen · Isoprinosin 2 tbl'
+              : 'Dose record cleared · Isoprinosin 2 tbl',
+        );
+        expect(bar, findsOneWidget);
+        await _shot(tester, 'undo-$tag');
+        await control(tester, LogicalKeyboardKey.keyZ);
+        expect(bar, findsNothing);
+        expect(syncs, 1);
+
+        await tester.tap(today.first);
+        await tester.pumpAndSettle();
+        await tapText(
+          tester,
+          cs ? 'Upravit plán léku' : 'Edit medication plan',
+        );
+        await _press(
+          tester,
+          LogicalKeyboardKey.keyS,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        expect(
+          find.text(
+            cs ? '1. balení · Vzato 3 z 3' : 'Pack 1 · Taken 3 of 3 due',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining(cs ? '2. balení · Vzato' : 'Pack 2 · Taken'),
+          findsNothing,
+        );
+        await _shot(tester, 'overview-$tag');
+        final event = readEvents().firstWhere((event) => event.doseTaken);
+        final old = DateTime.utc(2026, 12, 7);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _paint(
+          tester,
+          EventDetails(
+            event,
+            old,
+            medication: MedicationState.read(event.source!.master),
+            medicationNow: old,
+          ),
+          locale: Locale(language),
+        );
+        expect(
+          find.textContaining(
+            cs ? 'Vzato 3. 12. 2026 06:00' : 'Taken 12/3/2026 at 6:00',
+          ),
+          findsOneWidget,
+        );
+        if (cs) {
+          final l = Dates(tester.element(find.byType(EventDetails))).l10n;
+          expect(l.medicationDeleteRecords(1), 'Smaže 1 záznam o vzaté dávce');
+          expect(
+            l.medicationDeleteRecords(3),
+            'Smaže 3 záznamy o vzatých dávkách',
+          );
+          expect(
+            l.medicationDeleteRecords(12),
+            'Smaže 12 záznamů o vzatých dávkách',
+          );
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   final planStock = find.widgetWithText(
     TextFormField,
     'Zbývající jednotky v době změny',
@@ -5505,7 +6008,12 @@ void main() {
       await _paint(
         tester,
         screen(
-          editing: canEdit,
+          editing: CalendarEditing(
+            create: canEdit.create,
+            update: canEdit.update,
+            saveDefaults: canEdit.saveDefaults,
+            setDoseTaken: (_, _) async => null,
+          ),
           createCalendar: (name) async => CalendarInfo(
             href: _local.resolve('new/'),
             name: name,
@@ -5527,7 +6035,9 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 52);
+      expect(count, 54);
+      expect(find.text('Record or clear a dose'), findsOneWidget);
+      expect(find.text('Alt+V'), findsOneWidget);
       expect(
         find.descendant(of: table, matching: find.byType(TextButton)),
         findsNothing,

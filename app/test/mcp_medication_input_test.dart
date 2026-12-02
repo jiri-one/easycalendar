@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/core/medication_text.dart';
 import 'package:easycalendar/mcp/errors.dart';
@@ -7,6 +11,8 @@ import 'package:easycalendar/mcp/medication_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
+
+import 'support/medication.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
@@ -38,6 +44,36 @@ void main() {
     'doseReminder': false,
     'callReminder': {'enabled': true, 'workingDays': 0, 'time': '09:15'},
   };
+
+  test('dose record requires recurrenceId only for a recurring dose', () {
+    final recurring = medicationResources(medicationChange(isoprinosin()))
+        .first;
+    final bytes = ByteData(8)
+      ..setInt64(0, medicationNow.millisecondsSinceEpoch);
+    final id = base64Url
+        .encode(bytes.buffer.asUint8List())
+        .replaceFirst('=', '');
+    expect(medicationDoseAnchor(recurring, id), medicationNow);
+    expect(
+      () => medicationDoseAnchor(recurring, null),
+      throwsA(MedicationDoseProblem.recurrenceId),
+    );
+    final single = medicationResources(
+      medicationChange(
+        isoprinosin(
+          packs: const [
+            MedicationPack(1, 1, [1140]),
+          ],
+          callLead: null,
+        ),
+      ),
+    ).single;
+    expect(medicationDoseAnchor(single, null), isNull);
+    expect(
+      () => medicationDoseAnchor(single, id),
+      throwsA(MedicationDoseProblem.recurrenceId),
+    );
+  });
 
   test(
     'save input round-trips dose changes and refuses a continuing first entry',

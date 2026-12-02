@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/medication_metadata.dart';
 import '../core/calendar.dart';
 import 'presentation.dart';
 
@@ -205,7 +206,13 @@ class MonthEventLabel {
 
 class _WrappedTitle {
   _WrappedTitle(String title, this._fits)
-    : _words = _word.allMatches(title).iterator {
+    : _words = _word
+          .allMatches(
+            title.startsWith(doseTitlePrefix)
+                ? '✓\u00a0${plainDoseTitle(title)}'
+                : title,
+          )
+          .iterator {
     _advance();
   }
 
