@@ -265,14 +265,16 @@ class EventWriter {
       undo._source,
       undo._after,
       (latest) => latest.restoreMedicationDose(undo._before),
+      undo: true,
     );
   }
 
   Future<MedicationDoseUndo?> _writeDose(
     EventSource source,
     EventResource baseline,
-    String Function(EventResource) change,
-  ) async {
+    String Function(EventResource) change, {
+    bool undo = false,
+  }) async {
     final calendar = source.resource.calendar;
     final href = source.resource.href;
     await _writable(calendar);
@@ -284,17 +286,31 @@ class EventWriter {
         if (attempt != 0) throw const ResourceConflict();
         rethrow;
       }
-      final latest = EventResource(fresh, source, zone);
-      if (baseline.medicationDoseConflicts(latest)) {
-        throw const ResourceConflict();
+      final EventResource latest;
+      final String raw;
+      try {
+        latest = EventResource(fresh, source, zone);
+        if (baseline.medicationDoseConflicts(latest, undo: undo)) {
+          throw const ResourceConflict();
+        }
+        raw = change(latest);
+      } on ResourceConflict {
+        await cache.applyWrite(calendar, {href: fresh});
+        rethrow;
       }
-      final raw = change(latest);
-      if (raw == fresh.raw) return null;
+      if (raw == fresh.raw) {
+        await cache.applyWrite(calendar, {href: fresh});
+        return null;
+      }
       final (String?, List<int>)? written;
       try {
         written = await _replace(fresh, raw);
       } on ResourceConflict {
-        if (attempt == 1) rethrow;
+        if (attempt == 1) {
+          final current = await client.getResourceForWrite(calendar, href);
+          await cache.applyWrite(calendar, {href: current});
+          rethrow;
+        }
         continue;
       } on Exception catch (error) {
         if (_uncertain(error)) throw const PartialCalendarWrite();
@@ -366,12 +382,14 @@ class EventWriter {
         if (fresh == null || fresh.etag != before.etag) {
           throw const ResourceConflict();
         }
-        final raw = record.endAt(
-          fresh,
-          cutoff,
-          stamp,
-          plan: !stateSaved && change.drafts.isEmpty ? encoded : null,
-        );
+        final raw = change.deleteWhole
+            ? null
+            : record.endAt(
+                fresh,
+                cutoff,
+                stamp,
+                plan: !stateSaved && change.drafts.isEmpty ? encoded : null,
+              );
         stateSaved |= raw != null;
         if (raw != fresh.raw) {
           original.add((
@@ -400,6 +418,11 @@ class EventWriter {
       ));
     }
     writes.addAll(original);
+    for (final write in writes) {
+      if ((write.bytes?.length ?? 0) > maxCalendarBytes) {
+        throw const CalendarInputLimit();
+      }
+    }
     for (final calendar in writes.map((write) => write.calendar).toSet()) {
       await _writable(calendar);
     }
@@ -1103,6 +1126,10 @@ class EventWriter {
     String next,
   ) async {
     final bytes = encodeIcalendar(next);
+    final originalBytes = original == null ? null : encodeIcalendar(original);
+    if ((originalBytes?.length ?? 0) > maxCalendarBytes) {
+      throw const CalendarInputLimit();
+    }
     final partial = PartialCalendarWrite(source: fresh.href, destination: href);
     final String? etag;
     try {
@@ -1112,7 +1139,7 @@ class EventWriter {
       rethrow;
     }
     try {
-      final changed = await _replace(fresh, original);
+      final changed = await _replaceBytes(fresh, originalBytes);
       return (changed, (etag, bytes));
     } catch (error) {
       final status = error is DavFailure ? error.status : null;

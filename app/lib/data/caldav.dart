@@ -969,6 +969,7 @@ class CalDavClient {
     List<int> bytes,
     ResourcePrecondition condition,
   ) async {
+    if (bytes.length > maxCalendarBytes) throw const CalendarInputLimit();
     _resourceHref(calendar, calendar, href.toString());
     final (_, response) = await _request(
       'PUT',

@@ -340,21 +340,21 @@ final _tools = [
   ),
   _tool(
     'event_list',
-    'List occurrences in a local date range of up to 366 days. The until date is exclusive.',
+    'List occurrences in a local date range of up to 366 days. The until date is exclusive. Timed starts are in UTC with eventTimeZone. takenAt identifies recorded doses.',
     _dateWindow,
     required: ['from', 'until'],
     readOnly: true,
   ),
   _tool(
     'event_search',
-    'Search titles, locations and notes using the desktop calendar’s search rules.',
+    'Search titles, locations and notes using the desktop calendar’s search rules. Timed starts are in UTC with eventTimeZone. takenAt identifies recorded doses.',
     {'query': Schema.string(minLength: 1, maxLength: 500), ..._dateWindow},
     required: ['query', 'from', 'until'],
     readOnly: true,
   ),
   _tool(
     'event_get',
-    'Get a calendar event or a selected occurrence. Request raw for its iCalendar resource.',
+    'Get a calendar event or a selected occurrence. Request raw for its iCalendar resource. Timed starts are in UTC with eventTimeZone. takenAt identifies recorded doses.',
     {'href': _href, 'recurrenceId': _recurrenceId, 'raw': Schema.bool()},
     required: ['href'],
     readOnly: true,
@@ -373,7 +373,7 @@ final _tools = [
   ),
   _tool(
     'event_update',
-    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose supply start alone and use only for a recurring dose or all for a single dose. Use medication_dose_taken to record a dose and medication_plan_save to change the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
+    'Edit the supplied fields using an ETag and recurrence scope. For a medication dose supply start alone and use only for a recurring dose or all for a single dose. Use medication_dose_taken to record a dose or to clear its record before moving it to a later day. Use medication_plan_save to change the plan. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
     {
       ..._eventKey,
       'scope': _scope,
@@ -398,14 +398,14 @@ final _tools = [
   ),
   _tool(
     'medication_dose_taken',
-    'Record or clear one medication dose today or earlier in the plan’s time zone. For “I took the evening dose”, find the matching dose with event_list or event_search and pass its href, etag and recurrenceId (required for a recurring dose, omitted for a single dose), with taken=true. The title gets a check mark and the reminder is removed. Use taken=false to clear the record or change_undo to restore the previous occurrence.',
+    'Record one medication dose today or earlier in the plan’s time zone, or clear a record on any day. For “I took the evening dose”, find the matching dose with event_list or event_search and pass its href, etag and recurrenceId (required for a recurring dose, omitted for a single dose), with taken=true. Results give start in UTC and eventTimeZone for the dose’s time zone. takenAt identifies an already recorded dose. The title gets a check mark and the reminder is removed. Use taken=false to clear the record or change_undo to restore the previous occurrence.',
     {..._eventKey, 'taken': Schema.bool()},
     required: ['href', 'etag', 'taken'],
     destructive: true,
   ),
   _tool(
     'medication_plan_get',
-    'Read a medication plan by planId or any member href. Returns saveInput, the remaining doses and call, stock, and doseRecords as of the optional at moment (defaults to now). doseRecords gives taken counts per physical pack and up to ten past doses without records. In a plan with dose changes within a pack, summary.packs has one item per entry and gives its physical pack number. The desktop opens the events as one plan.',
+    'Read a medication plan by planId or any member href. Returns saveInput, the remaining doses and call, stock, and doseRecords. The optional at moment defaults to now. doseRecords gives the current records of doses due up to at, with taken counts per physical pack and up to ten past doses without records. In a plan with dose changes within a pack, summary.packs has one item per entry and gives its physical pack number. The desktop opens the events as one plan.',
     {'planId': _planId, 'href': _href, 'at': _planMoment},
     readOnly: true,
   ),
@@ -427,7 +427,7 @@ final _tools = [
   ),
   _tool(
     'medication_plan_end',
-    'End a plan from effectiveAt (defaults to now), keeping earlier doses, or set deleteWhole to remove every plan resource. Pass the expectedRevision. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores every resource changed by the call. The desktop opens surviving events as one plan.',
+    'End a plan from effectiveAt (defaults to now), keeping earlier doses, or set deleteWhole to remove every plan resource, including the dose records. Pass the expectedRevision. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores the changed resources and their dose records. The desktop opens surviving events as one plan.',
     {
       'planId': _planId,
       'expectedRevision': _planRevision,

@@ -102,6 +102,7 @@ class JournaledDav extends CalDavClient {
     List<int> bytes,
     ResourcePrecondition condition,
   ) async {
+    if (bytes.length > maxCalendarBytes) throw const CalendarInputLimit();
     final expected = condition.headers['If-Match'];
     final current = expected == null
         ? null

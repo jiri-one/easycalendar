@@ -14,6 +14,17 @@ const medicationDoseProperty = 'X-EASYCALENDAR-MEDICATION-DOSE';
 const medicationWriteProperty = 'X-EASYCALENDAR-MEDICATION-WRITE-ID';
 const medicationTakenProperty = 'X-EASYCALENDAR-MEDICATION-TAKEN';
 const medicationCallMarker = 'call';
+const doseTitlePrefix = '✓ ';
+
+String plainDoseTitle(String title) => title.startsWith(doseTitlePrefix)
+    ? title.substring(doseTitlePrefix.length)
+    : title;
+
+class TakenDoseMove implements Exception {
+  const TakenDoseMove(this.title);
+
+  final String title;
+}
 
 enum MedicationDoseProblem implements Exception {
   notDose,

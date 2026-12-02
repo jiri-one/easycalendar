@@ -635,6 +635,11 @@ class _Session {
     }
     try {
       await writer.edit(source, patch, scope);
+    } on TakenDoseMove catch (error) {
+      throw ToolFailure(
+        'invalid_input',
+        (await _medicationText).takenMove(error),
+      );
     } on DetachedOccurrences catch (error) {
       if (args['drop_detached'] != true || patch == null) rethrow;
       await writer.edit(
@@ -670,10 +675,17 @@ class _Session {
       final event = await _eventAt(resource, calendar, anchor);
       final taken = args['taken'] as bool;
       final changed = await writer.setMedicationDoseTaken(event.source!, taken);
-      final saved = changed == null
-          ? event
-          : await _eventAt(changed.saved, calendar, anchor);
-      return {'event': eventJson(saved), 'taken': taken};
+      final saved = await _eventAt(
+        changed?.saved ??
+            (await writer.client.getResource(
+                  resource.calendar,
+                  resource.href,
+                ) ??
+                (throw const EventMissing())),
+        calendar,
+        anchor,
+      );
+      return {'event': eventJson(saved), 'taken': saved.doseTaken};
     } on MedicationDoseProblem catch (error) {
       throw ToolFailure(
         'invalid_input',
@@ -768,7 +780,7 @@ class _Session {
     MedicationSchedule schedule,
   ) {
     final state = history.state;
-    final recorded = history.doseOverview(at);
+    final recorded = history.doseOverview(at, includeRecorded: false);
     return {
       'planId': state.id,
       'revision': state.revision,

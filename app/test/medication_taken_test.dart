@@ -56,9 +56,16 @@ void main() {
   test(
     'recurring record is an override and an unmark removes just that override',
     () {
-      final seed = doses(medicationResources(medicationChange(isoprinosin())))
+      final first = doses(medicationResources(medicationChange(isoprinosin())))
           .first;
-      final original = seed.source!.resource;
+      final original = withRaw(
+        first.source!.resource,
+        first.source!.resource.raw.replaceFirst(
+          'BEGIN:VEVENT',
+          'BEGIN:VEVENT\r\n$medicationWriteProperty:fixture-token',
+        ),
+      );
+      final seed = doses([original]).first;
       final marked = record(seed, medicationNow);
       final event = doses([marked]).first;
       expect(event.doseTaken, isTrue);
@@ -76,10 +83,8 @@ void main() {
       );
       expect(source.component.property('RRULE'), isNull);
       expect(source.component.components('VALARM'), isEmpty);
-      expect(
-        source.component.property(medicationPlanProperty)?.rawValue,
-        source.master.property(medicationPlanProperty)?.rawValue,
-      );
+      expect(source.component.property(medicationPlanProperty), isNull);
+      expect(source.component.property(medicationWriteProperty), isNull);
       expect(
         record(event, medicationNow.add(const Duration(minutes: 5))).raw,
         marked.raw,
@@ -195,6 +200,169 @@ void main() {
       throwsA(MedicationDoseProblem.futureDay),
     );
     expect(record(nextDayDose, DateTime.utc(2026, 12, 2, 23)), isNotNull);
+  });
+
+  test(
+    'a recorded dose can move today or earlier and can be cleared tomorrow',
+    () {
+      final seed = doses(medicationResources(medicationChange(isoprinosin())))
+          .first;
+      final marked = doses([record(seed, medicationNow)]).first;
+      EventPatch move(CalendarEvent event, Duration shift) {
+        final draft = EventDraft.forEvent(event, isoprinosin().zone);
+        final times = draft.times;
+        return EventPatch(
+          draft,
+          draft.withTimes(
+            EventTimes(
+              times.start.add(shift),
+              times.end.add(shift),
+              allDay: false,
+              tzid: times.tzid,
+            ),
+          ),
+        );
+      }
+
+      final tomorrow = move(marked, const Duration(days: 1));
+      expect(
+        () =>
+            resourceFor(marked).mutate(tomorrow, EditScope.only, medicationNow),
+        throwsA(
+          isA<TakenDoseMove>().having(
+            (error) => error.title,
+            'title',
+            'Isoprinosin 2 tbl',
+          ),
+        ),
+      );
+      for (final shift in [
+        const Duration(hours: 1),
+        const Duration(days: -1),
+      ]) {
+        final raw = resourceFor(marked)
+            .mutate(move(marked, shift), EditScope.only, medicationNow)
+            .original!;
+        expect(raw, contains('20261202T180000Z'));
+      }
+      final raw = resourceFor(marked)
+          .mutate(
+            tomorrow,
+            EditScope.only,
+            medicationNow.add(const Duration(days: 1)),
+          )
+          .original!;
+      final moved = doses([withRaw(marked.source!.resource, raw)])
+          .singleWhere((event) => event.doseTaken);
+      final history = MedicationHistory.find(
+        snapshot([moved.source!.resource]),
+        medicationIdOf(moved.source!.master)!,
+      )!;
+      expect(history.doseOverview(medicationNow).packs, {
+        0: (due: 1, taken: 1),
+      });
+      final cleared = doses([
+        record(moved, medicationNow, taken: false),
+      ]).singleWhere((event) => event.source!.anchor == marked.source!.anchor);
+      expect(cleared.start, moved.start);
+      expect(cleared.doseTaken, isFalse);
+      expect(cleared.source!.component.components('VALARM'), hasLength(1));
+    },
+  );
+
+  test(
+    'reaffirming a record restores its title prefix and removes new alarms',
+    () {
+      final seed = doses(medicationResources(medicationChange(isoprinosin())))
+          .first;
+      final marked = record(seed, medicationNow);
+      final raw = marked.raw
+          .replaceFirst('SUMMARY:✓ Isoprinosin', 'SUMMARY:Updated Isoprinosin')
+          .replaceFirst(
+            'END:VEVENT\r\nEND:VCALENDAR',
+            'BEGIN:VALARM\r\nTRIGGER:PT0S\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR',
+          );
+      final changed = doses([withRaw(marked, raw)]).first;
+      expect(changed.source!.component.components('VALARM'), hasLength(1));
+      final saved = doses([
+        record(changed, medicationNow.add(const Duration(minutes: 10))),
+      ]).first;
+      expect(saved.doseTakenAt, medicationNow);
+      expect(saved.title, '✓ Updated Isoprinosin 2 tbl');
+      expect(saved.source!.component.components('VALARM'), isEmpty);
+    },
+  );
+
+  test(
+    'cutoff reports the latest live record across series without its check',
+    () {
+      final change = medicationChange(isoprinosin());
+      var items = medicationResources(change);
+      final at = DateTime.utc(2026, 12, 3, 5);
+      for (final hour in [7, 12, 19]) {
+        final event = doses(items).firstWhere(
+          (event) => event.start.day == 3 && event.start.hour == hour,
+        );
+        var marked = record(event, at);
+        if (hour == 19) {
+          marked = withRaw(
+            marked,
+            marked.raw.replaceFirst(
+              'RECURRENCE-ID;',
+              'STATUS:CANCELLED\r\nRECURRENCE-ID;',
+            ),
+          );
+        }
+        items = [
+          for (final item in items) item.href == marked.href ? marked : item,
+        ];
+      }
+      final history = MedicationHistory.find(snapshot(items), change.state.id)!;
+      expect(history.doseRecordCount, 3);
+      expect(
+        () => MedicationChange.end(history, at),
+        throwsA(
+          isA<TakenDoseAtCutoff>()
+              .having((error) => error.title, 'title', 'Isoprinosin 2 tbl')
+              .having(
+                (error) => error.wallTime,
+                'time',
+                DateTime.utc(2026, 12, 3, 12),
+              ),
+        ),
+      );
+      expect(
+        MedicationChange.end(
+          history,
+          DateTime.utc(2026, 12, 3, 12),
+        ).deleteWhole,
+        isFalse,
+      );
+      for (final item in history.records) {
+        item.endAt(item.resource, DateTime.utc(2026, 12, 3, 12), at);
+      }
+      expect(
+        MedicationChange.end(history, at, deleteWhole: true).deleteWhole,
+        isTrue,
+      );
+    },
+  );
+
+  test('early records count as due and empty packs have no overview row', () {
+    final change = medicationChange(isoprinosin());
+    final at = DateTime.utc(2026, 12, 2, 16);
+    final items = medicationResources(change);
+    final seed = doses(items).first;
+    final mark = record(seed, at);
+    final history = MedicationHistory.find(
+      snapshot([
+        for (final item in items) item.href == mark.href ? mark : item,
+      ]),
+      change.state.id,
+    )!;
+    expect(history.doseOverview(at).packs, {0: (due: 1, taken: 1)});
+    expect(history.doseOverview(at, includeRecorded: false).packs, isEmpty);
+    expect(history.doseOverview(at).missing, isEmpty);
   });
 
   test(

@@ -128,26 +128,36 @@ class MedicationHistory {
     state.plan.zone,
   );
 
-  Iterable<CalendarEvent> _dosesThrough(DateTime at) {
+  Iterable<CalendarEvent> _dosesThrough(
+    DateTime at, {
+    bool includeRecorded = false,
+  }) {
+    final last = includeRecorded ? _latestTakenDose(at)?.start ?? at : at;
     final window = _doseIndex.window(
       DateTime.utc(1),
-      shiftDays(wallIn(at, state.plan.zone), 1),
+      shiftDays(wallIn(last, state.plan.zone), 1),
     );
     if (window.truncated) throw MedicationProblem.tooLong;
     return window.events.where(
-      (event) => !event.cancelled && !event.start.isAfter(at),
+      (event) =>
+          !event.cancelled &&
+          (!event.start.isAfter(at) || includeRecorded && event.doseTaken),
     );
   }
 
-  MedicationDoseOverview doseOverview(DateTime at) {
-    if (_overviewAt == at) return _overview!;
+  MedicationDoseOverview doseOverview(
+    DateTime at, {
+    bool includeRecorded = true,
+  }) {
+    if (includeRecorded && _overviewAt == at) return _overview!;
     final packNumbers = state.plan.packNumbers;
-    final counts = <int, ({int due, int taken})>{
-      for (final pack in packNumbers) pack: (due: 0, taken: 0),
-    };
+    final counts = <int, ({int due, int taken})>{};
     final missing = <CalendarEvent>[];
     var omitted = 0;
-    for (final event in _dosesThrough(at).toList().reversed) {
+    for (final event in _dosesThrough(
+      at,
+      includeRecorded: includeRecorded,
+    ).toList().reversed) {
       final dose = _details[event.source!.resource.href]!;
       final pack = dose.pack < packNumbers.length
           ? packNumbers[dose.pack]
@@ -163,20 +173,50 @@ class MedicationHistory {
         }
       }
     }
-    _overviewAt = at;
-    return _overview = (packs: counts, missing: missing, more: omitted);
+    final overview = (
+      packs: Map.fromEntries(
+        counts.entries.toList()..sort((a, b) => a.key.compareTo(b.key)),
+      ),
+      missing: missing,
+      more: omitted,
+    );
+    if (includeRecorded) {
+      _overviewAt = at;
+      _overview = overview;
+    }
+    return overview;
   }
 
-  void checkTakenCutoff(DateTime cutoff) {
+  int get doseRecordCount => [
+    for (final record in _doses)
+      for (final node in record.resource.parse().calendars.single.components(
+        'VEVENT',
+      ))
+        if (node.property(medicationTakenProperty) != null) node,
+  ].length;
+
+  ({String title, DateTime start})? _latestTakenDose(DateTime cutoff) {
+    ({String title, DateTime start})? latest;
     for (final record in _doses) {
       if (!record.resource.raw.toUpperCase().contains(
         medicationTakenProperty,
       )) {
         continue;
       }
-      record
+      final dose = record
           ._eventResource(record.resource, cutoff)
-          .checkMedicationCutoff(cutoff);
+          .latestMedicationRecord(cutoff);
+      if (dose != null &&
+          (latest == null || dose.start.isAfter(latest.start))) {
+        latest = dose;
+      }
+    }
+    return latest;
+  }
+
+  void checkTakenCutoff(DateTime cutoff) {
+    if (_latestTakenDose(cutoff) case final dose?) {
+      throw TakenDoseAtCutoff(dose.title, wallIn(dose.start, state.plan.zone));
     }
   }
 
@@ -300,8 +340,11 @@ class MedicationChange {
     DateTime cutoff, {
     bool deleteWhole = false,
   }) {
-    if (deleteWhole) cutoff = DateTime.utc(1);
-    history.checkTakenCutoff(cutoff);
+    if (deleteWhole) {
+      cutoff = DateTime.utc(1);
+    } else {
+      history.checkTakenCutoff(cutoff);
+    }
     final old = history.state;
     return MedicationChange(
       calendar: history.calendar,

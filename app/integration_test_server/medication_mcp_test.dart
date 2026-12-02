@@ -114,8 +114,8 @@ void main() {
           href,
           encodeIcalendar(
             prior.raw.replaceFirst(
-              'BEGIN:VCALENDAR',
-              'BEGIN:VCALENDAR\r\nX-SECOND-CLIENT:yes',
+              'BEGIN:VEVENT',
+              'BEGIN:VEVENT\r\nX-MOZ-LASTACK:20261202T180000Z',
             ),
           ),
           ResourcePrecondition.existing(prior),
@@ -145,7 +145,10 @@ void main() {
       expect(searched[1], isNot(contains('takenAt')));
       final readback = (await dav.getResourceForWrite(parent, href))!;
       final root = readback.parse().calendars.single;
-      expect(root.property('X-SECOND-CLIENT')?.text, 'yes');
+      expect(
+        root.components('VEVENT').first.property('X-MOZ-LASTACK')?.text,
+        '20261202T180000Z',
+      );
       final override = root
           .components('VEVENT')
           .singleWhere((event) => event.property('RECURRENCE-ID') != null);
@@ -179,10 +182,7 @@ void main() {
           parent,
           href,
           encodeIcalendar(
-            prior.raw.replaceFirst(
-              'SUMMARY:Isoprinosin 1 tbl',
-              'SUMMARY:Updated from a second client',
-            ),
+            prior.raw.replaceFirst('DURATION:PT30M', 'DURATION:PT20M'),
           ),
           ResourcePrecondition.existing(prior),
         );
@@ -190,7 +190,86 @@ void main() {
       await mcp.call(tool, {...key(baseline), 'taken': true}, 'conflict');
       proxy.beforeForward = null;
       expect(attempts, 1);
-      expect((await readDose())['title'], 'Updated from a second client');
+      expect(await readDose(), isNot(contains('takenAt')));
+
+      final beforeRace = (await dav.getResourceForWrite(parent, href))!;
+      var putSeen = false;
+      proxy.afterForward = (request, response) async {
+        if (request.uri.path != href.path) return;
+        if (request.method == 'PUT' &&
+            const [200, 201, 204].contains(response.statusCode)) {
+          putSeen = true;
+        }
+        if (!putSeen || request.method != 'PROPFIND') return;
+        proxy.afterForward = null;
+        final prior = (await dav.getResourceForWrite(parent, href))!;
+        await dav.putResource(
+          parent,
+          href,
+          beforeRace.bytes,
+          ResourcePrecondition.existing(prior),
+        );
+      };
+      final raced = await mcp.call(tool, {
+        ...key(await readDose()),
+        'taken': true,
+      });
+      expect(raced['taken'], isFalse);
+      expect(map(raced['event']), isNot(contains('takenAt')));
+
+      final remarked = map(
+        (await mcp.call(tool, {
+          ...key(await readDose()),
+          'taken': true,
+        }))['event'],
+      );
+      final nextDay = tomorrow
+          .add(const Duration(hours: 20))
+          .toIso8601String()
+          .substring(0, 19);
+      final moved = await mcp.call('event_update', {
+        ...key(remarked),
+        'scope': 'only',
+        'changes': {'start': nextDay},
+      }, 'invalid_input');
+      expect(
+        moved['message'],
+        allOf(contains('Isoprinosin'), contains('zrušte záznam')),
+      );
+
+      final beforeMove = (await dav.getResourceForWrite(parent, href))!;
+      final document = beforeMove.parse();
+      final calendarRoot = document.calendars.single;
+      final occurrence = calendarRoot.components('VEVENT').last;
+      final start = icalDateValue(tomorrow.add(const Duration(hours: 20)));
+      final foreignMove = calendarRoot.replacing(
+        occurrence,
+        occurrence.setting('DTSTART', start),
+      );
+      await dav.putResource(
+        parent,
+        href,
+        encodeIcalendar(
+          document.replacing(calendarRoot, foreignMove).serialize(),
+        ),
+        ResourcePrecondition.existing(beforeMove),
+      );
+      final foreignClear = await mcp.call(tool, {
+        ...key(await readDose()),
+        'taken': false,
+      });
+      expect(foreignClear['taken'], isFalse);
+      await undo(mcp, foreignClear);
+
+      final planId = remarked['planId'];
+      final deleted = await mcp.call(planEnd, {
+        'planId': planId,
+        'expectedRevision': 1,
+        'deleteWhole': true,
+      });
+      expect(await dav.getResourceForWrite(parent, href), isNull);
+      await undo(mcp, deleted);
+      expect((await readDose())['takenAt'], remarked['takenAt']);
     },
   );
 

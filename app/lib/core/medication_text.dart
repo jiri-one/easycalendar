@@ -27,6 +27,10 @@ class MedicationText {
         : 'Dose $dose is recorded as taken. Choose a later start for the change or clear the record first.';
   }
 
+  String takenMove(TakenDoseMove error) => _czech
+      ? 'Dávku ${error.title} nelze přesunout na pozdější den. Nejdřív zrušte záznam.'
+      : 'Dose ${error.title} cannot be moved to a later day. Clear the record first.';
+
   String doseProblem(MedicationDoseProblem error) => switch (error) {
     MedicationDoseProblem.notDose =>
       _czech
@@ -34,8 +38,8 @@ class MedicationText {
           : 'Only a scheduled medication dose can have a taken record.',
     MedicationDoseProblem.futureDay =>
       _czech
-          ? 'Záznam lze změnit u dnešní nebo dřívější dávky v časovém pásmu plánu.'
-          : 'The record can be changed for doses today or earlier in the plan’s time zone.',
+          ? 'Jako vzatou lze zaznamenat dnešní nebo dřívější dávku v časovém pásmu plánu.'
+          : 'Only doses today or earlier in the plan’s time zone can be recorded as taken.',
     MedicationDoseProblem.recurrenceId =>
       _czech
           ? 'Zadejte recurrenceId u opakované dávky a vynechte ho u jednorázové dávky.'
