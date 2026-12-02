@@ -486,7 +486,10 @@ class CalDavClient {
     return match;
   }
 
-  Future<CalendarInfo> createCalendar(String name) async {
+  Future<CalendarInfo> createCalendar(
+    String name, {
+    void Function(Uri)? beforeCreate,
+  }) async {
     if (await _unlessMissing(_props(account.url, _discoveryProperties, 0))
         case (final base, final listing)) {
       final entry = listing.entries.firstOrNull;
@@ -497,17 +500,23 @@ class CalDavClient {
         );
       }
       final homes = entry == null ? <Uri>{} : await _homeUrls(base, entry);
-      if (homes.isNotEmpty) return _createCalendar(homes.first, name);
+      if (homes.isNotEmpty) {
+        return _createCalendar(homes.first, name, beforeCreate);
+      }
     }
     final (base, listing) = await _props(_wellKnown, _discoveryProperties, 0);
     final entry = listing.entries.firstOrNull;
     if (entry == null) throw _noCalendars;
     final homes = await _homeUrls(base, entry);
     if (homes.isEmpty) throw _noCalendars;
-    return _createCalendar(homes.first, name);
+    return _createCalendar(homes.first, name, beforeCreate);
   }
 
-  Future<CalendarInfo> _createCalendar(Uri home, String name) async {
+  Future<CalendarInfo> _createCalendar(
+    Uri home,
+    String name,
+    void Function(Uri)? beforeCreate,
+  ) {
     final id = 'easycalendar-${randomCalendarUid()}';
     final segments = home.pathSegments.toList();
     if (segments.lastOrNull == '') segments.removeLast();
@@ -518,10 +527,21 @@ class CalDavClient {
       pathSegments: ['', ...segments, id, ''],
     );
 
+    beforeCreate?.call(target);
+    return createCalendarAt(target, name, null);
+  }
+
+  Future<CalendarInfo> createCalendarAt(
+    Uri target,
+    String name,
+    String? color, {
+    bool retryAfterUncertain = true,
+  }) async {
     const condition = ResourcePrecondition.newResource();
     final body =
         '<C:mkcalendar $_namespaces><D:set><D:prop>'
         '<D:displayname>${_escape(name)}</D:displayname>'
+        '${color == null ? '' : '<A:calendar-color>${_escape(color)}</A:calendar-color>'}'
         '<C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>'
         '</D:prop></D:set></C:mkcalendar>';
     for (var attempt = 0; ; attempt++) {
@@ -538,8 +558,8 @@ class CalDavClient {
         if (error is! TimeoutException && error is! http.ClientException) {
           rethrow;
         }
-        if (attempt == 0) continue;
-        // Both responses may be lost after the server created it, so only a sync can tell.
+        if (attempt == 0 && retryAfterUncertain) continue;
+        // A missing response does not establish that the collection is absent.
         throw const DavFailure('MKCALENDAR', problem: DavProblem.unverified);
       }
       if (response.statusCode == 201 ||
@@ -551,11 +571,27 @@ class CalDavClient {
     }
   }
 
-  Future<CalendarInfo> readCalendar(Uri target) async {
-    final (actual, properties) = await _props(target, _discoveryProperties, 0);
+  Future<CalendarInfo> readCalendar(Uri target) async =>
+      (await _readCalendar(target, revision: false)).$1;
+
+  Future<(CalendarInfo, String?)> calendarRevision(Uri target) =>
+      _readCalendar(target, revision: true);
+
+  Future<(CalendarInfo, String?)> _readCalendar(
+    Uri target, {
+    required bool revision,
+  }) async {
+    final (actual, properties) = await _props(
+      target,
+      revision ? '$_discoveryProperties<D:getetag/>' : _discoveryProperties,
+      0,
+    );
     for (final entry in properties.entries) {
       final calendar = _calendar(actual, entry);
-      if (calendar != null && calendar.href == target) return calendar;
+      if (calendar != null && calendar.href == target) {
+        final etag = entry.property(dav, 'getetag')?.innerText.trim();
+        return (calendar, ResourcePrecondition.usableEtag(etag) ? etag : null);
+      }
     }
     throw const DavFailure('calendar properties');
   }
@@ -563,8 +599,10 @@ class CalDavClient {
   Future<CalendarInfo> updateCalendar(
     CalendarInfo shown,
     String name,
-    String? color,
-  ) async {
+    String? color, {
+    String? ifMatch,
+    void Function()? onAccepted,
+  }) async {
     final updatedName = name.trim();
     final updatedColor = color?.trim();
     if (updatedName.isEmpty ||
@@ -599,9 +637,11 @@ class CalDavClient {
     final (_, response) = await _request(
       'PROPPATCH',
       shown.href,
+      headers: {'If-Match': ?ifMatch},
       body: '<D:propertyupdate $_namespaces>$sets$removes</D:propertyupdate>',
       redirectsAllowed: false,
     );
+    if (response.statusCode == 412) throw const ResourceConflict();
     if (response.statusCode != 207) {
       throw DavFailure('PROPPATCH', status: response.statusCode);
     }
@@ -613,6 +653,7 @@ class CalDavClient {
         recolor && entry.property(apple, 'calendar-color') == null) {
       throw const DavFailure('PROPPATCH');
     }
+    onAccepted?.call();
     final CalendarInfo saved;
     try {
       saved = await readCalendar(shown.href);
@@ -626,6 +667,87 @@ class CalDavClient {
       throw const ResourceConflict();
     }
     return saved;
+  }
+
+  Future<bool> calendarHasMembers(Uri href) async {
+    final (base, listing) = await _props(href, '<D:resourcetype/>', 1);
+    final entries = listing.entries.map((entry) => _resolve(base, entry.href));
+    if (!entries.contains(href)) throw const DavFailure('calendar members');
+    return entries.any((member) => member != href);
+  }
+
+  Future<void> deleteEmptyCalendar(
+    Uri href,
+    String etag, {
+    required void Function() beforeDelete,
+  }) async {
+    if (!ResourcePrecondition.usableEtag(etag)) {
+      throw const UnusableResourceEtag();
+    }
+    final (_, lock) = await _request(
+      'LOCK',
+      href,
+      headers: {'Depth': 'infinity', 'Timeout': 'Second-180'},
+      body:
+          '<D:lockinfo $_namespaces><D:lockscope><D:exclusive/></D:lockscope>'
+          '<D:locktype><D:write/></D:locktype></D:lockinfo>',
+      redirectsAllowed: false,
+    );
+    final token = lock.headers['lock-token'];
+    if (lock.statusCode == 423) throw const ResourceConflict();
+    if (lock.statusCode != 200 ||
+        token == null ||
+        !RegExp(r'^<[^\s<>]+>$').hasMatch(token)) {
+      throw const UnusableResourceEtag();
+    }
+    try {
+      final result = XmlDocument.parse(utf8.decode(lock.bodyBytes));
+      final locks = result.descendantElements.where(
+        (node) => node.namespaceUri == dav && node.localName == 'activelock',
+      );
+      final active = locks.singleOrNull;
+      final timeout = active?.element(dav, 'timeout')?.innerText;
+      final seconds = int.tryParse(timeout?.replaceFirst('Second-', '') ?? '');
+      if (active?.element(dav, 'depth')?.innerText != 'infinity' ||
+          timeout != 'Infinite' && (seconds == null || seconds < 60)) {
+        throw const UnusableResourceEtag();
+      }
+      final (base, listing) = await _props(
+        href,
+        '<D:resourcetype/><D:getetag/>',
+        1,
+      );
+      if (listing.entries.length != 1 ||
+          _resolve(base, listing.entries.single.href) != href ||
+          listing.entries.single.property(dav, 'getetag')?.innerText.trim() !=
+              etag) {
+        throw const ResourceConflict();
+      }
+      beforeDelete();
+      final (_, response) = await _request(
+        'DELETE',
+        href,
+        headers: {'If-Match': etag, 'If': '($token)'},
+        redirectsAllowed: false,
+      );
+      if (response.statusCode == 412 || response.statusCode == 423) {
+        throw const ResourceConflict();
+      }
+      if (!const [200, 204].contains(response.statusCode)) {
+        throw DavFailure('calendar DELETE', status: response.statusCode);
+      }
+    } finally {
+      try {
+        await _request(
+          'UNLOCK',
+          href,
+          headers: {'Lock-Token': token},
+          redirectsAllowed: false,
+        );
+      } on Exception {
+        // A failed unlock expires at the negotiated timeout.
+      }
+    }
   }
 
   Future<CalendarInfo> _createdCalendar(Uri target) async {

@@ -11,10 +11,12 @@ import 'icalendar.dart';
 import 'recurrence.dart';
 
 class EventIndex {
-  EventIndex(CalendarSnapshot snapshot, this.zone) : _snapshot = snapshot {
+  EventIndex(CalendarSnapshot snapshot, this.zone, {bool includeHidden = false})
+    : _snapshot = snapshot {
     final calendars = {
       for (final calendar in snapshot.calendars)
-        if (calendar.visible && calendar.available) calendar.href: calendar,
+        if (calendar.available && (includeHidden || calendar.visible))
+          calendar.href: calendar,
     };
     final series = <(Uri, String), _Series>{};
     for (final resource in snapshot.resources) {
@@ -57,6 +59,16 @@ class EventIndex {
   final CalendarSnapshot _snapshot;
   CalendarSnapshot get snapshot => _snapshot;
   late final List<_Series> _series;
+
+  CalendarEvent? resourceEvent(DateTime? anchor) {
+    final series = _series.singleOrNull;
+    if (series == null) return null;
+    if (anchor == null) {
+      return series.standaloneEvents().firstOrNull;
+    }
+    return series.at(anchor);
+  }
+
   final _token = Capability();
   var _inWorker = false;
 
@@ -160,13 +172,19 @@ class EventIndex {
 
   ({List<CalendarEvent> events, bool truncated}) window(
     DateTime first,
-    DateTime last,
-  ) {
+    DateTime last, {
+    String? search,
+  }) {
     final query = _Query(first, last, zone);
     final events = <CalendarEvent>[];
+    final terms = search == null ? null : _searchTerms(search);
     collect:
     for (final series in _series) {
+      if (terms != null && !series.mightMatch(terms)) continue;
       for (final event in series.events(query)) {
+        if (terms != null && !series.matches(event.source!.component, terms)) {
+          continue;
+        }
         if (events.length == 50000) {
           query.truncated = true;
           break collect;
@@ -178,7 +196,7 @@ class EventIndex {
   }
 
   List<CalendarEvent> search(String input, DateTime today) {
-    final terms = _searchText(input.trim()).split(RegExp(r'\s+'));
+    final terms = _searchTerms(input);
     if (terms.first.isEmpty) return [];
     final immediate = _Query(today, shiftDays(today, 1), zone);
     final future = _Query(shiftDays(today, 1), shiftDays(today, 366), zone);
@@ -217,6 +235,9 @@ class EventIndex {
     return hits.take(80).toList();
   }
 }
+
+List<String> _searchTerms(String input) =>
+    _searchText(input.trim()).split(RegExp(r'\s+'));
 
 int _compare(CalendarEvent a, CalendarEvent b) {
   final day = dayOf(a.start).compareTo(dayOf(b.start));
@@ -549,10 +570,22 @@ class _Series {
     return timing;
   }
 
-  Iterable<CalendarEvent> _events(_Query query) sync* {
+  CalendarEvent? at(DateTime anchor) {
+    final day = _start?.allDay == true
+        ? dayOf(anchor)
+        : dayOf(tz.TZDateTime.from(anchor, zone));
+    return _events(
+      _Query(day, shiftDays(day, 1), zone),
+      anchor: anchor,
+    ).singleOrNull;
+  }
+
+  Iterable<CalendarEvent> _events(_Query query, {DateTime? anchor}) sync* {
     final master = _master;
     if (master == null || _start == null) {
-      yield* standaloneEvents(query);
+      yield* anchor == null
+          ? standaloneEvents(query)
+          : standaloneEvents().where((event) => event.source!.anchor == anchor);
       return;
     }
     if (_cancelled(master)) return;
@@ -608,6 +641,7 @@ class _Series {
     query.truncated |= budget.truncated;
     for (final MapEntry(key: key, value: (node, date, own))
         in timing.exact.entries) {
+      if (anchor != null && anchor != key) continue;
       if (_cancelled(node) ||
           timing.exclusions.contains(key) &&
               node.property('RECURRENCE-ID')?.parameter('RANGE') != null) {
@@ -616,20 +650,22 @@ class _Series {
       final range = timing.rangeAt(key);
       if (range != null && _cancelled(range.$2)) continue;
       final span = own ?? occurrences[key]?.$2 ?? duration;
-      if (_event(query, node, date, span, anchor: key) case final event?) {
+      if (_event(anchor == null ? query : null, node, date, span, anchor: key)
+          case final event?) {
         yield event;
       }
     }
     for (final MapEntry(key: key, value: (date, span)) in occurrences.entries) {
+      if (anchor != null && anchor != key) continue;
       if (timing.exclusions.contains(key) || timing.exact.containsKey(key)) {
         continue;
       }
       final range = timing.rangeAt(key);
       if (range != null && _cancelled(range.$2)) continue;
       final event = range == null
-          ? _event(query, master, date, span)
+          ? _event(anchor == null ? query : null, master, date, span)
           : _event(
-              query,
+              anchor == null ? query : null,
               range.$2,
               date.at(date.wall.add(range.$3)),
               range.$4,

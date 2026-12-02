@@ -43,21 +43,24 @@ class SmtpCredentials {
         : null;
   }
 
-  Future<({SmtpSettings settings, String? password})> read() =>
-      _queue.run(() async {
-        var values = await cache.preferences();
-        final settings = SmtpSettings(values)..validate();
-        if (settings.username.isEmpty) {
-          return (settings: settings, password: null);
-        }
-        values = await _migrate(values);
-        final key = _boundKey(values);
-        final password = key == null ? null : await passwords.read(key);
-        if (password == null || password.isEmpty) {
-          throw const SmtpPasswordRequired();
-        }
-        return (settings: settings, password: password);
-      });
+  Future<({SmtpSettings settings, String? password})> read({
+    bool readOnly = false,
+  }) => _queue.run(() async {
+    var values = await cache.preferences();
+    final settings = SmtpSettings(values)..validate();
+    if (settings.username.isEmpty) {
+      return (settings: settings, password: null);
+    }
+    if (!readOnly) values = await _migrate(values);
+    final key = readOnly && !values.containsKey(_reference)
+        ? _legacyKey
+        : _boundKey(values);
+    final password = key == null ? null : await passwords.read(key);
+    if (password == null || password.isEmpty) {
+      throw const SmtpPasswordRequired();
+    }
+    return (settings: settings, password: password);
+  });
 
   Future<void> save(Map<String, String> changes, String? password) =>
       _queue.run(() async {

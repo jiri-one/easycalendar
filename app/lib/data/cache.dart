@@ -9,6 +9,34 @@ typedef PendingMedicationWrite = ({String id, String name});
 class CalendarCache {
   CalendarCache._(this._db);
 
+  static Future<CalendarCache> openReadOnly(String path) async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    return _withBusyTimeout(db);
+  }
+
+  static Future<CalendarCache> openLocalSettings(String path) async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    return _withBusyTimeout(db);
+  }
+
+  static Future<CalendarCache> _withBusyTimeout(Database db) async {
+    try {
+      await db.rawQuery('PRAGMA busy_timeout = 5000');
+      return CalendarCache._(db);
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
+  }
+
   static Future<CalendarCache> open(String path) async {
     sqfliteFfiInit();
     final db = await databaseFactoryFfi.openDatabase(
@@ -217,10 +245,20 @@ CREATE TABLE medication_write (
     List<CalendarInfo> calendars,
   ) async {
     final batch = tx.batch();
+    final key =
+        (await tx.query(
+              'account',
+              columns: ['secret_key'],
+            )).firstOrNull?['secret_key']
+            as String?;
     for (final calendar in calendars) {
+      final pending = key == null
+          ? null
+          : visibilityPreference(key, calendar.href);
       batch.rawInsert(
         '''
-INSERT INTO calendar (href, name, color, read_only) VALUES (?, ?, ?, ?)
+INSERT INTO calendar (href, name, color, read_only, visible)
+VALUES (?, ?, ?, ?, coalesce((SELECT cast(value AS integer) FROM preference WHERE name = ?), 1))
 ON CONFLICT(href) DO UPDATE SET name=excluded.name, color=excluded.color,
 read_only=excluded.read_only, available=1
 ''',
@@ -229,8 +267,12 @@ read_only=excluded.read_only, available=1
           calendar.name,
           calendar.color,
           calendar.readOnly ? 1 : 0,
+          pending,
         ],
       );
+      if (pending != null) {
+        batch.delete('preference', where: 'name = ?', whereArgs: [pending]);
+      }
     }
     await batch.commit(noResult: true);
     await _fillMarkers(tx);
@@ -296,6 +338,52 @@ read_only=excluded.read_only, available=1
       whereArgs: [href.toString()],
     );
   }
+
+  static String visibilityPreference(String accountKey, Uri href) =>
+      'calendarVisibility:$accountKey:$href';
+
+  Future<bool> compareVisibility(
+    String accountKey,
+    Uri href,
+    bool expected,
+    bool visible,
+  ) => _db.transaction((tx) async {
+    final key = (await tx.query(
+      'account',
+      columns: ['secret_key'],
+    )).firstOrNull?['secret_key'];
+    if (key != accountKey) return false;
+    final row = (await tx.query(
+      'calendar',
+      columns: ['visible'],
+      where: 'href = ?',
+      whereArgs: [href.toString()],
+    )).firstOrNull;
+    if (row != null) {
+      if ((row['visible'] == 1) != expected) return false;
+      await tx.update(
+        'calendar',
+        {'visible': visible ? 1 : 0},
+        where: 'href = ?',
+        whereArgs: [href.toString()],
+      );
+      return true;
+    }
+    // A calendar created while the desktop is closed has no row until its first sync.
+    final name = visibilityPreference(accountKey, href);
+    final pending = (await tx.query(
+      'preference',
+      columns: ['value'],
+      where: 'name = ?',
+      whereArgs: [name],
+    )).firstOrNull;
+    if ((pending?['value'] != '0') != expected) return false;
+    await tx.insert('preference', {
+      'name': name,
+      'value': visible ? '1' : '0',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return true;
+  });
 
   CalendarInfo _calendar(Map<String, Object?> row) => CalendarInfo(
     href: Uri.parse(row['href'] as String),

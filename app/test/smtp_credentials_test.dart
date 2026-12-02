@@ -65,6 +65,14 @@ void main() {
     final passwords = _Passwords();
     final provider = SmtpCredentials(cache, passwords);
 
+    final before = await cache.preferences();
+    expect(
+      (await provider.read(readOnly: true)).password,
+      'legacy-test-password',
+    );
+    expect(await cache.preferences(), before);
+    expect(passwords.values.keys, ['reply-smtp']);
+
     final legacy = await provider.read();
     final legacyBinding = (await cache.preferences())['smtpPasswordKey'];
     expect(legacy.password, 'legacy-test-password');

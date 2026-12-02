@@ -12,9 +12,110 @@
 
 struct _MyApplication {
   GtkApplication parent_instance;
+  guint control_id;
+  bool pending_sync;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static FlMethodChannel* control_channel(MyApplication* self) {
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(self));
+  if (windows == nullptr) return nullptr;
+  auto* window = G_OBJECT(windows->data);
+  if (g_object_get_data(window, "calendar-control-ready") == nullptr) return nullptr;
+  return FL_METHOD_CHANNEL(g_object_get_data(window, "desktop-channel"));
+}
+
+static void flush_calendar_sync(MyApplication* self) {
+  if (!self->pending_sync) return;
+  auto* channel = control_channel(self);
+  if (channel == nullptr) return;
+  self->pending_sync = false;
+  fl_method_channel_invoke_method(channel, "syncCalendar", nullptr, nullptr,
+                                  nullptr, nullptr);
+}
+
+static void visibility_finished(GObject* object, GAsyncResult* result,
+                                gpointer user_data) {
+  auto* invocation = G_DBUS_METHOD_INVOCATION(user_data);
+  g_autoptr(FlMethodResponse) response = fl_method_channel_invoke_method_finish(
+      FL_METHOD_CHANNEL(object), result, nullptr);
+  if (response != nullptr && FL_IS_METHOD_SUCCESS_RESPONSE(response)) {
+    FlValue* value = fl_method_success_response_get_result(
+        FL_METHOD_SUCCESS_RESPONSE(response));
+    if (value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL) {
+      g_dbus_method_invocation_return_value(invocation,
+          g_variant_new("(b)", fl_value_get_bool(value)));
+      return;
+    }
+  }
+  g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR,
+      G_DBUS_ERROR_FAILED, "Could not change calendar visibility.");
+}
+
+static void calendar_control_method(GDBusConnection*, const gchar*,
+                                    const gchar*, const gchar*,
+                                    const gchar* method, GVariant* args,
+                                    GDBusMethodInvocation* invocation,
+                                    gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  if (g_str_equal(method, "Sync")) {
+    self->pending_sync = true;
+    flush_calendar_sync(self);
+    g_dbus_method_invocation_return_value(invocation, nullptr);
+    return;
+  }
+  auto* channel = control_channel(self);
+  if (channel == nullptr) {
+    g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR,
+        G_DBUS_ERROR_FAILED, "EasyCalendar is still starting.");
+    return;
+  }
+  const gchar* key;
+  const gchar* href;
+  gboolean expected;
+  gboolean visible;
+  g_variant_get(args, "(&s&sbb)", &key, &href, &expected, &visible);
+  g_autoptr(FlValue) values = fl_value_new_list();
+  fl_value_append_take(values, fl_value_new_string(key));
+  fl_value_append_take(values, fl_value_new_string(href));
+  fl_value_append_take(values, fl_value_new_bool(expected));
+  fl_value_append_take(values, fl_value_new_bool(visible));
+  fl_method_channel_invoke_method(channel, "compareCalendarVisibility", values,
+                                  nullptr, visibility_finished, invocation);
+}
+
+static gboolean my_application_dbus_register(GApplication* app,
+    GDBusConnection* connection, const gchar* object_path, GError** error) {
+  if (!G_APPLICATION_CLASS(my_application_parent_class)->dbus_register(
+          app, connection, object_path, error)) return FALSE;
+  const gchar* xml = "<node><interface name='" APPLICATION_ID ".Control'>"
+      "<method name='Sync'/>"
+      "<method name='CompareVisibility'><arg type='s' direction='in'/>"
+      "<arg type='s' direction='in'/><arg type='b' direction='in'/>"
+      "<arg type='b' direction='in'/><arg type='b' direction='out'/>"
+      "</method></interface></node>";
+  g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, error);
+  if (node == nullptr) return FALSE;
+  static const GDBusInterfaceVTable control = {
+      calendar_control_method, nullptr, nullptr, {nullptr}};
+  auto* self = MY_APPLICATION(app);
+  self->control_id = g_dbus_connection_register_object(connection,
+      "/one/jiri/easycalendar/Control", node->interfaces[0], &control,
+      app, nullptr, error);
+  return self->control_id != 0;
+}
+
+static void my_application_dbus_unregister(GApplication* app,
+    GDBusConnection* connection, const gchar* object_path) {
+  auto* self = MY_APPLICATION(app);
+  if (self->control_id != 0) {
+    g_dbus_connection_unregister_object(connection, self->control_id);
+    self->control_id = 0;
+  }
+  G_APPLICATION_CLASS(my_application_parent_class)->dbus_unregister(
+      app, connection, object_path);
+}
 
 static const gchar* user_locale(const gchar* category) {
   for (const auto* name : {"LC_ALL", category, "LANG"}) {
@@ -148,7 +249,12 @@ static void drag_received(GtkWidget*, GdkDragContext* drag, gint, gint,
 static void desktop_method_call(FlMethodChannel*, FlMethodCall* call,
                                 gpointer window) {
   const gchar* method = fl_method_call_get_name(call);
-  if (g_str_equal(method, "getAppearance")) {
+  if (g_str_equal(method, "calendarControlReady")) {
+    g_object_set_data(G_OBJECT(window), "calendar-control-ready", GINT_TO_POINTER(1));
+    auto* app = gtk_window_get_application(GTK_WINDOW(window));
+    flush_calendar_sync(MY_APPLICATION(app));
+    fl_method_call_respond_success(call, nullptr, nullptr);
+  } else if (g_str_equal(method, "getAppearance")) {
     g_autoptr(FlValue) value = desktop_appearance(GTK_WIDGET(window));
     fl_method_call_respond_success(call, value, nullptr);
   } else if (g_str_equal(method, "openCalendarFile") ||
@@ -261,6 +367,8 @@ static void my_application_open(GApplication* application, GFile** files,
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
   G_APPLICATION_CLASS(klass)->open = my_application_open;
+  G_APPLICATION_CLASS(klass)->dbus_register = my_application_dbus_register;
+  G_APPLICATION_CLASS(klass)->dbus_unregister = my_application_dbus_unregister;
 }
 
 static void my_application_init(MyApplication*) {}

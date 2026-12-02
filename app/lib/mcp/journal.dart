@@ -1,0 +1,343 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import '../core/calendar.dart';
+import '../core/event_edit.dart';
+import '../core/icalendar.dart';
+import '../data/event_writer.dart';
+import 'errors.dart';
+
+enum ChangeKind { event, calendar, visibility }
+
+class ChangeStep {
+  ChangeStep(Row row)
+    : id = row['id'] as int,
+      changeId = row['change_id'] as String,
+      kind = ChangeKind.values.byName(row['kind'] as String),
+      calendar = Uri.parse(row['calendar'] as String),
+      href = Uri.parse(row['href'] as String),
+      before = row['before_value'] as Uint8List?,
+      after = row['after_value'] as Uint8List?,
+      afterEtag = row['after_etag'] as String?,
+      state = row['state'] as String,
+      reverses = row['reverses'] as int?,
+      reversedBy = row['reversed_by'] as String?;
+
+  final int id;
+  final String changeId;
+  final ChangeKind kind;
+  final Uri calendar;
+  final Uri href;
+  final Uint8List? before;
+  final Uint8List? after;
+  final String? afterEtag;
+  final String state;
+  final int? reverses;
+  final String? reversedBy;
+  late final bool hasParticipants =
+      kind == ChangeKind.event &&
+      (_calendarHasParticipants(before) || _calendarHasParticipants(after));
+
+  Map<String, Object?> summary() => {
+    'kind': kind.name,
+    'calendar': calendar.toString(),
+    'href': href.toString(),
+    'action': before == null ? 'create' : (after == null ? 'delete' : 'update'),
+    'state': state == 'pending' ? 'uncertain' : state,
+    'etag': afterEtag,
+    if (hasParticipants) 'hasParticipants': true,
+    if (reversedBy != null) 'reversedBy': reversedBy,
+  };
+}
+
+class ReplyDeliveryRecord {
+  ReplyDeliveryRecord(Row row)
+    : recipient = row['recipient'] as String,
+      state = row['state'] as String,
+      source = (jsonDecode(row['source'] as String) as Map)
+          .cast<String, Object?>(),
+      acknowledged = row['acknowledged'] == 1;
+
+  final String recipient;
+  final String state;
+  final Map<String, Object?> source;
+  final bool acknowledged;
+
+  Map<String, Object?> summary() => {
+    'recipient': recipient,
+    'state': state == 'pending' ? 'uncertain' : state,
+  };
+
+  Map<String, Object?> undoNotice() => {
+    ...summary(),
+    'message': state == 'server' || state == 'smtp'
+        ? 'The organizer already has the reply. You can send a new one.'
+        : 'Reply delivery was uncertain. Check before sending another one.',
+    'replyAgain': {
+      'tool': 'invitation_respond',
+      'source': source,
+      if (source.containsKey('href')) 'requiresFreshEtag': true,
+    },
+  };
+}
+
+class ChangeJournal {
+  ChangeJournal(String path) : _db = sqlite3.open(path) {
+    _db.execute('PRAGMA busy_timeout = 5000');
+    _db.execute('PRAGMA synchronous = FULL');
+    _db.execute('''
+CREATE TABLE IF NOT EXISTS step (
+  id INTEGER PRIMARY KEY,
+  change_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  stamp TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  calendar TEXT NOT NULL,
+  href TEXT NOT NULL,
+  before_value BLOB,
+  after_value BLOB,
+  before_etag TEXT,
+  after_etag TEXT,
+  state TEXT NOT NULL DEFAULT 'pending',
+  reverses INTEGER REFERENCES step(id),
+  reversed_by TEXT
+)
+''');
+    _db.execute(
+      'CREATE INDEX IF NOT EXISTS steps_by_change ON step(change_id)',
+    );
+    _db.execute('''
+CREATE TABLE IF NOT EXISTS reply_delivery (
+  change_id TEXT PRIMARY KEY,
+  operation TEXT NOT NULL,
+  stamp TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  source TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  acknowledged INTEGER NOT NULL DEFAULT 0
+)
+''');
+  }
+
+  final Database _db;
+
+  ChangeBatch batch(String operation) => ChangeBatch(this, operation);
+
+  List<ChangeStep> steps(String id) => _db
+      .select(
+        "SELECT * FROM step WHERE change_id = ? AND state != 'cancelled' ORDER BY id",
+        [id],
+      )
+      .map(ChangeStep.new)
+      .toList();
+
+  ReplyDeliveryRecord? delivery(String id) => _db
+      .select(
+        "SELECT * FROM reply_delivery WHERE change_id = ? AND state != 'draft'",
+        [id],
+      )
+      .map(ReplyDeliveryRecord.new)
+      .singleOrNull;
+
+  List<Map<String, Object?>> recent(int limit) => [
+    for (final row in _db.select(
+      '''
+SELECT change_id, operation, stamp FROM (
+  SELECT change_id, operation, stamp FROM step WHERE state != 'cancelled'
+  UNION
+  SELECT change_id, operation, stamp FROM reply_delivery WHERE state != 'draft'
+)
+ORDER BY stamp DESC LIMIT ?
+''',
+      [limit],
+    ))
+      {
+        'changeId': row['change_id'],
+        'operation': row['operation'],
+        'time': row['stamp'],
+        'steps': steps(row['change_id'] as String)
+            .map((step) => step.summary())
+            .toList(),
+        if (delivery(row['change_id'] as String) case final reply?)
+          'replyDelivery': reply.summary(),
+      },
+  ];
+
+  void close() {
+    try {
+      _db.execute('''
+CREATE TEMP TABLE expired AS
+SELECT change_id FROM (
+  SELECT change_id, stamp FROM step
+  UNION
+  SELECT change_id, stamp FROM reply_delivery
+)
+ORDER BY stamp DESC LIMIT -1 OFFSET 500
+''');
+      _db.execute('DELETE FROM step WHERE change_id IN expired');
+      _db.execute('DELETE FROM reply_delivery WHERE change_id IN expired');
+    } finally {
+      _db.close();
+    }
+  }
+}
+
+class ChangeBatch {
+  ChangeBatch(this.journal, this.operation);
+
+  final ChangeJournal journal;
+  final String operation;
+  final String id = randomCalendarUid();
+  final String _stamp = DateTime.now().toUtc().toIso8601String();
+  Database get _db => journal._db;
+  List<ChangeStep> get steps => journal.steps(id);
+  ReplyDeliveryRecord? get delivery => journal.delivery(id);
+  ChangeStep? reversing;
+  bool rollingBack = false;
+
+  int begin(
+    ChangeKind kind,
+    Uri calendar,
+    Uri href, {
+    List<int>? before,
+    List<int>? after,
+    String? beforeEtag,
+  }) {
+    _db.execute(
+      '''
+INSERT INTO step (change_id, operation, stamp, kind, calendar, href,
+                  before_value, after_value, before_etag, reverses)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+''',
+      [
+        id,
+        operation,
+        _stamp,
+        kind.name,
+        calendar.toString(),
+        href.toString(),
+        if (before == null) null else Uint8List.fromList(before),
+        if (after == null) null else Uint8List.fromList(after),
+        beforeEtag,
+        reversing?.id,
+      ],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  void applied(int step, {String? etag, List<int>? stored, int? compensates}) {
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      if (stored != null) {
+        _db.execute('UPDATE step SET after_value = ? WHERE id = ?', [
+          Uint8List.fromList(stored),
+          step,
+        ]);
+      }
+      final rollback = compensates ?? (rollingBack ? reversing?.id : null);
+      _db.execute('UPDATE step SET state = ?, after_etag = ? WHERE id = ?', [
+        rollback == null ? 'applied' : 'rolled_back',
+        etag,
+        step,
+      ]);
+      if (rollback != null) {
+        _db.execute("UPDATE step SET state = 'rolled_back' WHERE id = ?", [
+          rollback,
+        ]);
+        if (reversing?.reverses case final original?) {
+          _db.execute(
+            'UPDATE step SET reversed_by = NULL WHERE id = ? AND reversed_by = ?',
+            [original, id],
+          );
+        }
+      }
+      if (reversing case final original? when rollback == null) {
+        _db.execute('UPDATE step SET reversed_by = ? WHERE id = ?', [
+          id,
+          original.id,
+        ]);
+      }
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  void record(int step, EventWriteReceipt receipt, {int? compensates}) =>
+      applied(
+        step,
+        etag: receipt.after?.etag,
+        stored: receipt.after?.bytes,
+        compensates: compensates,
+      );
+
+  void cancel(int step) =>
+      _db.execute("UPDATE step SET state = 'cancelled' WHERE id = ?", [step]);
+
+  void beginDelivery(String recipient, Map<String, Object?> source) =>
+      _db.execute(
+        'INSERT INTO reply_delivery (change_id, operation, stamp, recipient, source) VALUES (?, ?, ?, ?, ?)',
+        [id, operation, _stamp, recipient, jsonEncode(source)],
+      );
+
+  void finishDelivery(String state) => _db.execute(
+    'UPDATE reply_delivery SET state = ? WHERE change_id = ?',
+    [state, id],
+  );
+
+  void acknowledgeDelivery(String original) => _db.execute(
+    'UPDATE reply_delivery SET acknowledged = 1 WHERE change_id = ?',
+    [original],
+  );
+
+  Future<T> write<T>(int step, Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } catch (error) {
+      if (definitelyRejected(error)) cancel(step);
+      rethrow;
+    }
+  }
+}
+
+bool _calendarHasParticipants(List<int>? bytes) {
+  if (bytes == null) return false;
+  try {
+    for (final root in IcalDocument.parse(decodeIcalendar(bytes)).calendars) {
+      for (final event in root.components('VEVENT')) {
+        if (event.property('ORGANIZER') != null ||
+            event.property('ATTENDEE') != null) {
+          return true;
+        }
+      }
+    }
+  } on FormatException {
+    return false;
+  } on CalendarInputLimit {
+    return false;
+  }
+  return false;
+}
+
+List<int> calendarMetadata(String name, String? color) =>
+    utf8.encode(jsonEncode([name, color]));
+
+(String, String?) decodeCalendarMetadata(List<int> bytes) {
+  final values = jsonDecode(utf8.decode(bytes)) as List;
+  return (values[0] as String, values[1] as String?);
+}
+
+List<int> visibilityValue(bool visible) => [visible ? 1 : 0];
+bool decodeVisibility(List<int> bytes) => bytes.single == 1;
+
+bool journalBytesEqual(List<int> left, List<int> right) =>
+    left.length == right.length &&
+    Iterable<int>.generate(left.length).every((i) => left[i] == right[i]);
+
+bool isCurrentResource(CalendarResource? current, ChangeStep step) =>
+    step.after == null
+    ? current == null
+    : current != null && current.etag == step.afterEtag;

@@ -84,7 +84,7 @@ def with_build_tools(env):
     raise RuntimeError('CMake and Ninja are required. On Arch Linux, run sudo pacman -S cmake ninja.')
 
 
-def find_sdk(root, env):
+def find_flutter(root, env):
     search_path = env.get('PATH', os.defpath)
     explicit = env.get('EASYCALENDAR_FLUTTER_BIN')
     candidates = [explicit] if explicit else [
@@ -96,20 +96,25 @@ def find_sdk(root, env):
     for candidate in candidates:
         executable = shutil.which(str(candidate), path=search_path) if candidate else None
         if executable:
-            output = subprocess.check_output(
-                [executable, *FLUTTER_FLAGS, '--version', '--machine'], env=env, text=True,
-            )
-            info = json.loads(output)
-            if not info.get('flutterRoot') or not info.get('frameworkVersion'):
-                raise RuntimeError('Flutter did not report its SDK root and framework version.')
-            return Path(info['flutterRoot']) / 'bin/flutter', info
+            return Path(executable)
     raise RuntimeError('Flutter SDK was not found. Set EASYCALENDAR_FLUTTER_BIN.')
 
 
-def source_snapshot(root):
+def find_sdk(root, env):
+    executable = find_flutter(root, env)
+    output = subprocess.check_output(
+        [executable, *FLUTTER_FLAGS, '--version', '--machine'], env=env, text=True,
+    )
+    info = json.loads(output)
+    if not info.get('flutterRoot') or not info.get('frameworkVersion'):
+        raise RuntimeError('Flutter did not report its SDK root and framework version.')
+    return Path(info['flutterRoot']) / 'bin/flutter', info
+
+
+def source_snapshot(root, inputs=INPUTS, required=REQUIRED_INPUTS):
     git = ['git', '-C', str(root)]
     output = subprocess.check_output(
-        [*git, 'ls-tree', '-r', '-z', '--full-tree', 'HEAD', '--', *INPUTS],
+        [*git, 'ls-tree', '-r', '-z', '--full-tree', 'HEAD', '--', *inputs],
     )
     entries = {}
     for entry in output.split(b'\0')[:-1]:
@@ -122,7 +127,7 @@ def source_snapshot(root):
         if kind != b'blob' or mode not in (b'100644', b'100755'):
             raise RuntimeError(f'Build inputs must be regular files: {name}')
         entries[name] = (mode, object_id)
-    for name in REQUIRED_INPUTS:
+    for name in required:
         if name not in entries:
             raise RuntimeError(f'Missing committed build input: {name}')
 
@@ -204,16 +209,16 @@ def release_ready(release):
     )
 
 
-def last_good_binary(state):
+def last_good_binary(state, binary=BINARY, ready=release_ready):
     current = state / 'current'
     if current.is_symlink():
         directory = state / current.readlink()
-        if directory.parent == state / 'releases' and release_ready(directory):
-            return directory / BINARY
+        if directory.parent == state / 'releases' and ready(directory):
+            return directory / binary
     return None
 
 
-def activate(state, release):
+def activate(state, release, ready=release_ready):
     current = state / 'current'
     target = release.relative_to(state)
     if not current.is_symlink() or current.readlink() != target:
@@ -223,7 +228,7 @@ def activate(state, release):
         pending.replace(current)
     releases = sorted(
         (path for path in release.parent.iterdir()
-         if re.fullmatch(r'[0-9a-f]{64}', path.name) and release_ready(path)),
+         if re.fullmatch(r'[0-9a-f]{64}', path.name) and ready(path)),
         key=lambda path: path.stat().st_mtime_ns,
         reverse=True,
     )
