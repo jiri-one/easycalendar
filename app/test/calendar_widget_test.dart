@@ -5005,6 +5005,13 @@ void main() {
         LogicalKeyboardKey.tab,
         modifier: LogicalKeyboardKey.shiftLeft,
       );
+      final continuation = find.text('Pokračovat ze stejného balení');
+      expect(Focus.of(tester.element(continuation)).hasFocus, isTrue);
+      await _press(
+        tester,
+        LogicalKeyboardKey.tab,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
       final remove = find.byTooltip('Odebrat balení 2 (Enter)');
       expect(Focus.of(tester.element(remove)).hasFocus, isTrue);
       await _press(tester, LogicalKeyboardKey.enter);
@@ -5017,6 +5024,36 @@ void main() {
       await put(units.last, '1');
       await _press(
         tester,
+        LogicalKeyboardKey.tab,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
+      await _press(
+        tester,
+        LogicalKeyboardKey.tab,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
+      expect(Focus.of(tester.element(continuation)).hasFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.space);
+      final toggle = find.widgetWithText(
+        CalendarToggleTile,
+        'Pokračovat ze stejného balení',
+      );
+      expect(tester.widget<CalendarToggleTile>(toggle).value, isTrue);
+      expect(
+        find.descendant(of: toggle, matching: find.byType(FocusOutline)),
+        findsOneWidget,
+      );
+      final doseChangeHeading = find.text('Změna dávkování v balení 1');
+      expect(doseChangeHeading, findsOneWidget);
+      expect(field('Jednotek z tohoto balení'), findsOneWidget);
+      await Scrollable.ensureVisible(
+        tester.element(doseChangeHeading),
+        alignment: 0.1,
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'medication-dose-change-focus-$suffix');
+      await _press(
+        tester,
         LogicalKeyboardKey.keyS,
         modifier: LogicalKeyboardKey.altLeft,
       );
@@ -5026,6 +5063,10 @@ void main() {
       );
       expect(find.textContaining('25 dávek • 2 tbl na dávku'), findsOneWidget);
       expect(
+        find.textContaining('Změna dávkování v balení 1 •'),
+        findsOneWidget,
+      );
+      expect(
         find.textContaining(
           'Zavolat o další balení: Isoprinosin (Anička), MUDr. Nováková, 603 123 456',
         ),
@@ -5034,6 +5075,7 @@ void main() {
       await _shot(tester, 'medication-summary-$suffix');
       await control(tester, LogicalKeyboardKey.keyS);
       expect(saved.single.state.plan.packs.map((pack) => pack.perDose), [2, 1]);
+      expect(saved.single.state.plan.packNumbers, [0, 0]);
       expect(saved.single.state.plan.person, 'Anička');
       expect(saved.single.state.plan.doctor, 'MUDr. Nováková');
       expect(saved.single.state.plan.phone, '603 123 456');

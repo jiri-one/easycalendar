@@ -192,16 +192,20 @@ final _medicationPlan = Schema.object(
     'doctor': Schema.string(maxLength: 200),
     'phone': Schema.string(maxLength: 100),
     'packs': Schema.list(
+      description: 'Dosing entries in order. A physical pack starts with a regular entry and includes all following entries marked continuesPreviousPack. For one box of 100 tablets, split the units into 50 at 2 per dose, then 50 at 1 per dose with continuesPreviousPack true.',
       maxItems: 32,
       items: Schema.object(
         required: ['units', 'unitsPerDose', 'times'],
         additionalProperties: false,
         properties: {
           'units': Schema.num(
-            description: 'Total units in the pack, with up to two decimals.',
+            description: 'Units used with this entry’s dosing, with up to two decimals. The entries for one physical pack add up to the pack size.',
           ),
           'unitsPerDose': Schema.num(
             description: 'Units per dose, with up to two decimals.',
+          ),
+          'continuesPreviousPack': Schema.bool(
+            description: 'Use the same physical pack as the previous entry. This schedule starts when the previous entry’s units are used up. Defaults to false and must be false on the first entry.',
           ),
           'times': Schema.list(items: _planClock, maxItems: 24),
           'weekdays': Schema.list(
@@ -394,7 +398,7 @@ final _tools = [
   ),
   _tool(
     'medication_plan_get',
-    'Read a medication plan by planId or any member href. Returns saveInput, the remaining dose and call schedule and editable stock from at (defaults to now). The desktop opens the events as one plan.',
+    'Read a medication plan by planId or any member href. Returns saveInput, the remaining doses and call, and stock for the current physical pack as of the optional at moment (defaults to now). In a plan with dose changes within a pack, summary.packs has one item per entry and gives its physical pack number. The desktop opens the events as one plan.',
     {'planId': _planId, 'href': _href, 'at': _planMoment},
     readOnly: true,
   ),
@@ -407,7 +411,7 @@ final _tools = [
       'expectedRevision': _planRevision,
       'effectiveAt': _planMoment,
       'remainingUnits': Schema.num(
-        description: 'Optional new balance of the active pack at effectiveAt.',
+        description: 'Optional counted balance in the active physical pack at effectiveAt. Units fill its dosing entries from the last entry back.',
       ),
       'dryRun': Schema.bool(),
     },

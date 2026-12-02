@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar_time.dart';
@@ -9,6 +11,7 @@ class MedicationPack {
     this.times, {
     this.weekdays = const [],
     this.notes = '',
+    this.continuesPreviousPack = false,
   });
 
   final num units;
@@ -16,6 +19,7 @@ class MedicationPack {
   final List<int> times;
   final List<int> weekdays;
   final String notes;
+  final bool continuesPreviousPack;
 
   static const initial = MedicationPack(50, 1, [420, 720, 1140]);
 }
@@ -64,6 +68,11 @@ class MedicationPlan {
   final int? callLead;
   final int callTime;
 
+  bool get hasDoseChanges => packs.any((pack) => pack.continuesPreviousPack);
+
+  List<int> get packNumbers =>
+      medicationPackNumbers(packs.map((pack) => pack.continuesPreviousPack));
+
   DateTime? instant(DateTime wall) =>
       IcalDate(wall, zone, allDay: false).instant(omitGap: true);
 
@@ -76,13 +85,23 @@ class MedicationPlan {
   ].join(', ');
 }
 
+List<int> medicationPackNumbers(Iterable<bool> continuations) {
+  var number = -1;
+  return [
+    for (final continues in continuations)
+      if (continues) number else ++number,
+  ];
+}
+
 enum MedicationProblem implements Exception {
   nameOrUnit,
   contact,
   firstDose,
   cutoff,
   stock,
+  stockCapacity,
   pack,
+  firstPackContinuation,
   times,
   skips,
   call,
@@ -94,12 +113,34 @@ enum MedicationProblem implements Exception {
 }
 
 class MedicationDose {
-  const MedicationDose(this.at, this.pack, this.units, {this.fromNext = 0});
+  const MedicationDose(
+    this.at,
+    this.pack,
+    this.units, {
+    this.fromNext = 0,
+    this.laterUnits = const [],
+  });
 
   final DateTime at;
   final int pack;
   final num units;
   final num fromNext;
+  final List<int> laterUnits;
+
+  num fromNextPack(List<int> packNumbers) {
+    if (fromNext == 0) return 0;
+    if (laterUnits.isEmpty) {
+      return packNumbers[pack] == packNumbers[pack + 1] ? 0 : fromNext;
+    }
+    return medicationQuantity(
+      laterUnits.indexed.fold(
+        0,
+        (total, entry) => packNumbers[pack] == packNumbers[pack + 1 + entry.$1]
+            ? total
+            : total + entry.$2,
+      ),
+    );
+  }
 }
 
 class MedicationUsage {
@@ -144,20 +185,14 @@ MedicationSchedule scheduleMedication(
     );
   }
   _validate(plan);
-  if (usage.units.entries.any(
-    (item) =>
-        item.key >= plan.packs.length ||
-        item.value > plan.packs[item.key].units,
-  )) {
-    throw MedicationProblem.consumed;
-  }
+  _validateUsage(plan, usage);
 
   final doses = <MedicationDose>[];
+  final packNumbers = plan.packNumbers;
   final excluded = plan.skips.toSet();
   final remaining = [
-    for (final (index, pack) in plan.packs.indexed)
-      medicationHundredths(pack.units) -
-          medicationHundredths(usage.units[index] ?? 0),
+    for (var index = 0; index < plan.packs.length; index++)
+      medicationEntryBalance(plan, usage, index),
   ];
   var previous = usage.last;
   var remainder = 0;
@@ -166,27 +201,38 @@ MedicationSchedule scheduleMedication(
     final times = pack.times.toList()..sort();
     while (remaining[index] > 0) {
       final fullDose = medicationHundredths(pack.perDose);
-      var units = fullDose;
-      var fromNext = 0;
-      if (remaining[index] < fullDose) {
-        if (index + 1 == remaining.length) {
-          units = remaining[index];
-          remainder = units;
-        } else {
-          fromNext = fullDose - remaining[index];
-          if (remaining[index + 1] < fromNext) throw MedicationProblem.split;
+      final taken = min(fullDose, remaining[index]);
+      remaining[index] -= taken;
+      var units = taken;
+      final laterUnits = <int>[];
+      for (
+        var next = index + 1;
+        units < fullDose && next < remaining.length;
+        next++
+      ) {
+        if (packNumbers[next] > packNumbers[index] + 1) break;
+        final extra = min(fullDose - units, remaining[next]);
+        remaining[next] -= extra;
+        units += extra;
+        laterUnits.add(extra);
+      }
+      if (units < fullDose) {
+        if (packNumbers[index] != packNumbers.last) {
+          throw MedicationProblem.split;
         }
+        remainder = units;
       }
       final at = _nextDose(plan, pack, times, excluded, previous, cutoff);
       if (doses.length == 20000) throw MedicationProblem.tooLong;
-      remaining[index] -= units - fromNext;
-      if (fromNext > 0) remaining[index + 1] -= fromNext;
       doses.add(
         MedicationDose(
           at,
           index,
           medicationQuantity(units),
-          fromNext: medicationQuantity(fromNext),
+          fromNext: medicationQuantity(units - taken),
+          laterUnits: laterUnits.length > 1 && units > taken
+              ? laterUnits
+              : const [],
         ),
       );
       previous = at;
@@ -245,6 +291,9 @@ void _validate(MedicationPlan plan) {
   if (plan.packs.isEmpty || plan.packs.length > medicationPackLimit) {
     throw MedicationProblem.pack;
   }
+  if (plan.packs.first.continuesPreviousPack) {
+    throw MedicationProblem.firstPackContinuation;
+  }
   for (final pack in plan.packs) {
     if (!validMedicationQuantity(pack.units) ||
         !validMedicationQuantity(pack.perDose) ||
@@ -275,15 +324,42 @@ void _validate(MedicationPlan plan) {
 
 int medicationHundredths(num value) => (value * 100).round();
 
+void _validateUsage(MedicationPlan plan, MedicationUsage usage) {
+  if (usage.units.entries.any(
+    (item) =>
+        item.key < 0 ||
+        item.key >= plan.packs.length ||
+        item.value > plan.packs[item.key].units,
+  )) {
+    throw MedicationProblem.consumed;
+  }
+}
+
+int medicationEntryBalance(
+  MedicationPlan plan,
+  MedicationUsage usage,
+  int index,
+) =>
+    medicationHundredths(plan.packs[index].units) -
+    medicationHundredths(usage.units[index] ?? 0);
+
 ({int pack, int hundredths})? medicationStockAt(
   MedicationPlan plan,
   MedicationUsage usage,
 ) {
-  for (final (index, pack) in plan.packs.indexed) {
-    final available =
-        medicationHundredths(pack.units) -
-        medicationHundredths(usage.units[index] ?? 0);
-    if (available > 0) return (pack: index, hundredths: available);
+  final numbers = plan.packNumbers;
+  for (final (index, pack) in numbers.indexed) {
+    final available = medicationEntryBalance(plan, usage, index);
+    if (available <= 0) continue;
+    var balance = available;
+    for (
+      var next = index + 1;
+      next < numbers.length && numbers[next] == pack;
+      next++
+    ) {
+      balance += medicationEntryBalance(plan, usage, next);
+    }
+    return (pack: pack, hundredths: balance);
   }
   return null;
 }
@@ -291,10 +367,14 @@ int medicationHundredths(num value) => (value * 100).round();
 num medicationQuantity(int hundredths) =>
     hundredths % 100 == 0 ? hundredths ~/ 100 : hundredths / 100;
 
-bool validMedicationQuantity(num value, {bool allowZero = false}) =>
+bool validMedicationQuantity(
+  num value, {
+  bool allowZero = false,
+  num maximum = 10000,
+}) =>
     value.isFinite &&
     value >= (allowZero ? 0 : 0.01) &&
-    value <= 10000 &&
+    value <= maximum &&
     (value * 100 - medicationHundredths(value)).abs() < 0.0000001;
 
 String medicationQuantityText(num value) =>

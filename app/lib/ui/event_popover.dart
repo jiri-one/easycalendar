@@ -158,7 +158,7 @@ class EventDetails extends StatelessWidget {
                 if (state.plan.person.isNotEmpty)
                   l10n.medicationForPerson(state.plan.person),
                 l10n.medicationDoseDetail(
-                  l10n.medicationPack(dose.pack + 1),
+                  l10n.medicationPack((dose.physicalPack ?? dose.pack) + 1),
                   medicationQuantityText(dose.units),
                   dose.unit,
                 ),

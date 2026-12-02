@@ -242,7 +242,13 @@ class MedicationFormState extends State<MedicationForm> {
 
   void _removePack(int index) {
     final removed = _packs[index];
-    _edit(() => _packs.removeAt(index));
+    _edit(() {
+      _packs.removeAt(index);
+      if (!removed.continuesPreviousPack && index < _packs.length) {
+        _packs[index].continuesPreviousPack = false;
+      }
+      _stockInput = null;
+    });
     _packs[index.clamp(0, _packs.length - 1)].quantityFocus.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
   }
@@ -251,6 +257,9 @@ class MedicationFormState extends State<MedicationForm> {
   Widget build(BuildContext context) {
     final l = _dates.l10n;
     final enabled = widget.enabled;
+    final packNumbers = medicationPackNumbers(
+      _packs.map((pack) => pack.continuesPreviousPack),
+    );
     String summary;
     var lastUsed = -1;
     ({int pack, int hundredths})? stock;
@@ -324,6 +333,7 @@ class MedicationFormState extends State<MedicationForm> {
             context,
             pack,
             index,
+            packNumbers[index] + 1,
             removable: index > lastUsed && _packs.length > 1,
           ),
         Align(
@@ -426,7 +436,8 @@ class MedicationFormState extends State<MedicationForm> {
   Widget _pack(
     BuildContext context,
     _PackFields pack,
-    int index, {
+    int index,
+    int number, {
     required bool removable,
   }) {
     final l = _dates.l10n;
@@ -444,13 +455,18 @@ class MedicationFormState extends State<MedicationForm> {
                 children: [
                   Expanded(
                     child: Text(
-                      l.medicationPack(index + 1),
+                      _texts.packLabel(
+                        number,
+                        doseChange: pack.continuesPreviousPack,
+                      ),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
                   IconButton(
                     tooltip: withKeys(
-                      l.medicationRemovePack(index + 1),
+                      pack.continuesPreviousPack
+                          ? l.medicationRemoveDoseChange
+                          : l.medicationRemovePack(number),
                       'Enter',
                     ),
                     onPressed: widget.enabled && removable
@@ -460,10 +476,28 @@ class MedicationFormState extends State<MedicationForm> {
                   ),
                 ],
               ),
+              if (index > 0)
+                Tooltip(
+                  message: withKeys(l.medicationContinuePack, 'Space'),
+                  child: CalendarToggleTile(
+                    title: Text(l.medicationContinuePack),
+                    checkbox: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                    value: pack.continuesPreviousPack,
+                    onChanged: widget.enabled
+                        ? (value) => _edit(() {
+                            pack.continuesPreviousPack = value;
+                            _stockInput = null;
+                          })
+                        : null,
+                  ),
+                ),
               _row(
                 _field(
                   pack.units,
-                  l.medicationPackUnits,
+                  pack.continuesPreviousPack
+                      ? l.medicationContinuationUnits
+                      : l.medicationPackUnits,
                   focus: pack.quantityFocus,
                 ),
                 _field(pack.dose, l.medicationDoseUnits),
@@ -576,6 +610,7 @@ class _PackFields {
       ),
       notes = TextEditingController(text: pack.notes),
       weekly = pack.weekdays.isNotEmpty,
+      continuesPreviousPack = pack.continuesPreviousPack,
       days = pack.weekdays.toSet();
 
   _PackFields.copyOf(_PackFields pack)
@@ -585,6 +620,7 @@ class _PackFields {
       weeklyTime = TextEditingController(text: pack.weeklyTime.text),
       notes = TextEditingController(text: pack.notes.text),
       weekly = pack.weekly,
+      continuesPreviousPack = false,
       days = pack.days.toSet();
 
   final TextEditingController units;
@@ -595,6 +631,7 @@ class _PackFields {
   final FocusNode quantityFocus = FocusNode();
   final Set<int> days;
   bool weekly;
+  bool continuesPreviousPack;
 
   _PackFields copy() => _PackFields.copyOf(this);
 
@@ -617,8 +654,9 @@ class _PackFields {
       weekly
           ? [minute(weeklyTime.text)]
           : dailyTimes.text.split(',').map(minute).toList(),
-      weekdays: days.toList()..sort(),
+      weekdays: weekly ? (days.toList()..sort()) : const [],
       notes: notes.text.trim(),
+      continuesPreviousPack: continuesPreviousPack,
     );
   }
 

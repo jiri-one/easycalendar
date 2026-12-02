@@ -67,7 +67,7 @@ class MedicationState {
       .encode(
         utf8.encode(
           jsonEncode([
-            1,
+            plan.hasDoseChanges ? 2 : 1,
             revision,
             plan.name,
             plan.unit,
@@ -81,6 +81,7 @@ class MedicationState {
                   pack.times,
                   pack.weekdays,
                   pack.notes,
+                  if (pack.continuesPreviousPack) true,
                 ],
             ],
             plan.skips.map(_wall).toList(),
@@ -116,7 +117,7 @@ class MedicationState {
     try {
       if (jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(raw))))
           case [
-            1,
+            int version,
             int revision,
             String name,
             String unit,
@@ -137,12 +138,15 @@ class MedicationState {
             String? unitPreset,
             List<dynamic> stock,
           ]
-          when revision >= 1 &&
+          when (version == 1 || version == 2) &&
+              revision >= 1 &&
               packs.isNotEmpty &&
               packs.length <= medicationPackLimit &&
               skips.length <= 366) {
         final zone = resolveCalendarZone(zoneName);
         if (zone == null) return null;
+        final entries = [for (final pack in packs) _decodePack(pack, version)];
+        if (entries.first.continuesPreviousPack) return null;
         return MedicationState(
           id,
           revision,
@@ -151,7 +155,7 @@ class MedicationState {
             unit: unit,
             start: _decodeWall(start)!,
             zone: zone,
-            packs: packs.map(_decodePack).toList(),
+            packs: entries,
             skips: skips.map((day) => _decodeWall(day as int)!).toList(),
             doseAlarm: doseAlarm,
             callLead: callLead,
@@ -180,7 +184,7 @@ class MedicationState {
     return null;
   }
 
-  static MedicationPack _decodePack(Object? data) {
+  static MedicationPack _decodePack(Object? data, int version) {
     if (data
         case [
           num units,
@@ -188,15 +192,19 @@ class MedicationState {
           List<dynamic> times,
           List<dynamic> days,
           String notes,
+          ...final flag,
         ]
         when validMedicationQuantity(units) &&
-            validMedicationQuantity(perDose)) {
+            validMedicationQuantity(perDose) &&
+            (flag.isEmpty ||
+                version == 2 && flag.length == 1 && flag.single is bool)) {
       return MedicationPack(
         units,
         perDose,
         List<int>.from(times),
         weekdays: List<int>.from(days),
         notes: notes,
+        continuesPreviousPack: flag.isNotEmpty && flag.single == true,
       );
     }
     throw const FormatException('Invalid medication pack');
@@ -222,6 +230,8 @@ class MedicationDetail {
     this.unit,
     this.packEnd, {
     this.fromNext = 0,
+    this.physicalPack,
+    this.laterUnits = const [],
   });
 
   final int pack;
@@ -229,32 +239,70 @@ class MedicationDetail {
   final String unit;
   final DateTime packEnd;
   final num fromNext;
+  final int? physicalPack;
+  final List<int> laterUnits;
 
-  String encode() => jsonEncode([pack, units, unit, _wall(packEnd), fromNext]);
+  String encode() => jsonEncode([
+    pack,
+    units,
+    unit,
+    _wall(packEnd),
+    fromNext,
+    if (physicalPack != null) physicalPack,
+    if (laterUnits.isNotEmpty) laterUnits,
+  ]);
 
   static MedicationDetail? read(IcalComponent event) {
     final raw = event.property(medicationDoseProperty)?.text;
-    if (raw == null || raw.length > 512) return null;
+    if (raw == null || raw.length > 1024) return null;
     try {
       if (jsonDecode(raw)
-          case [int pack, num units, String unit, int end, num next]
+          case [
+            int pack,
+            num units,
+            String unit,
+            int end,
+            num next,
+            ...final extra,
+          ]
           when pack >= 0 &&
               pack < medicationPackLimit &&
               validMedicationQuantity(units) &&
               validMedicationQuantity(next, allowZero: true) &&
               next < units &&
               (next == 0 || pack + 1 < medicationPackLimit)) {
+        final (physicalPack, laterUnits) = switch (extra) {
+          [] => (null, const <int>[]),
+          [int physical] => (physical, const <int>[]),
+          [int physical, List<dynamic> amounts] => (
+            physical,
+            List<int>.from(amounts),
+          ),
+          _ => throw const FormatException('Invalid medication dose'),
+        };
+        if (physicalPack != null && (physicalPack < 0 || physicalPack > pack) ||
+            laterUnits.isNotEmpty &&
+                (pack + laterUnits.length >= medicationPackLimit ||
+                    laterUnits.any((amount) => amount < 0) ||
+                    laterUnits.reduce((a, b) => a + b) !=
+                        medicationHundredths(next))) {
+          return null;
+        }
         return MedicationDetail(
           pack,
           units,
           unit,
           _decodeWall(end)!,
           fromNext: next,
+          physicalPack: physicalPack,
+          laterUnits: laterUnits,
         );
       }
     } on FormatException {
       return null;
     } on ArgumentError {
+      return null;
+    } on TypeError {
       return null;
     }
     return null;

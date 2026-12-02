@@ -898,12 +898,7 @@ class _Session {
         plan,
         preview.schedule,
         text,
-        stock: remaining != null && preview.adjustment != null
-            ? (
-                pack: preview.adjustment!.pack,
-                hundredths: medicationHundredths(remaining),
-              )
-            : medicationStockAt(plan, usage),
+        stock: preview.stock,
       );
     }
     final result = {

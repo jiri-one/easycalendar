@@ -14,6 +14,14 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'support/medication.dart';
 
+MedicationPlan _oneBox() => isoprinosin(
+  packs: const [
+    MedicationPack(50, 2, [420, 720, 1140]),
+    MedicationPack(50, 1, [420, 720, 1140], continuesPreviousPack: true),
+  ],
+  callLead: 4,
+);
+
 void main() {
   setUpAll(zones.initializeTimeZones);
   setUpAll(initializeDateFormatting);
@@ -65,6 +73,256 @@ void main() {
     expect(schedule.doses[25].at, DateTime.utc(2026, 12, 11, 7));
     expect(schedule.last, DateTime.utc(2026, 12, 27, 12));
     expect(schedule.call, DateTime.utc(2026, 12, 17, 8));
+  });
+
+  test('one box has two dosing entries and bilingual dose notes', () {
+    final plan = _oneBox();
+    final preview = previewMedication(
+      plan,
+      usage: const MedicationUsage(),
+      now: medicationNow,
+    );
+    expect(plan.packNumbers, [0, 0]);
+    expect(
+      medicationDosesByPack(preview.schedule).values
+          .map((doses) => doses.length),
+      [25, 50],
+    );
+    expect(preview.schedule.last, DateTime.utc(2026, 12, 27, 12));
+    expect(preview.schedule.call, DateTime.utc(2026, 12, 18, 8));
+    for (final (language, changeNote, endNote, summaryLabel) in [
+      (
+        'cs',
+        'Od pá 11. 12. 2026 07:00 1 tbl na dávku',
+        '1. balení končí ne 27. 12. 2026 12:00',
+        'Změna dávkování v balení 1',
+      ),
+      (
+        'en',
+        'From Fri 12/11/2026 7:00 AM, 1 tbl per dose',
+        'Pack 1 ends Sun 12/27/2026 12:00 PM',
+        'Dose change in pack 1',
+      ),
+    ]) {
+      final text = MedicationText(language, language);
+      final change = MedicationChange.save(
+        plan,
+        medicationCalendar.href,
+        preview,
+        text,
+        id: 'one-box',
+      );
+      final doses = change.drafts.where((draft) => draft.dose != null).toList();
+      expect(
+        doses
+            .where((draft) => draft.dose!.pack == 0)
+            .map((draft) => draft.notes)
+            .toSet(),
+        {changeNote},
+      );
+      expect(
+        doses
+            .where((draft) => draft.dose!.pack == 1)
+            .map((draft) => draft.notes)
+            .toSet(),
+        {endNote},
+      );
+      expect(text.summary(plan, preview.schedule), contains(summaryLabel));
+      final history = MedicationHistory.find(
+        CalendarSnapshot([medicationCalendar], medicationResources(change)),
+        change.state.id,
+      )!;
+      expect(history.state.encode(), change.state.encode());
+      expect(
+        history.state.plan.packs.map((pack) => pack.continuesPreviousPack),
+        [false, true],
+      );
+      expect(
+        history.records
+            .where((record) => record.dose != null)
+            .map((record) => record.dose!.physicalPack)
+            .toSet(),
+        {0},
+      );
+    }
+  });
+
+  test('an internal split debits both entries without a next-pack note', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(3, 2, [420, 1140]),
+        MedicationPack(
+          5,
+          1,
+          [1140],
+          weekdays: [5],
+          continuesPreviousPack: true,
+        ),
+      ],
+      callLead: null,
+    );
+    final text = MedicationText('en', 'en');
+    final preview = previewMedication(
+      plan,
+      usage: const MedicationUsage(),
+      now: medicationNow,
+    );
+    final split = preview.schedule.doses[1];
+    expect(
+      (split.at, split.units, split.fromNext),
+      (DateTime.utc(2026, 12, 3, 7), 2, 1),
+    );
+    expect(split.fromNextPack(plan.packNumbers), 0);
+    expect(preview.schedule.doses[2].at, DateTime.utc(2026, 12, 4, 19));
+    expect(
+      text.summary(plan, preview.schedule),
+      isNot(contains('from the next pack')),
+    );
+    final change = MedicationChange.save(
+      plan,
+      medicationCalendar.href,
+      preview,
+      text,
+      id: 'split',
+    );
+    expect(
+      change.drafts.every(
+        (draft) => !draft.notes.contains('from the next pack'),
+      ),
+      isTrue,
+    );
+    final history = MedicationHistory.find(
+      CalendarSnapshot([medicationCalendar], medicationResources(change)),
+      'split',
+    )!;
+    final usage = history.usageBefore(
+      plan.instant(DateTime.utc(2026, 12, 3, 12))!,
+    );
+    expect(usage.units, {0: 3, 1: 1});
+    expect(medicationStockAt(plan, usage), (pack: 0, hundredths: 400));
+  });
+
+  test(
+    'a dose can span several entries and only reports units from another box',
+    () {
+      final plan = isoprinosin(
+        packs: const [
+          MedicationPack(1.25, 3, [1140]),
+          MedicationPack(0.5, 1, [1140], continuesPreviousPack: true),
+          MedicationPack(0.5, 1, [1140], continuesPreviousPack: true),
+          MedicationPack(4, 1, [1140]),
+        ],
+        callLead: null,
+      );
+      final schedule = scheduleMedication(plan);
+      expect(schedule.doses.first.fromNextPack(plan.packNumbers), 0.75);
+      expect(schedule.doses.map((dose) => dose.pack).toSet(), {0, 3});
+      final change = medicationChange(plan);
+      expect(
+        change.drafts.first.notes,
+        contains('0.75 tbl from the next pack'),
+      );
+      final history = MedicationHistory.find(
+        CalendarSnapshot([medicationCalendar], medicationResources(change)),
+        change.state.id,
+      )!;
+      final cutoff = plan.instant(DateTime.utc(2026, 12, 3))!;
+      expect(history.usageBefore(cutoff).units, {
+        0: 1.25,
+        1: 0.5,
+        2: 0.5,
+        3: 0.75,
+      });
+    },
+  );
+
+  test('counted stock fills a physical pack from its last dosing entry', () {
+    final plan = _oneBox();
+    final cutoff = plan.instant(DateTime.utc(2026, 12, 5, 7))!;
+    final usage = MedicationUsage(
+      units: {0: 10},
+      last: DateTime.utc(2026, 12, 4, 19),
+    );
+    expect(medicationStockAt(plan, usage), (pack: 0, hundredths: 9000));
+    MedicationPreview preview(num balance, [MedicationUsage? before]) =>
+        previewMedication(
+          plan,
+          usage: before ?? usage,
+          now: cutoff,
+          cutoff: cutoff,
+          remainingUnits: balance,
+        );
+    List<int> counts(MedicationPreview result) => [
+      for (final doses in medicationDosesByPack(result.schedule).values)
+        doses.length,
+    ];
+    final seventy = preview(70);
+    expect(counts(seventy), [10, 50]);
+    expect(seventy.stock, (pack: 0, hundredths: 7000));
+    expect(seventy.adjustments, [(at: cutoff, pack: 0, hundredths: 2000)]);
+    final forty = preview(40);
+    expect(counts(forty), [40]);
+    expect(forty.schedule.doses.first.pack, 1);
+    expect(forty.adjustments, [
+      (at: cutoff, pack: 1, hundredths: 1000),
+      (at: cutoff, pack: 0, hundredths: 4000),
+    ]);
+    final after = MedicationUsage(units: {0: 50, 1: 10}, last: usage.last);
+    expect(medicationStockAt(plan, after), (pack: 0, hundredths: 4000));
+    final restored = preview(70, after);
+    expect(counts(restored), [10, 50]);
+    expect(restored.adjustments, [
+      (at: cutoff, pack: 1, hundredths: -1000),
+      (at: cutoff, pack: 0, hundredths: -2000),
+    ]);
+    for (final invalid in [-1, 100.01, 50.001]) {
+      expect(() => preview(invalid), throwsA(MedicationProblem.stockCapacity));
+    }
+    expect(preview(0).schedule.doses, isEmpty);
+    expect(
+      () => scheduleMedication(isoprinosin(packs: [plan.packs.last])),
+      throwsA(MedicationProblem.firstPackContinuation),
+    );
+  });
+
+  test('reads and preserves the exact version 1 plan payload', () {
+    const stored =
+        '[1,1,"Isoprinosin","tbl",1796238000000,"Europe/Prague",'
+        '[[50,2,[420,720,1140],[],""],[50,1,[420,720,1140],[],""]],'
+        '[],true,5,480,1798372800000,1797494400000,false,"","","",null,null,[]]';
+    final payload = base64Url.encode(utf8.encode(stored)).replaceAll('=', '');
+    final draft = medicationResources(medicationChange(isoprinosin())).first;
+    final event = draft
+        .parse()
+        .calendars
+        .single
+        .components('VEVENT')
+        .single
+        .setting(medicationPlanProperty, payload);
+    final state = MedicationState.read(event)!;
+    expect(state.plan.packs.map((pack) => pack.continuesPreviousPack), [
+      false,
+      false,
+    ]);
+    expect(state.plan.packNumbers, [0, 1]);
+    expect(state.encode(), payload);
+    expect(eventKindOf(event), EventKind.medication);
+  });
+
+  test('preview validates quantities before converting them to stock', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(1e308, 1, [1140]),
+      ],
+    );
+    expect(
+      () => previewMedication(
+        plan,
+        usage: const MedicationUsage(),
+        now: medicationNow,
+      ),
+      throwsA(MedicationProblem.pack),
+    );
   });
 
   test('decimal pack quantities leave a scheduled final partial dose', () {
