@@ -79,8 +79,7 @@ class McpLauncherTests(unittest.TestCase):
         self.commit()
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(mcp, 'ROOT', self.root))
-            stack.enter_context(patch.object(mcp, 'sdk_stamp', return_value=(self.flutter, self.sdk)))
-            stack.enter_context(patch.object(mcp, 'build_release', side_effect=RuntimeError('test failure')))
+            stack.enter_context(patch.object(mcp, 'sdk_stamp', side_effect=RuntimeError('test failure')))
             execv = stack.enter_context(patch.object(mcp.os, 'execv'))
             stack.enter_context(patch.object(mcp, 'hold'))
             out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -89,6 +88,24 @@ class McpLauncherTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), '')
             self.assertIn('last good', err.getvalue())
             execv.assert_called_once_with(existing, [str(existing)])
+
+    def test_cache_miss_executes_the_previous_bundle_while_building_in_background(self):
+        existing = self.current()
+        self.write(mcp.ENTRY_POINT, 'new')
+        self.commit()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(mcp, 'ROOT', self.root))
+            stack.enter_context(patch.object(mcp, 'sdk_stamp', return_value=(self.flutter, self.sdk)))
+            build = stack.enter_context(patch.object(mcp, 'ensure_current'))
+            background = stack.enter_context(patch.object(mcp, 'start_background_build'))
+            execv = stack.enter_context(patch.object(mcp.os, 'execv'))
+            stack.enter_context(patch.object(mcp, 'hold'))
+            out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(mcp.main(['--state-dir', str(self.state)]), 0)
+            build.assert_not_called()
+            background.assert_called_once_with(self.state)
+            execv.assert_called_once_with(existing, [str(existing)])
+            self.assertEqual(out.getvalue(), '')
 
     def test_install_creates_only_the_command_symlink(self):
         prefix = self.root / 'prefix'

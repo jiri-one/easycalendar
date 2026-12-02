@@ -96,16 +96,20 @@ The launcher needs Python 3.10+, Git and the Linux build dependencies above. Set
 
 EasyCalendar MCP lets a local agent search and edit events, work with recurring occurrences and reminders, answer invitations, manage calendars, import or export `.ics` files, and sync. It uses the configured EasyCalendar account and the unlocked desktop keyring. An open window updates automatically. The server also works while the window is closed.
 
-Each write returns a `changeId`. Use `changes_list` to find previous writes and `change_undo` to restore one tool call, including a split series or a multi-event import. Undo checks the affected versions before writing. A created calendar with items is kept. Removing an empty calendar requires safe conditional collection deletion, which DAViCal Go does not provide. A delivered invitation reply stays with the organizer. Undo restores the calendar copy and offers to send a new reply.
+Event lists and searches include hidden calendars by default and report whether each calendar is visible. Both tools accept a date range and a calendar filter, and return a page at a time.
 
-From the repository root, build and install the launcher:
+A recorded write returns a `changeId`. Use `changes_list` to find previous writes and `change_undo` to restore one tool call, including a split series or a multi-event import. Undo checks the affected versions before writing. A created calendar with items is kept. Removing an empty calendar requires safe conditional collection deletion, which DAViCal Go does not provide. A delivered invitation reply stays with the organizer. Undo restores the calendar copy and offers to send a new reply. The journal keeps the latest 500 entries.
+
+DAViCal Go enables scheduling by default and ignores `Schedule-Reply: F` on PUT and on organizer DELETE. Editing or undoing a scheduled event can send a new invitation or reply, and deleting an organizer's meeting can send cancellations. Responses flag writes involving an organizer or attendees.
+
+Install the launcher from the repository root, then register it with Claude Code.
 
 ```sh
 ./scripts/linux_mcp.py --install
 claude mcp add --scope user --transport stdio easycalendar -- "$HOME/.local/bin/easycalendar-mcp"
 ```
 
-For Codex, add this to `~/.codex/config.toml` with the absolute path for your account:
+For Codex, add the following entry to `~/.codex/config.toml` using the absolute path for your account.
 
 ```toml
 [mcp_servers.easycalendar]
@@ -114,7 +118,7 @@ env_vars = ["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TZ"
 startup_timeout_sec = 120
 ```
 
-The launcher builds the Dart executable from committed Git inputs on demand and keeps the last working build. Installation creates the command symlink. Start the agent in the same Linux session as EasyCalendar.
+The launcher builds the Dart executable from committed Git inputs. After a commit changes the inputs, the launcher starts the last working build while it compiles the new one in the background. The first launch builds synchronously. Installation creates the command symlink. Start the agent in the same Linux session as EasyCalendar.
 
 ## Test
 

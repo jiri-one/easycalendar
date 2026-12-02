@@ -122,6 +122,16 @@ def install(prefix):
     return link
 
 
+def start_background_build(state):
+    with (state / 'launcher.log').open('a') as log:
+        subprocess.Popen(
+            [sys.executable, str(ROOT / 'scripts/linux_mcp.py'),
+             '--build-only', '--state-dir', str(state)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+            start_new_session=True,
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='EasyCalendar MCP stdio server from the current commit')
     mode = parser.add_mutually_exclusive_group()
@@ -132,17 +142,29 @@ def main(argv=None):
     parser.add_argument('--state-dir', type=Path, default=ROOT / '.ai/mcp/launcher')
     args = parser.parse_args(argv)
     state = args.state_dir.expanduser().resolve()
+    stdio = not (args.status or args.build_only or args.install)
+    rebuild = False
     try:
         try:
             env = build_environment(state)
             flutter, sdk = sdk_stamp(ROOT, env)
-            if args.status:
+            if args.status or stdio:
                 key = fingerprint(source_snapshot(ROOT, INPUTS, REQUIRED), sdk)
-                print(json.dumps({'current': release_ready(state / 'releases' / key), 'fingerprint': key}))
-                return 0
-            binary = ensure_current(ROOT, state, flutter, sdk, env)
+                release = state / 'releases' / key
+                ready = release_ready(release)
+                if args.status:
+                    print(json.dumps({'current': ready, 'fingerprint': key}))
+                    return 0
+                binary = release / BINARY if ready else last_good_binary(
+                    state, BINARY, release_ready,
+                )
+                rebuild = not ready and binary is not None
+            else:
+                binary = None
+            if binary is None:
+                binary = ensure_current(ROOT, state, flutter, sdk, env)
         except LAUNCH_ERRORS as error:
-            binary = None if args.status or args.build_only or args.install else last_good_binary(
+            binary = None if not stdio else last_good_binary(
                 state, BINARY, release_ready,
             )
             if binary is None:
@@ -154,6 +176,11 @@ def main(argv=None):
             print(binary)
         else:
             hold(binary.parents[1])
+            if rebuild:
+                try:
+                    start_background_build(state)
+                except OSError as error:
+                    print(f'Could not start the EasyCalendar MCP build: {error}', file=sys.stderr)
             os.execv(binary, [str(binary)])
         return 0
     except LAUNCH_ERRORS as error:
