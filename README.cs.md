@@ -4,7 +4,7 @@
 
 EasyCalendar je desktopový kalendář pro Linux se synchronizací přes CalDAV, v češtině a angličtině. Celý se dá ovládat jen z klávesnice, bez myši. Kontrastní vzhled s obrysy a malými barevnými značkami je stavěný pro e-ink monitory, ale stejně dobře poslouží na jakékoli jiné obrazovce. Kalendáře sdílí s telefonem i dalšími aplikacemi, aniž by přepisoval jejich změny, a prohlížet je můžete i offline.
 
-Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balení po balení, a než lék dojde, připomene, že je čas zavolat o další balení. AI agenti jako Claude Code a Codex mohou kalendář číst a upravovat přes jeho místní server MCP a každou jejich změnu lze vrátit.
+Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balení po balení, a než lék dojde, připomene, že je čas zavolat o další balení. Vzatou dávku zapíšete jednou klávesou a záznam uvidíte i v telefonu. AI agenti jako Claude Code a Codex mohou kalendář číst a upravovat přes jeho místní server MCP a každou jejich změnu lze vrátit.
 
 ## Funkce
 
@@ -34,6 +34,9 @@ Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balen
 - Editor před uložením ukáže rozpis: termíny a počet dávek každého balení, dávku, kterou je potřeba dobrat z dalšího balení, a zavolání.
 - Připomenutí, že je čas zavolat o další balení, přijde zvolený počet českých pracovních dní před poslední dávkou, ve výchozím nastavení pět, mimo víkendy a svátky. Každý plán má vlastní zavolání, se jménem a telefonem lékaře, pokud je zadáte.
 - Každá dávka je běžná událost s připomenutím v čase dávky, takže ji připomene i telefon nebo jiný kalendář.
+- Po vzetí dávku otevřete a stiskněte Alt+V. Dávka dostane před název ✓ a přestane připomínat, což po synchronizaci převezme i telefon a další kalendáře. Zapsat lze dnešní nebo dřívější dávku. Alt+V u zapsané dávky záznam zruší a připomenutí vrátí. Krátká lišta ukáže, o kterou dávku jde, a Ctrl+Z obojí vrátí.
+- Přehled dávek v editoru plánu ukazuje u každého balení, kolik z dosavadních dávek je vzato, a vypíše poslední dřívější dávky bez záznamu.
+- Změna plánu zapsanou dávku neodstraní: zvolte pozdější začátek změny, nebo nejdřív zrušte záznam. Před přesunem zapsané dávky na pozdější den záznam nejdřív zrušte. Se smazáním celého plánu zmizí i jeho záznamy a potvrzení řekne kolik.
 - Otevřením kterékoli dávky nebo zavolání plán od zvoleného času upravíte: vynecháte dny, opravíte počet zbývajících jednotek, změníte dávkování nebo léčbu ukončíte. Dřívější dávky zůstanou beze změny.
 - Když CalDAV uloží plán jen částečně, kalendář nabídne uložení dokončit.
 
@@ -68,7 +71,7 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Tab, Shift+Tab | Další nebo předchozí událost zobrazeného měsíce či týdne; v agendě i ↑ ↓ |
 | Delete | Smazání události s fokusem |
 | Esc | Návrat z události na den, nebo zavření dialogu |
-| Ctrl+Z | Vrácení smazání nebo přesunu |
+| Ctrl+Z | Vrácení smazání, přesunu nebo záznamu dávky |
 | Page Up, Page Down, Alt+← → | Předchozí nebo další období |
 | Home, Ctrl+T, Alt+↓ | Dnes |
 | Alt+1, Alt+2, Alt+3 | Měsíc, týden nebo agenda; Ctrl+Page Up a Ctrl+Page Down přepínají zobrazení |
@@ -76,6 +79,7 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Alt+T | Výběr typu v editoru nové události |
 | Alt+A, Alt+S | Přidání balení nebo přesun fokusu na přehled dávek |
 | Alt+P, Enter | Přejít na první akci obnovení a otevřít plán nebo opakovat uložení |
+| Alt+V | Zápis otevřené dávky jako vzaté, nebo zrušení záznamu |
 | Ctrl+F | Hledání; ↑ ↓ vybírají výsledek a Enter ho otevře |
 | Ctrl+G | Přechod na datum |
 | Ctrl+Enter, Ctrl+S | Uložení v editoru události |
@@ -126,6 +130,8 @@ Plán léku načtete přes `medication_plan_get` pomocí ID plánu nebo adresy l
 
 Nástroje `event_get`, `event_list` a `event_search` uvádějí u událostí plánu `planId` a `planRole`. Při přesunu dávky předejte jen nový `start`. Pro přesun nebo smazání jedné dávky použijte rozsah `only` u série nebo `all` u jednorázové dávky. Připomenutí zavolání lze smazat s rozsahem `all`. Ke změně plánu použijte plánovací nástroje. `calendar_import` události plánu přeskakuje.
 
+Vzatou dávku zapíšete nástrojem `medication_dose_taken`. Předejte `href`, `etag` a `taken` dávky a u série i její `recurrenceId`. Zapsat lze dnešní nebo dřívější dávku v časovém pásmu plánu, záznam lze zrušit u dávky v kterýkoli den. Nástroje pro události uvádějí `start` událostí s časem v UTC spolu s `eventTimeZone` a `takenAt` označuje zapsanou dávku. `medication_plan_get` přidává `doseRecords`: počty vzatých dávek po baleních a nejvýš deset dřívějších dávek bez záznamu. Volba `deleteWhole: true` smaže spolu s plánem i záznamy dávek a `change_undo` je vrátí.
+
 Každý zápis plánu má jeden záznam v deníku. Vrácení obnoví všechny dotčené události. Po částečném zápisu zopakujte původní požadavek s vrácenými hodnotami `planId` a `effectiveAt`. Tím dokončíte původní zápis. Čekající opakování zápisu z aplikace vyřešte nejdřív v aplikaci.
 
 Zaznamenaný zápis vrací `changeId`. Předchozí zápisy najdete přes `changes_list` a pomocí `change_undo` můžete vrátit celé volání včetně rozdělení série nebo importu více událostí. Před zápisem se ověří verze dotčených položek. Vytvořený kalendář s položkami zůstane zachován. Odstranění prázdného kalendáře vyžaduje bezpečné podmíněné mazání kolekce, které DAViCal Go neposkytuje. Doručená odpověď na pozvánku zůstává organizátorovi. Vrácení obnoví kopii v kalendáři a nabídne možnost odeslat novou odpověď. Deník uchovává posledních 500 záznamů.
@@ -174,8 +180,8 @@ Widget testy běží bez obrazovky s písmem Liberation Sans z `/usr/share/fonts
 
 ## Omezení
 
-Jen pro Linux. Úpravy vyžadují připojení. EasyCalendar ukládá připomenutí do CalDAV. Upozornění na ploše doručují služby jako Evolution Alarm Notify a jiní klienti mohou ignorovat připomenutí, která přijdou až po začátku celodenní události. Evolution 3.62 počítá připomenutí celodenních událostí od půlnoci UTC, takže východně od Greenwiche chodí pozdě, ve střední Evropě o hodinu v zimě a o dvě v létě. Jiní klienti zobrazují narozeniny jako každoroční události bez věku. Servery se zapnutým automatickým plánováním mohou při změně události upozornit účastníky schůzky. Účty vyžadují HTTPS, s výjimkou testování na loopbacku.
+Jen pro Linux. Úpravy vyžadují připojení. EasyCalendar ukládá připomenutí do CalDAV. Upozornění na ploše doručují služby jako Evolution Alarm Notify a jiní klienti mohou ignorovat připomenutí, která přijdou až po začátku celodenní události. Dávka zapsaná před svým časem přestane na dalších zařízeních připomínat až po jejich synchronizaci. Evolution 3.62 počítá připomenutí celodenních událostí od půlnoci UTC, takže východně od Greenwiche chodí pozdě, ve střední Evropě o hodinu v zimě a o dvě v létě. Jiní klienti zobrazují narozeniny jako každoroční události bez věku. Servery se zapnutým automatickým plánováním mohou při změně události upozornit účastníky schůzky. Účty vyžadují HTTPS, s výjimkou testování na loopbacku.
 
-Události s IANA TZID používají databázi IANA. Jiné TZID mohou využít vložený VTIMEZONE nebo známý alias z Windows. Pokud je k dispozici linuxový `zdump`, dodá přechody systémového pásma pro nové události s časem až do roku 2150. Aplikace omezuje výpočet opakování a ukáže upozornění, když zobrazené období limit přesáhne. Některé složitější změny sérií vyžadují kompatibilní vzor opakování. Export celého kalendáře vychází z offline cache, a to i u kalendářů, které zjišťování na serveru označí jako nedostupné. Exporty a uložené odpovědi dostávají oprávnění jen pro vlastníka. Vytvoření kalendáře vyžaduje URL serveru nebo principalu. Přejmenování a přebarvení ověří stav na serveru před změnou i po ní. DAViCal Go nechává prostor pro souběžné změny, protože ignoruje podmínky na kolekcích.
+Události s IANA TZID používají databázi IANA. Jiné TZID mohou využít vložený VTIMEZONE nebo známý alias z Windows. Pokud je k dispozici linuxový `zdump`, dodá přechody systémového pásma pro nové události s časem až do roku 2150. Aplikace omezuje výpočet opakování a ukáže upozornění, když zobrazené období limit přesáhne. Objekty kalendáře mohou mít při čtení i zápisu nejvýš 8 MiB. Některé složitější změny sérií vyžadují kompatibilní vzor opakování. Export celého kalendáře vychází z offline cache, a to i u kalendářů, které zjišťování na serveru označí jako nedostupné. Exporty a uložené odpovědi dostávají oprávnění jen pro vlastníka. Vytvoření kalendáře vyžaduje URL serveru nebo principalu. Přejmenování a přebarvení ověří stav na serveru před změnou i po ní. DAViCal Go nechává prostor pro souběžné změny, protože ignoruje podmínky na kolekcích.
 
 GPL-3.0. Viz [LICENSE](LICENSE).

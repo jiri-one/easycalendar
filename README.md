@@ -4,7 +4,7 @@
 
 EasyCalendar is a CalDAV desktop calendar for Linux, in Czech and English. You can do everything from the keyboard alone, without the mouse. Its high-contrast look with outlines and small color markers is made for e-ink monitors and works just as well on any other screen. It shares calendars with your phone and other apps without overwriting their changes, and keeps them readable offline.
 
-It also plans medication. A doctor's instructions become dose reminders, pack by pack, and a reminder to call for the next pack comes before the supply runs out. AI agents such as Claude Code and Codex can read and edit the calendar through EasyCalendar's local MCP server, and each change they make can be undone.
+It also plans medication. A doctor's instructions become dose reminders, pack by pack, and a reminder to call for the next pack comes before the supply runs out. One key records a dose as taken, and your phone shows the record too. AI agents such as Claude Code and Codex can read and edit the calendar through EasyCalendar's local MCP server, and each change they make can be undone.
 
 ## Features
 
@@ -34,6 +34,9 @@ It also plans medication. A doctor's instructions become dose reminders, pack by
 - Before you save, the editor shows the schedule: each pack's dates and number of doses, any dose that has to be finished from the next pack, and the call.
 - A reminder to call for the next pack comes a chosen number of Czech working days before the last dose, five by default, skipping weekends and public holidays. Each plan has its own call, with the doctor's name and phone if you add them.
 - Every dose is an ordinary event with a reminder at dose time, so your phone and other calendar apps remind you too.
+- After taking a dose, open it and press Alt+V. The dose gets a ✓ before its title and loses its reminder, and your phone and other calendar apps pick this up after they sync. Doses can be recorded today or earlier. Alt+V on a recorded dose clears the record and brings the reminder back. A short bar names the dose, and Ctrl+Z undoes either action.
+- The schedule summary in the plan editor shows, for each pack, how many of the doses so far were taken, and lists recent past doses without a record.
+- A plan change can't drop a recorded dose: choose a later start or clear the record first. Clear the record before moving a recorded dose to a later day. Deleting the whole plan deletes its records too, and the confirmation says how many.
 - Open any dose or call to change the plan from a chosen time: skip days, correct the units left, change the dosing or end the treatment. Earlier doses stay as they were.
 - If CalDAV only partly saves a plan, the calendar offers to finish the save.
 
@@ -68,7 +71,7 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Tab, Shift+Tab | Next or previous event of the shown month or week; in the agenda also ↑ ↓ |
 | Delete | Delete the focused event |
 | Esc | Return from the event to the day, or close a dialog |
-| Ctrl+Z | Undo a deletion or move |
+| Ctrl+Z | Undo a deletion, move or dose record |
 | Page Up, Page Down, Alt+← → | Previous or next period |
 | Home, Ctrl+T, Alt+↓ | Today |
 | Alt+1, Alt+2, Alt+3 | Month, week or agenda; Ctrl+Page Up and Ctrl+Page Down switch views |
@@ -76,6 +79,7 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Alt+T | Choose the event type in the new event editor |
 | Alt+A, Alt+S | Add a pack or focus the medication schedule summary |
 | Alt+P, Enter | Focus the first medication recovery action, then open the plan or retry the save |
+| Alt+V | Record an open dose as taken, or clear its record |
 | Ctrl+F | Search; ↑ ↓ choose a result and Enter opens it |
 | Ctrl+G | Go to a date |
 | Ctrl+Enter, Ctrl+S | Save in the event editor |
@@ -126,6 +130,8 @@ Read medication plans with `medication_plan_get` by plan ID or any event href. T
 
 `event_get`, `event_list`, and `event_search` identify plan events by `planId` and `planRole`. To move a dose, send only its new `start`. To move or delete one dose, use scope `only` for a recurring series or `all` for a dose that occurs once. The call reminder can be deleted with scope `all`. Use the planner tools to change the plan. `calendar_import` skips plan events.
 
+Record a taken dose with `medication_dose_taken`. Pass the dose's `href`, `etag` and `taken`, and its `recurrenceId` in a recurring series. A dose can be recorded today or earlier in the plan's time zone, and a record can be cleared on any day. Event tools give timed `start` values in UTC with `eventTimeZone`, and `takenAt` marks a recorded dose. `medication_plan_get` adds `doseRecords`: taken counts for each pack and up to ten past doses without a record. `deleteWhole: true` deletes the dose records with the plan, and `change_undo` restores them.
+
 Each planner write has one journal entry. Undo restores every resource the call changed. For a partial write, resend the original request with the returned `planId` and `effectiveAt`. This repairs the same entry. A desktop save awaiting retry must be resolved from the desktop first.
 
 A recorded write returns a `changeId`. Use `changes_list` to find previous writes and `change_undo` to restore one tool call, including a split series or a multi-event import. Undo checks the affected versions before writing. A created calendar with items is kept. Removing an empty calendar requires safe conditional collection deletion, which DAViCal Go does not provide. A delivered invitation reply stays with the organizer. Undo restores the calendar copy and offers to send a new reply. The journal keeps the latest 500 entries.
@@ -174,8 +180,8 @@ Widget tests run headlessly with Liberation Sans from `/usr/share/fonts/liberati
 
 ## Limits
 
-Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify, and other clients may ignore reminders that fire after an all-day event's start. Evolution 3.62 times the reminders of all-day events from midnight UTC, so east of Greenwich they come late, in Central Europe by one hour in winter and two in summer. Other clients show birthdays as yearly events without the age. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
+Linux only. Editing requires a connection. EasyCalendar saves reminders to CalDAV. Desktop notification delivery is handled by services such as Evolution Alarm Notify, and other clients may ignore reminders that fire after an all-day event's start. A dose recorded before its time stops reminding on other devices only after they sync. Evolution 3.62 times the reminders of all-day events from midnight UTC, so east of Greenwich they come late, in Central Europe by one hour in winter and two in summer. Other clients show birthdays as yearly events without the age. Servers with automatic scheduling enabled can notify meeting participants when an event changes. Accounts require HTTPS except for loopback testing.
 
-Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache, including calendars that discovery marks unavailable. Exports and saved replies use owner-only file permissions. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
+Events with IANA TZIDs use the IANA database. Other TZIDs can use an embedded VTIMEZONE or a known Windows alias. When available, Linux `zdump` supplies system-zone transitions through 2150 for new timed events. The app bounds recurrence work and shows a notice when a display window exceeds the limit. Calendar objects are limited to 8 MiB for both reading and writing. Some complex series changes require a compatible recurrence pattern. Calendar-wide exports use the offline cache, including calendars that discovery marks unavailable. Exports and saved replies use owner-only file permissions. Calendar creation requires a server or principal URL. Renaming and recoloring check the server before and after the update. DAViCal Go leaves a window for concurrent changes because it ignores collection preconditions.
 
 GPL-3.0. See [LICENSE](LICENSE).
