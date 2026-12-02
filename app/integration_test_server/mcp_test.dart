@@ -65,7 +65,7 @@ UID:easycalendar-scheduling-settle-$since
 DTSTAMP:20261001T120000Z
 DTSTART:20261219T180000Z
 ORGANIZER:mailto:attendee@example.invalid
-ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:organizer@example.invalid
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:organizer@example.invalid
 SUMMARY:Meeting for journal settlement
 END:VEVENT
 END:VCALENDAR
@@ -113,8 +113,53 @@ END:VCALENDAR
     expect((await journalStep())['state'], 'uncertain');
     proxy.reject = null;
     expect((await journalStep())['state'], 'applied');
-    await undo(mcp, uncertain);
-    await mcp.call('event_get', {'href': href}, 'not_found');
+    final unchanged = await remote.get(
+      testDav.resolve(member.path),
+      headers: {
+        'Authorization': basicAuthorization(),
+        'Accept-Encoding': 'identity',
+      },
+    );
+    final oldEtag = unchanged.headers['etag']!;
+    final next = (stored['icalendar'] as String).replaceFirst(
+      '20261219T180000Z',
+      '20261219T190000Z',
+    );
+    final changeJournal = ChangeJournal(journalPath);
+    final move = changeJournal.batch('event_update');
+    move.begin(
+      ChangeKind.event,
+      calendar,
+      member,
+      before: unchanged.bodyBytes,
+      beforeEtag: oldEtag,
+      after: encodeIcalendar(next),
+    );
+    changeJournal.close();
+    final moved = await remote.put(
+      testDav.resolve(member.path),
+      body: encodeIcalendar(next),
+      headers: {
+        'Authorization': basicAuthorization(),
+        'If-Match': oldEtag,
+        'Content-Type': 'text/calendar; charset=utf-8',
+      },
+    );
+    expect(moved.statusCode, 204);
+    final rescheduled = await mcp.call('event_get', {
+      'href': href,
+      'raw': true,
+    });
+    expect(
+      rescheduled['icalendar'],
+      contains(scheduled ? 'PARTSTAT=NEEDS-ACTION' : 'PARTSTAT=ACCEPTED'),
+    );
+    final settledMove = maps((await mcp.call('changes_list'))['changes'])
+        .singleWhere((entry) => entry['changeId'] == move.id);
+    expect(maps(settledMove['steps']).single['state'], 'applied');
+    await undo(mcp, {'changeId': move.id});
+    final restored = await get(mcp, href);
+    expect(restored['start'], '2026-12-19T18:00:00.000Z');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stdio tools and conditional undo against DAViCal Go', () async {

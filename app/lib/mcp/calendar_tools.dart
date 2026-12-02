@@ -1292,11 +1292,19 @@ class _Session {
   Future<bool> _settleStep(ChangeStep step) async {
     switch (step.kind) {
       case ChangeKind.event:
-        final current = await (await _dav).getResourceForWrite(
-          step.calendar,
-          step.href,
-        );
-        return batch.journal.settle(step, current?.bytes, current?.etag);
+        final dav = await _dav;
+        final current = await dav.getResourceForWrite(step.calendar, step.href);
+        final journal = batch.journal;
+        if (journal.settle(step, current?.bytes, current?.etag)) return true;
+        if (current == null) return false;
+        final rewritten = await dav.scheduledAfter(step);
+        return rewritten != null &&
+            journal.settle(
+              step,
+              current.bytes,
+              current.etag,
+              scheduledAfter: rewritten,
+            );
       case ChangeKind.calendar:
         try {
           final (info, etag) = await (await _dav).calendarRevision(step.href);

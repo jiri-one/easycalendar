@@ -1,5 +1,6 @@
 import '../core/calendar.dart';
 import '../core/icalendar.dart';
+import '../core/invitation.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
 import 'errors.dart';
@@ -37,6 +38,61 @@ class JournaledDav extends CalDavClient {
         )
         .lastOrNull;
     return previous?.id ?? (throw const ResourceConflict());
+  }
+
+  Future<List<int>?> scheduledAfter(ChangeStep step) async {
+    if (!step.hasParticipants || step.before == null || step.after == null) {
+      return null;
+    }
+    final before = IcalDocument.parse(decodeIcalendar(step.before!));
+    final after = IcalDocument.parse(decodeIcalendar(step.after!));
+    final root = after.calendars.singleOrNull;
+    final was = before.calendars.singleOrNull?.components('VEVENT').firstOrNull;
+    final event = root?.components('VEVENT').firstOrNull;
+    if (was == null || event == null) return null;
+    const rescheduleFields = {
+      'DTSTART',
+      'DTEND',
+      'DURATION',
+      'DUE',
+      'RRULE',
+      'RDATE',
+      'EXDATE',
+      'SEQUENCE',
+    };
+    if (!rescheduleFields.any(
+      (field) =>
+          was.property(field)?.rawValue != event.property(field)?.rawValue,
+    )) {
+      return null;
+    }
+    String? address(IcalProperty? property) =>
+        calendarAddress(property?.rawValue)?.toLowerCase();
+    final organizer = address(event.property('ORGANIZER'));
+    if (organizer == null || !(await calendarAddresses()).contains(organizer)) {
+      return null;
+    }
+    final reset = event.withChildren([
+      for (final node in event.children)
+        if (node is IcalProperty &&
+            node.name == 'ATTENDEE' &&
+            address(node) != organizer)
+          IcalProperty.value(
+            [
+              node.name,
+              for (final parameter in node.parameters)
+                if (parameter.name != 'PARTSTAT')
+                  '${parameter.name}=${parameter.rawValue}',
+              'PARTSTAT=NEEDS-ACTION',
+            ].join(';'),
+            node.rawValue,
+          )
+        else
+          node,
+    ]);
+    return encodeIcalendar(
+      after.replacing(root!, root.replacing(event, reset)).serialize(),
+    );
   }
 
   @override

@@ -183,7 +183,12 @@ CREATE TABLE IF NOT EXISTS planner_call (
       .map(ChangeStep.new)
       .toList();
 
-  bool settle(ChangeStep step, List<int>? current, String? etag) {
+  bool settle(
+    ChangeStep step,
+    List<int>? current,
+    String? etag, {
+    List<int>? scheduledAfter,
+  }) {
     bool matches(List<int>? value, String? expected) => value == null
         ? current == null
         : current != null &&
@@ -191,7 +196,8 @@ CREATE TABLE IF NOT EXISTS planner_call (
                   journalBytesEqual(current, value) ||
                   step.kind == ChangeKind.event &&
                       sameDavCalendarContent(current, value));
-    if (matches(step.after, step.afterEtag)) {
+    if (matches(step.after, step.afterEtag) ||
+        scheduledAfter != null && matches(scheduledAfter, null)) {
       _apply(step.id, etag: etag, stored: current);
       return true;
     }
