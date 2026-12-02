@@ -56,8 +56,14 @@ ToolFailure describeError(Object error) => switch (error) {
   ),
   DetachedOccurrences() => ToolFailure(
     'detached_occurrences',
-    'This edit would discard detached occurrences. Read them and pass the exact IDs in dropDetached to proceed.',
-    {'detached': error.occurrences.toList()..sort()},
+    'This edit would discard detached occurrences. Read them and set drop_detached to true to proceed.',
+    {
+      'detached': [
+        for (final serialized in error.occurrences)
+          if (_detachedDate(serialized) case final id?)
+            {'date': id.rawValue, 'timeZone': ?id.parameter('TZID')},
+      ],
+    },
   ),
   UnusableResourceEtag() => const ToolFailure(
     'unsupported_precondition',
@@ -112,3 +118,11 @@ ToolFailure describeError(Object error) => switch (error) {
     'EasyCalendar could not complete the operation.',
   ),
 };
+
+IcalProperty? _detachedDate(String event) =>
+    IcalDocument.parse('BEGIN:VCALENDAR\r\n${event}END:VCALENDAR\r\n')
+        .calendars
+        .singleOrNull
+        ?.components('VEVENT')
+        .singleOrNull
+        ?.property('RECURRENCE-ID');

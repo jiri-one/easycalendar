@@ -48,10 +48,10 @@ void main() {
       );
       unawaited(window.stdout.drain<void>());
       await profile.waitFor(
-        () => profile.hasOwner(calendarControlName),
+        () => profile.hasOwner(calendarAppId),
         reason: 'The running desktop did not register its sync service',
       );
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await _requestSync(profile);
       await profile.stdinCommand(
         'python3',
         ['-I', '-c', _signIn],
@@ -61,14 +61,24 @@ void main() {
           'easycalendar-local',
         ]),
       );
-      await profile.waitFor(() async {
-        final cache = await CalendarCache.openReadOnly(profile.database);
-        try {
-          return await cache.account() != null;
-        } finally {
-          await cache.close();
-        }
-      }, reason: 'The desktop did not save its synthetic CalDAV account');
+      try {
+        await profile.waitFor(() async {
+          final cache = await CalendarCache.openReadOnly(profile.database);
+          try {
+            return await cache.account() != null;
+          } finally {
+            await cache.close();
+          }
+        }, reason: 'The desktop did not save its synthetic CalDAV account');
+      } catch (_) {
+        await profile.run('magick', [
+          'import',
+          '-window',
+          'root',
+          path.join(evidence.path, 'desktop-sign-in-failed.png'),
+        ]);
+        rethrow;
+      }
 
       final nonce = DateTime.now().microsecondsSinceEpoch % 10000;
       final created = await mcp.call('calendar_create', {
@@ -142,17 +152,7 @@ void main() {
       addTearDown(() {
         if (!allowReport.isCompleted) allowReport.complete();
       });
-      final request = await profile.run('gdbus', [
-        'call',
-        '--session',
-        '--dest',
-        calendarControlName,
-        '--object-path',
-        '/one/jiri/easycalendar/Control',
-        '--method',
-        '$calendarControlName.Sync',
-      ]);
-      expect((request.stdout as String).trim(), '()');
+      await _requestSync(profile);
       await reportCaptured.future.timeout(const Duration(seconds: 8));
 
       final event = await mcp.call('event_create', {
@@ -239,6 +239,20 @@ END:VCALENDAR
   );
 }
 
+Future<void> _requestSync(McpProfile profile) async {
+  final request = await profile.run('gdbus', [
+    'call',
+    '--session',
+    '--dest',
+    calendarAppId,
+    '--object-path',
+    '/one/jiri/easycalendar/Control',
+    '--method',
+    '$calendarControlName.Sync',
+  ]);
+  expect((request.stdout as String).trim(), '()');
+}
+
 const _signIn = '''
 import ctypes as c
 import json
@@ -257,6 +271,22 @@ x11.XQueryTree.argtypes = [
     display_type, window_type, c.POINTER(window_type), c.POINTER(window_type),
     c.POINTER(c.POINTER(window_type)), c.POINTER(c.c_uint),
 ]
+class Attributes(c.Structure):
+    _fields_ = [
+        ("x", c.c_int), ("y", c.c_int), ("width", c.c_int), ("height", c.c_int),
+        ("border_width", c.c_int), ("depth", c.c_int), ("visual", c.c_void_p),
+        ("root", window_type), ("class", c.c_int), ("bit_gravity", c.c_int),
+        ("win_gravity", c.c_int), ("backing_store", c.c_int),
+        ("backing_planes", c.c_ulong), ("backing_pixel", c.c_ulong),
+        ("save_under", c.c_int), ("colormap", c.c_ulong),
+        ("map_installed", c.c_int), ("map_state", c.c_int),
+        ("all_event_masks", c.c_long), ("your_event_mask", c.c_long),
+        ("do_not_propagate_mask", c.c_long), ("override_redirect", c.c_int),
+        ("screen", c.c_void_p),
+    ]
+
+x11.XGetWindowAttributes.argtypes = [display_type, window_type, c.POINTER(Attributes)]
+x11.XFree.argtypes = [c.c_void_p]
 x11.XFetchName.argtypes = [display_type, window_type, c.POINTER(c.c_char_p)]
 x11.XSetInputFocus.argtypes = [display_type, window_type, c.c_int, c.c_ulong]
 x11.XStringToKeysym.argtypes = [c.c_char_p]
@@ -269,17 +299,38 @@ xtest.XTestFakeKeyEvent.argtypes = [display_type, c.c_uint, c.c_int, c.c_ulong]
 display = x11.XOpenDisplay(None)
 assert display
 root = x11.XDefaultRootWindow(display)
-root_return, parent = window_type(), window_type()
-children, length = c.POINTER(window_type)(), c.c_uint()
-assert x11.XQueryTree(display, root, c.byref(root_return), c.byref(parent),
-                      c.byref(children), c.byref(length))
-for window in children[:length.value]:
-    title = c.c_char_p()
-    if x11.XFetchName(display, window, c.byref(title)) and title.value == b"EasyCalendar":
-        x11.XSetInputFocus(display, window, 2, 0)
-        break
-else:
-    raise SystemExit("EasyCalendar window is missing from the test display")
+def find_window():
+    root_return, parent = window_type(), window_type()
+    children, length = c.POINTER(window_type)(), c.c_uint()
+    assert x11.XQueryTree(display, root, c.byref(root_return), c.byref(parent),
+                          c.byref(children), c.byref(length))
+    try:
+        for window in children[:length.value]:
+            attributes = Attributes()
+            if not x11.XGetWindowAttributes(display, window, c.byref(attributes)):
+                continue
+            if attributes.map_state != 2:
+                continue
+            title = c.c_char_p()
+            if x11.XFetchName(display, window, c.byref(title)):
+                try:
+                    if title.value == b"EasyCalendar":
+                        return window
+                finally:
+                    x11.XFree(title)
+        return None
+    finally:
+        if children:
+            x11.XFree(children)
+
+deadline = time.monotonic() + 8
+while not (window := find_window()):
+    if time.monotonic() > deadline:
+        raise SystemExit("EasyCalendar window is not visible on the test display")
+    time.sleep(0.06)
+x11.XSetInputFocus(display, window, 2, 0)
+x11.XFlush(display)
+time.sleep(0.25)
 
 def send(name, pressed):
     code = x11.XKeysymToKeycode(display, x11.XStringToKeysym(name.encode()))
@@ -299,9 +350,11 @@ def key(name, shifted=False):
 for index, value in enumerate(json.load(sys.stdin)):
     if index:
         key("Tab")
+        time.sleep(0.18)
     for character in value:
         lookup = {":": ("semicolon", True), "/": ("slash", False),
                   ".": ("period", False), "-": ("minus", False)}
         key(*lookup.get(character, (character, False)))
+    time.sleep(0.22)
 key("Return")
 ''';

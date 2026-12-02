@@ -1,5 +1,6 @@
 import '../core/calendar.dart';
 import '../data/caldav.dart';
+import '../data/event_writer.dart';
 import 'errors.dart';
 import 'journal.dart';
 
@@ -34,18 +35,17 @@ class JournaledDav extends CalDavClient {
       step,
       () => super.putResource(calendar, href, bytes, condition),
     );
-    if (ResourcePrecondition.usableEtag(etag)) {
-      batch.applied(step, etag: etag);
-      return etag;
-    }
     final stored = await getResourceForWrite(calendar, href);
-    if (stored == null || !journalBytesEqual(stored.bytes, bytes)) {
+    if (stored == null ||
+        (ResourcePrecondition.usableEtag(etag)
+            ? stored.etag != etag
+            : !journalBytesEqual(stored.bytes, bytes))) {
       throw const ToolFailure(
         'partial_write',
         'The write succeeded but the server did not provide a verifiable version. Check the journal.',
       );
     }
-    batch.applied(step, etag: stored.etag, stored: stored.bytes);
+    batch.record(step, EventWriteReceipt(calendar, href, current, stored));
     return stored.etag;
   }
 
@@ -71,7 +71,11 @@ class JournaledDav extends CalDavClient {
               .lastOrNull
         : null;
     await batch.write(step, () => super.deleteResource(resource));
-    batch.applied(step, compensates: compensation?.id);
+    batch.record(
+      step,
+      EventWriteReceipt(resource.calendar, resource.href, resource, null),
+      compensates: compensation?.id,
+    );
   }
 
   Future<CalendarInfo> addCalendar(String name) async {

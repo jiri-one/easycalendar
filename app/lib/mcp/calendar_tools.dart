@@ -10,7 +10,6 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
 import '../core/calendar_preferences.dart';
-import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import '../core/event_index.dart';
 import '../core/event_mutation.dart';
@@ -69,9 +68,9 @@ class CalendarTools {
             'Another EasyCalendar MCP process is running a tool. Try again shortly.',
           );
         }
-        final journal = ChangeJournal(
-          path.join(state, '$identity-journal.sqlite'),
-        );
+        final journalPath = path.join(state, '$identity-journal.sqlite');
+        await _privateJournal(journalPath);
+        final journal = ChangeJournal(journalPath);
         final client = http.Client();
         try {
           final session = _Session(
@@ -114,6 +113,8 @@ class CalendarTools {
                   await session.reportStep(step, checkCurrent: failure != null),
               ],
             if (delivery != null) 'replyDelivery': delivery.summary(),
+            if (steps.any((step) => step.hasParticipants))
+              'schedulingMayNotify': true,
             if (steps.any((step) => step.state == 'rolled_back'))
               'rolledBack': steps.every((step) => step.state == 'rolled_back'),
             if (rollbackConflicts?.isNotEmpty == true)
@@ -136,6 +137,19 @@ class CalendarTools {
       }
     } finally {
       await app.close();
+    }
+  }
+
+  Future<void> _privateJournal(String journalPath) async {
+    final file = File(journalPath);
+    if (!await file.exists()) await file.create(exclusive: true);
+    if ((await file.stat()).mode & 0x1ff == 0x180) return;
+    if ((await Process.run('chmod', ['600', '--', journalPath])).exitCode !=
+        0) {
+      throw const ToolFailure(
+        'storage',
+        'Could not restrict the journal to its owner.',
+      );
     }
   }
 
@@ -409,27 +423,32 @@ class _Session {
               target,
             ),
           ];
-    final includeHidden = target != null || args['includeHidden'] == true;
     return EventIndex(
       CalendarSnapshot([
         for (final calendar in calendars)
-          _withVisibility(
-            calendar,
-            includeHidden || await _visible(calendar.href),
-          ),
+          _withVisibility(calendar, await _visible(calendar.href)),
       ], snapshot.resources),
       await zone,
+      includeHidden: args['includeHidden'] != false,
     );
   });
 
-  Future<Json> _eventList(Json args) async {
+  Future<Json> _eventList(Json args) => _eventWindow(args);
+
+  Future<Json> _eventSearch(Json args) {
+    final query = (args['query'] as String).trim();
+    if (query.isEmpty) invalid('Enter search text.');
+    return _eventWindow(args, query: query);
+  }
+
+  Future<Json> _eventWindow(Json args, {String? query}) async {
     final start = parseDay(args['from'] as String);
     final end = parseDay(args['until'] as String);
     if (!end.isAfter(start) || end.difference(start).inDays > 366) {
       invalid('Choose an exclusive end date within 366 days after the start.');
     }
     final index = await _index(args);
-    final results = index.window(start, end);
+    final results = index.window(start, end, search: query);
     final offset = args['offset'] as int? ?? 0;
     final limit = args['limit'] as int? ?? 100;
     return {
@@ -437,20 +456,6 @@ class _Session {
       'timeZone': index.zone.name,
       if (results.events.length > offset + limit) 'nextOffset': offset + limit,
       if (results.truncated) 'truncated': true,
-    };
-  }
-
-  Future<Json> _eventSearch(Json args) async {
-    final query = (args['query'] as String).trim();
-    if (query.isEmpty) invalid('Enter search text.');
-    final index = await _index(args);
-    return {
-      'events': index
-          .search(query, dayOf(tz.TZDateTime.now(index.zone)))
-          .take(args['limit'] as int? ?? 80)
-          .map(eventJson)
-          .toList(),
-      'timeZone': index.zone.name,
     };
   }
 
@@ -484,8 +489,9 @@ class _Session {
     final calendar = _calendar(calendars, resource.calendar.toString());
     final id = args['recurrenceId'] as String?;
     final index = EventIndex(
-      CalendarSnapshot([_withVisibility(calendar, true)], [resource]),
+      CalendarSnapshot([calendar], [resource]),
       await zone,
+      includeHidden: true,
     );
     return index.resourceEvent(id == null ? null : recurrenceAnchor(id)) ??
         (throw const EventMissing());
@@ -569,13 +575,18 @@ class _Session {
         CalendarPreferences(await _prefs),
         previous: before,
       );
-      patch = EventPatch(
-        before,
-        after,
-        dropDetached: {...?((args['dropDetached'] as List?)?.cast<String>())},
+      patch = EventPatch(before, after);
+    }
+    try {
+      await writer.edit(source, patch, scope);
+    } on DetachedOccurrences catch (error) {
+      if (args['drop_detached'] != true || patch == null) rethrow;
+      await writer.edit(
+        source,
+        EventPatch(patch.before, patch.after, dropDetached: error.occurrences),
+        scope,
       );
     }
-    await writer.edit(source, patch, scope);
     return {'scope': scope.name, 'href': resource.href.toString()};
   }, lookupAddresses: true);
 
@@ -602,19 +613,34 @@ class _Session {
     ).timeout(const Duration(seconds: 10));
   }
 
+  Future<List<int>> _icsInput(String? filename, String? inline) async {
+    if ((filename == null) == (inline == null)) {
+      invalid('Supply exactly one of path or ics.');
+    }
+    if (filename != null) return _readIcs(filename);
+    final bytes = encodeIcalendar(inline!);
+    if (bytes.length > maxCalendarBytes) throw const CalendarInputLimit();
+    return bytes;
+  }
+
   Future<Json> _calendarImport(Json args) async {
-    final bytes = await _readIcs(args['path'] as String);
+    final bytes = await _icsInput(
+      args['path'] as String?,
+      args['ics'] as String?,
+    );
     return _withWriter((writer, calendars) async {
       final target = _calendar(calendars, args['calendar'] as String);
-      final choice = ImportChoice.values.byName(
-        args['onCollision'] as String? ?? 'skip',
-      );
+      final choice = switch (args['on_conflict']) {
+        'update' => ImportChoice.update,
+        'keep_both' => ImportChoice.keepBoth,
+        _ => ImportChoice.skip,
+      };
       final objects = importCalendarObjects(bytes);
       final count = await writer.importObjects(
         target.href,
         objects,
         chooseCollision: (_) async => choice,
-        dropParticipants: args['dropParticipants'] == true,
+        dropParticipants: args['drop_participants'] == true,
       );
       return {'imported': count, 'skipped': objects.length - count};
     });
@@ -639,21 +665,27 @@ class _Session {
   Future<Json> _invitationRespond(Json args) async {
     final href = args['href'] as String?;
     final filename = args['path'] as String?;
-    if ((href == null) == (filename == null)) {
-      invalid('Supply either href or path.');
+    final inline = args['ics'] as String?;
+    if ([href, filename, inline].nonNulls.length != 1) {
+      invalid('Supply exactly one of href, path, or ics.');
     }
-    if (filename != null &&
+    if (href == null &&
         (args['recurrenceId'] != null || args['etag'] != null)) {
-      invalid(
-        'Use invitationIndex for a file containing more than one invitation.',
-      );
+      invalid('Use invitationIndex when importing more than one invitation.');
     }
-    final List<MeetingInvitation>? imported = filename == null
+    final saveTo = args['save_to'] as String?;
+    if (saveTo != null) await _icsFile(saveTo, read: false);
+    final imported = href != null
         ? null
         : fileInvitations(
-            IcalDocument.parse(decodeIcalendar(await _readIcs(filename))),
+            IcalDocument.parse(
+              decodeIcalendar(await _icsInput(filename, inline)),
+            ),
           );
-    final action = InvitationAction.values.byName(args['response'] as String);
+    final response = args['response'] as String;
+    final action = response == 'keep_cancelled'
+        ? InvitationAction.keepCancelled
+        : InvitationAction.values.byName(response);
     return _withWriter((writer, calendars) async {
       MeetingInvitation message;
       if (imported != null) {
@@ -702,15 +734,28 @@ class _Session {
           message = message.atOccurrence(event, writer.zone);
         }
       }
-      if (message.cancellation) {
-        invalid('This tool responds to invitations with METHOD:REQUEST.');
+      if (message.cancellation !=
+          (action == InvitationAction.keepCancelled ||
+              action == InvitationAction.remove)) {
+        invalid(
+          'Use keep_cancelled or remove for a cancellation, and accept, tentative, or decline for an invitation.',
+        );
       }
       final recipient = message.recipient;
       if (recipient == null) {
         invalid('The meeting organizer has no valid mailbox.');
       }
+      final existing =
+          message.source?.resource ?? await writer.findInvitation(message);
       final invitee = args['identity'] as String?;
-      final candidates = message.invitees(writer.addresses);
+      var candidates = message.invitees(writer.addresses);
+      if (candidates.isEmpty && message.cancellation && existing != null) {
+        final root = existing.parse().calendars.single;
+        candidates = MeetingInvitation(
+          root,
+          invitationMaster(root),
+        ).invitees(writer.addresses);
+      }
       final identity = invitee == null
           ? candidates.singleOrNull
           : candidates
@@ -731,8 +776,6 @@ class _Session {
           },
         );
       }
-      final existing =
-          message.source?.resource ?? await writer.findInvitation(message);
       final target = args['calendar'] as String?;
       final calendar = target == null
           ? null
@@ -750,19 +793,21 @@ class _Session {
       final preferences = CalendarPreferences(await _prefs);
       final delivery = preferences.replyDelivery;
       final tracksReply =
-          existing != null ||
-          action != InvitationAction.decline ||
-          delivery == ReplyDelivery.smtp;
+          !message.cancellation &&
+          (existing != null ||
+              action != InvitationAction.decline ||
+              delivery == ReplyDelivery.smtp);
       if (tracksReply) {
         batch.beginDelivery(recipient, {
           'path': ?filename,
-          if (filename != null && args.containsKey('invitationIndex'))
+          if (href == null && args.containsKey('invitationIndex'))
             'invitationIndex': args['invitationIndex'],
           'href': ?href,
           if (args.containsKey('recurrenceId'))
             'recurrenceId': args['recurrenceId'],
           if (calendar != null) 'calendar': calendar.toString(),
           'identity': calendarAddress(identity.rawValue),
+          if (inline != null) 'originalIcsRequired': true,
         });
       }
       final InvitationWrite saved;
@@ -783,11 +828,12 @@ class _Session {
         }
         rethrow;
       }
+      final reply = saved.reply;
+      if (reply == null) return {'delivery': 'none', 'response': response};
       if (saved.serverScheduled) {
         batch.finishDelivery('server');
-        return {'delivery': 'server', 'response': action.name};
+        return {'delivery': 'server', 'response': response};
       }
-      final reply = saved.reply!;
       final subject =
           '${action.partstat}: ${message.event.property('SUMMARY')?.text ?? 'Calendar invitation'}';
       if (delivery == ReplyDelivery.smtp) {
@@ -823,7 +869,22 @@ class _Session {
         }
       }
       if (tracksReply) batch.finishDelivery('draft');
+      final Json savedFile = {};
+      if (saveTo != null) {
+        try {
+          await writeCalendarFile(
+            saveTo,
+            encodeIcalendar(reply),
+            replace: false,
+          );
+          savedFile['savedTo'] = saveTo;
+        } on FileSystemException {
+          savedFile['saveError'] =
+              'Could not save the reply to a new .ics file.';
+        }
+      }
       return {
+        ...savedFile,
         'delivery': 'draft',
         'preference': delivery.name,
         'response': action.name,

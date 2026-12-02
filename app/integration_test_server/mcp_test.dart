@@ -109,9 +109,16 @@ void main() {
       raw['icalendar'],
       contains('DTSTART;TZID=Europe/Prague:20261203T083000'),
     );
+    expect(raw['icalendar'], contains('BEGIN:VTIMEZONE'));
+    expect(raw['icalendar'], contains('TZID:Europe/Prague'));
+    const search = {
+      'query': 'prubeh',
+      'from': '2026-12-01',
+      'until': '2026-12-04',
+    };
     expect(
       await mcp
-          .call('event_search', {'query': 'prubeh'})
+          .call('event_search', search)
           .then((r) => maps(r['events']).single['href']),
       href,
     );
@@ -122,8 +129,18 @@ void main() {
     });
     expect(map(hide['calendar'])['visible'], false);
     expect(
-      await occurrences(mcp, until: '2026-12-04'),
+      await occurrences(mcp, until: '2026-12-04', includeHidden: false),
       isNot(contains(containsPair('href', href))),
+    );
+    final hidden = maps((await mcp.call('event_search', search))['events'])
+        .single;
+    expect(hidden, containsPair('calendarVisible', false));
+    expect(
+      (await mcp.call('event_search', {
+        ...search,
+        'includeHidden': false,
+      }))['events'],
+      isEmpty,
     );
     expect(
       await occurrences(mcp, calendar: calendar, until: '2026-12-04'),
@@ -218,6 +235,24 @@ void main() {
             .toList();
     var items = await slots();
     expect(items, hasLength(5));
+    final page = await mcp.call('event_search', {
+      'query': 'MCP Series',
+      'from': '2026-12-07',
+      'until': '2026-12-13',
+      'calendar': calendar,
+      'limit': 2,
+      'offset': 2,
+    });
+    expect(page['nextOffset'], 4);
+    expect(
+      maps(page['events']).map((item) => item['recurrenceId']),
+      items.skip(2).take(2).map((item) => item['recurrenceId']),
+    );
+    expect(
+      RegExp(r'^[A-Za-z0-9_-]{11}$')
+          .hasMatch(items.first['recurrenceId'] as String),
+      true,
+    );
     final only = await updateEvent(mcp, items[1], 'only', {
       'title': 'MCP Series Only',
       'start': '2026-12-09T14:30',
@@ -259,6 +294,30 @@ void main() {
       expect(await slots(), hasLength(5));
     }
     expect((await get(mcp, series))['recurrenceId'], isNotNull);
+    final exception = await updateEvent(mcp, (await slots())[2], 'only', {
+      'title': 'MCP Series Detached',
+    });
+    final master = (await slots()).first;
+    final changeRule = {
+      ...key(master),
+      'scope': 'all',
+      'changes': {
+        'repeat': {'preset': 'none'},
+      },
+    };
+    final needsDrop = await mcp.call(
+      'event_update',
+      changeRule,
+      'detached_occurrences',
+    );
+    expect(maps(needsDrop['detached']), hasLength(1));
+    final dropped = await mcp.call('event_update', {
+      ...changeRule,
+      'drop_detached': true,
+    });
+    expect(await slots(), hasLength(1));
+    await undo(mcp, dropped);
+    await undo(mcp, exception);
 
     final birthday = await mcp.call('event_create', {
       'calendar': calendar,
@@ -318,7 +377,9 @@ END:VCALENDAR
 ''');
     final import = await mcp.call('calendar_import', {
       'calendar': calendar,
-      'path': input,
+      'ics': await File(input).readAsString(),
+      'on_conflict': 'skip',
+      'drop_participants': true,
     });
     expect(import['imported'], 2);
     expect(maps(import['changes']), hasLength(2));
@@ -421,19 +482,26 @@ END:VCALENDAR
       'path': fixture,
       'calendar': calendar,
       'response': 'accept',
+      'save_to': path.join(profile.directory.path, 'reply.ics'),
     };
     var accept = await mcp.call('invitation_respond', request);
     expect(accept['delivery'], schedule ? 'server' : 'draft');
+    expect(accept['schedulingMayNotify'], true);
     if (schedule) {
       final reversal = await undo(mcp, accept);
       final notice = map(reversal['invitationReply']);
       expect(notice['message'], contains('organizer already has'));
       expect(map(notice['replyAgain'])['tool'], 'invitation_respond');
       expect(reversal['calendarRestored'], true);
+      expect(reversal['schedulingMayNotify'], true);
       await mcp.call('event_get', {'href': changedHref(accept)}, 'not_found');
       accept = await mcp.call('invitation_respond', request);
     } else {
       expect(accept['reply'], contains('PARTSTAT=ACCEPTED'));
+      expect(
+        await File(accept['savedTo'] as String).readAsString(),
+        accept['reply'],
+      );
     }
     final inviteHref = changedHref(accept);
     var stored = await get(mcp, inviteHref);
@@ -453,6 +521,25 @@ END:VCALENDAR
     expect(decline['delivery'], 'draft');
     expect(decline['reply'], contains('PARTSTAT=DECLINED'));
     await undo(mcp, decline);
+
+    final cancellation = await File(
+      'test/fixtures/invitations/outlook-cancelled.ics',
+    ).readAsString();
+    final cancelled = await mcp.call('invitation_respond', {
+      'ics': cancellation,
+      'response': 'keep_cancelled',
+    });
+    expect(cancelled['delivery'], 'none');
+    expect(cancelled['schedulingMayNotify'], true);
+    expect((await get(mcp, inviteHref))['cancelled'], true);
+    await undo(mcp, cancelled);
+
+    final data = Directory(path.join(profile.appDirectory, 'mcp'));
+    expect((await data.stat()).mode & 0x1ff, 0x1c0);
+    final journal = await data.list().singleWhere(
+      (file) => file.path.endsWith('-journal.sqlite'),
+    );
+    expect((await journal.stat()).mode & 0x1ff, 0x180);
 
     final restarted = await McpProcess.start(profile);
     await restarted.initialize();
@@ -499,10 +586,12 @@ Future<List<Map<String, Object?>>> occurrences(
   String? calendar,
   String from = '2026-12-01',
   required String until,
+  bool? includeHidden,
 }) async => maps(
   (await mcp.call('event_list', {
     'calendar': ?calendar,
     'from': from,
     'until': until,
+    'includeHidden': ?includeHidden,
   }))['events'],
 );

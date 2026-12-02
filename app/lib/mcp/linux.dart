@@ -41,39 +41,41 @@ class LinuxPasswords implements PasswordStore {
       name: owner,
       path: DBusObjectPath('/org/freedesktop/secrets'),
     );
-    final matches = await remote.callMethod(service, 'SearchItems', [
-      DBusDict(DBusSignature('s'), DBusSignature('s'), {
-        DBusString('account'): DBusString('$calendarAppId.secureStorage'),
-      }),
-    ], replySignature: DBusSignature('aoao'));
-    final items = <(DBusRemoteObject, bool)>[];
-    for (final (index, group) in matches.returnValues.indexed) {
-      for (final candidate in group.asArray()) {
-        final item = DBusRemoteObject(
-          bus,
-          name: owner,
-          path: candidate.asObjectPath(),
-        );
-        final label = await item.getProperty(
-          'org.freedesktop.Secret.Item',
-          'Label',
-        );
-        if (label.asString() == '$calendarAppId/FlutterSecureStorage') {
-          items.add((item, index == 1));
-        }
-      }
-    }
+    final alias = await remote.callMethod(service, 'ReadAlias', [
+      DBusString('default'),
+    ], replySignature: DBusSignature('o'));
+    final collectionPath = alias.returnValues.single.asObjectPath();
+    if (collectionPath.value == '/') return null;
+    final collection = DBusRemoteObject(bus, name: owner, path: collectionPath);
+    final matches = await collection.callMethod(
+      'org.freedesktop.Secret.Collection',
+      'SearchItems',
+      [
+        DBusDict(DBusSignature('s'), DBusSignature('s'), {
+          DBusString('account'): DBusString('$calendarAppId.secureStorage'),
+        }),
+      ],
+      replySignature: DBusSignature('ao'),
+    );
+    final items = matches.returnValues.single.asArray();
     if (items.isEmpty) return null;
-    if (items.length != 1 || items.single.$2) {
-      throw StateError('Secret Service item is locked or ambiguous');
-    }
+    if (items.length != 1) throw StateError('Secret Service item is ambiguous');
+    final item = DBusRemoteObject(
+      bus,
+      name: owner,
+      path: items.single.asObjectPath(),
+    );
+    final locked = await item.getProperty(
+      'org.freedesktop.Secret.Item',
+      'Locked',
+    );
+    if (locked.asBoolean()) throw StateError('Secret Service item is locked');
     final session = await remote.callMethod(service, 'OpenSession', [
       DBusString('plain'),
       DBusVariant(DBusString('')),
     ], replySignature: DBusSignature('vo'));
     final sessionPath = session.returnValues.last.asObjectPath();
     try {
-      final item = items.single.$1;
       final secret = await item.callMethod(
         'org.freedesktop.Secret.Item',
         'GetSecret',
@@ -111,15 +113,9 @@ class LinuxCalendarControl {
     final bus = DBusClient.session();
     try {
       final owner = await bus
-          .getNameOwner(calendarControlName)
+          .getNameOwner(calendarAppId)
           .timeout(calendarControlTimeout);
-      if (owner == null) {
-        return await bus
-                .nameHasOwner(calendarAppId)
-                .timeout(calendarControlTimeout)
-            ? 'unavailable'
-            : 'closed';
-      }
+      if (owner == null) return 'closed';
       await calendarControlRemote(bus, owner)
           .callMethod(calendarControlName, 'Sync', [], noAutoStart: true)
           .timeout(calendarControlTimeout);
@@ -140,7 +136,7 @@ class LinuxCalendarControl {
     final bus = DBusClient.session();
     try {
       final owner = await bus
-          .getNameOwner(calendarControlName)
+          .getNameOwner(calendarAppId)
           .timeout(calendarControlTimeout);
       if (owner != null) {
         final response = await calendarControlRemote(bus, owner)
@@ -159,21 +155,22 @@ class LinuxCalendarControl {
             .timeout(calendarControlTimeout);
         return response.returnValues.single.asBoolean();
       }
-      if (await bus
-          .nameHasOwner(calendarAppId)
-          .timeout(calendarControlTimeout)) {
-        throw const ToolFailure(
-          'desktop_unavailable',
-          'The running EasyCalendar does not accept visibility changes yet.',
-        );
-      }
       final lock = await lockDesktopCache(directory, FileLock.exclusive);
+      final bool changed;
       try {
-        final cache = await CalendarCache.open(
+        if (await bus
+            .nameHasOwner(calendarAppId)
+            .timeout(calendarControlTimeout)) {
+          throw const ToolFailure(
+            'desktop_unavailable',
+            'EasyCalendar is starting. Retry the visibility change shortly.',
+          );
+        }
+        final cache = await CalendarCache.openLocalSettings(
           path.join(directory, 'calendar.sqlite'),
         );
         try {
-          return await cache.compareVisibility(
+          changed = await cache.compareVisibility(
             account.secretKey,
             href,
             expected,
@@ -185,6 +182,8 @@ class LinuxCalendarControl {
       } finally {
         await lock.close();
       }
+      if (changed) unawaited(notifySync());
+      return changed;
     } on ToolFailure {
       rethrow;
     } catch (_) {
@@ -200,16 +199,21 @@ class LinuxCalendarControl {
 
 Future<tz.Location> linuxCalendarZone() async {
   zones.initializeTimeZones();
-  var name = Platform.environment['TZ'];
-  if (name == null || name.isEmpty) {
+  tz.Location? packaged = _zoneName(Platform.environment['TZ']);
+  if (packaged == null) {
     try {
-      final local = await File('/etc/localtime').resolveSymbolicLinks();
-      name = local.split('/zoneinfo/').last;
+      packaged = _zoneName(await File('/etc/localtime').resolveSymbolicLinks());
     } on FileSystemException {
-      name = null;
+      packaged = null;
     }
   }
-  final packaged = resolveCalendarZone(name ?? '');
+  if (packaged == null) {
+    try {
+      packaged = _zoneName(await File('/etc/timezone').readAsString());
+    } on FileSystemException {
+      packaged = null;
+    }
+  }
   if (packaged == null) {
     if (DateTime.now().timeZoneOffset == Duration.zero) return tz.UTC;
     throw const ToolFailure(
@@ -220,4 +224,14 @@ Future<tz.Location> linuxCalendarZone() async {
   final zone = await extendLinuxZone(packaged);
   tz.timeZoneDatabase.locations[zone.name] = zone;
   return zone;
+}
+
+tz.Location? _zoneName(String? value) {
+  final name = value?.trim().replaceFirst(RegExp(r'^:'), '');
+  if (name == null || name.isEmpty) return null;
+  final iana = name
+      .split('/zoneinfo/')
+      .last
+      .replaceFirst(RegExp(r'^(posix|right)/'), '');
+  return resolveCalendarZone(iana);
 }

@@ -96,7 +96,7 @@ credentials = sys.stdin.read()
 if credentials:
     assert Secret.password_store_sync(
         schema, {"account": "$calendarAppId.secureStorage"},
-        Secret.COLLECTION_SESSION, name, credentials
+        Secret.COLLECTION_SESSION, "Synthetic calendar credential", credentials
     )
 ''',
       ],

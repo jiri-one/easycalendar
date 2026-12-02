@@ -5,6 +5,7 @@ import 'package:dart_mcp/server.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:path/path.dart' as path;
 
+import '../core/icalendar.dart';
 import '../data/serial_queue.dart';
 import '../platform/calendar_control.dart';
 import 'calendar_tools.dart';
@@ -197,6 +198,21 @@ final _eventFields = <String, Schema>{
   ),
 };
 
+final _dateWindow = <String, Schema>{
+  'calendar': _calendar,
+  'from': _day,
+  'until': _day,
+  'includeHidden': Schema.bool(
+    description: 'Include hidden calendars. Defaults to true.',
+  ),
+  'limit': _limit,
+  'offset': Schema.int(minimum: 0, maximum: 50000),
+};
+final _ics = Schema.string(
+  description: 'Inline iCalendar text.',
+  maxLength: maxCalendarBytes,
+);
+
 final _tools = [
   _tool(
     'calendar_list',
@@ -234,27 +250,15 @@ final _tools = [
   _tool(
     'event_list',
     'List occurrences in a local date range of up to 366 days. The until date is exclusive.',
-    {
-      'calendar': _calendar,
-      'from': _day,
-      'until': _day,
-      'includeHidden': Schema.bool(),
-      'limit': _limit,
-      'offset': Schema.int(minimum: 0, maximum: 50000),
-    },
+    _dateWindow,
     required: ['from', 'until'],
     readOnly: true,
   ),
   _tool(
     'event_search',
     'Search titles, locations and notes using the desktop calendar’s search rules.',
-    {
-      'query': Schema.string(minLength: 1, maxLength: 500),
-      'calendar': _calendar,
-      'includeHidden': Schema.bool(),
-      'limit': _limit,
-    },
-    required: ['query'],
+    {'query': Schema.string(minLength: 1, maxLength: 500), ..._dateWindow},
+    required: ['query', 'from', 'until'],
     readOnly: true,
   ),
   _tool(
@@ -278,7 +282,7 @@ final _tools = [
   ),
   _tool(
     'event_update',
-    'Edit the supplied fields using an ETag and recurrence scope. Dates and times use the event’s time zone.',
+    'Edit the supplied fields using an ETag and recurrence scope. Dates and times use the event’s time zone. CalDAV may notify meeting participants.',
     {
       ..._eventKey,
       'scope': _scope,
@@ -287,9 +291,8 @@ final _tools = [
         minProperties: 1,
         additionalProperties: false,
       ),
-      'dropDetached': Schema.list(
-        items: Schema.string(maxLength: 1024),
-        maxItems: 250,
+      'drop_detached': Schema.bool(
+        description: 'Allow removal of detached occurrences if the new rule would orphan them.',
       ),
     },
     required: ['href', 'etag', 'scope', 'changes'],
@@ -297,40 +300,49 @@ final _tools = [
   ),
   _tool(
     'event_delete',
-    'Delete an event, this occurrence, or this and following using the exact ETag.',
+    'Delete an event, this occurrence, or this and following using the exact ETag. With scheduling enabled, the server can send cancellations to participants.',
     {..._eventKey, 'scope': _scope},
     required: ['href', 'etag', 'scope'],
     destructive: true,
   ),
   _tool(
     'invitation_respond',
-    'Accept, tentatively accept, or decline an invitation in the calendar or from an .ics file. Reply delivery follows EasyCalendar settings. A delivered reply cannot be unsent.',
+    'Reply to a meeting invitation or apply a cancellation. Accepts a calendar event, an .ics file or inline iCalendar text. Reply delivery follows EasyCalendar settings. A delivered reply cannot be unsent.',
     {
       ..._eventKey,
       'path': _path,
+      'ics': _ics,
+      'save_to': _path,
       'calendar': _calendar,
       'identity': Schema.string(
         description: 'Invited email address when multiple identities match.',
         maxLength: 254,
       ),
       'invitationIndex': Schema.int(minimum: 0, maximum: 10000),
-      'response': _choices(['accept', 'tentative', 'decline']),
+      'response': _choices([
+        'accept',
+        'tentative',
+        'decline',
+        'keep_cancelled',
+        'remove',
+      ]),
     },
     required: ['response'],
     destructive: true,
   ),
   _tool(
     'calendar_import',
-    'Import an .ics file into a calendar. Existing UIDs are skipped by default.',
+    'Import iCalendar text or an .ics file into a calendar. Existing UIDs are skipped by default.',
     {
       'calendar': _calendar,
       'path': _path,
-      'onCollision': _choices(['skip', 'update', 'keepBoth']),
-      'dropParticipants': Schema.bool(
+      'ics': _ics,
+      'on_conflict': _choices(['skip', 'update', 'keep_both']),
+      'drop_participants': Schema.bool(
         description: 'Remove attendees and organizer from imported events.',
       ),
     },
-    required: ['calendar', 'path'],
+    required: ['calendar'],
     destructive: true,
   ),
   _tool(
@@ -349,7 +361,7 @@ final _tools = [
   }, readOnly: true),
   _tool(
     'change_undo',
-    'Undo one journal entry, including every resource in the original tool call. Reports a conflict if resources changed. A created calendar can be removed only while empty and with a server-supported conditional delete. A delivered invitation reply stays with the organizer.',
+    'Undo one journal entry, including every resource in the original tool call. Reports a conflict if resources changed. A created calendar can be removed only while empty and with a server-supported conditional delete. A delivered invitation reply stays with the organizer. Restoring a scheduled event can send a new scheduling message.',
     {'changeId': _changeId},
     required: ['changeId'],
     destructive: true,

@@ -9,12 +9,30 @@ class CalendarCache {
 
   static Future<CalendarCache> openReadOnly(String path) async {
     sqfliteFfiInit();
-    return CalendarCache._(
-      await databaseFactoryFfi.openDatabase(
-        path,
-        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-      ),
+    final db = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
     );
+    return _withBusyTimeout(db);
+  }
+
+  static Future<CalendarCache> openLocalSettings(String path) async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    return _withBusyTimeout(db);
+  }
+
+  static Future<CalendarCache> _withBusyTimeout(Database db) async {
+    try {
+      await db.rawQuery('PRAGMA busy_timeout = 5000');
+      return CalendarCache._(db);
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
   }
 
   static Future<CalendarCache> open(String path) async {

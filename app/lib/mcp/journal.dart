@@ -5,6 +5,8 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../core/calendar.dart';
 import '../core/event_edit.dart';
+import '../core/icalendar.dart';
+import '../data/event_writer.dart';
 import 'errors.dart';
 
 enum ChangeKind { event, calendar, visibility }
@@ -34,6 +36,9 @@ class ChangeStep {
   final String state;
   final int? reverses;
   final String? reversedBy;
+  late final bool hasParticipants =
+      kind == ChangeKind.event &&
+      (_calendarHasParticipants(before) || _calendarHasParticipants(after));
 
   Map<String, Object?> summary() => {
     'kind': kind.name,
@@ -42,6 +47,7 @@ class ChangeStep {
     'action': before == null ? 'create' : (after == null ? 'delete' : 'update'),
     'state': state == 'pending' ? 'uncertain' : state,
     'etag': afterEtag,
+    if (hasParticipants) 'hasParticipants': true,
     if (reversedBy != null) 'reversedBy': reversedBy,
   };
 }
@@ -159,7 +165,23 @@ ORDER BY stamp DESC LIMIT ?
       },
   ];
 
-  void close() => _db.close();
+  void close() {
+    try {
+      _db.execute('''
+CREATE TEMP TABLE expired AS
+SELECT change_id FROM (
+  SELECT change_id, stamp FROM step
+  UNION
+  SELECT change_id, stamp FROM reply_delivery
+)
+ORDER BY stamp DESC LIMIT -1 OFFSET 500
+''');
+      _db.execute('DELETE FROM step WHERE change_id IN expired');
+      _db.execute('DELETE FROM reply_delivery WHERE change_id IN expired');
+    } finally {
+      _db.close();
+    }
+  }
 }
 
 class ChangeBatch {
@@ -244,6 +266,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     }
   }
 
+  void record(int step, EventWriteReceipt receipt, {int? compensates}) =>
+      applied(
+        step,
+        etag: receipt.after?.etag,
+        stored: receipt.after?.bytes,
+        compensates: compensates,
+      );
+
   void cancel(int step) =>
       _db.execute("UPDATE step SET state = 'cancelled' WHERE id = ?", [step]);
 
@@ -271,6 +301,25 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       rethrow;
     }
   }
+}
+
+bool _calendarHasParticipants(List<int>? bytes) {
+  if (bytes == null) return false;
+  try {
+    for (final root in IcalDocument.parse(decodeIcalendar(bytes)).calendars) {
+      for (final event in root.components('VEVENT')) {
+        if (event.property('ORGANIZER') != null ||
+            event.property('ATTENDEE') != null) {
+          return true;
+        }
+      }
+    }
+  } on FormatException {
+    return false;
+  } on CalendarInputLimit {
+    return false;
+  }
+  return false;
 }
 
 List<int> calendarMetadata(String name, String? color) =>

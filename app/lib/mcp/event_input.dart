@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/calendar.dart';
@@ -30,14 +33,31 @@ DateTime _wallTime(String value, bool allDay) {
 }
 
 DateTime recurrenceAnchor(String value) {
-  if (!value.endsWith('Z')) {
+  if (!RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(value)) {
     invalid('Pass the recurrenceId returned by EasyCalendar.');
   }
-  return _wallTime(
-    value.substring(0, value.length - 1).replaceFirst('.000', ''),
-    false,
-  );
+  final bytes = base64Url.decode('$value=');
+  try {
+    final date = DateTime.fromMillisecondsSinceEpoch(
+      ByteData.sublistView(bytes).getInt64(0),
+      isUtc: true,
+    );
+    if (date.year < 1 || date.year > 9999) {
+      invalid('Pass the recurrenceId returned by EasyCalendar.');
+    }
+    return date;
+  } on ArgumentError {
+    invalid('Pass the recurrenceId returned by EasyCalendar.');
+  }
 }
+
+String _recurrenceId(DateTime anchor) => base64Url
+    .encode(
+      (ByteData(
+        8,
+      )..setInt64(0, anchor.millisecondsSinceEpoch)).buffer.asUint8List(),
+    )
+    .replaceAll('=', '');
 
 String _repeatRule(Json repeat, EventTimes times, tz.Location local) {
   final preset = repeat['preset'] as String;
@@ -255,8 +275,7 @@ Json eventJson(CalendarEvent event) {
     'href': source.resource.href.toString(),
     'calendar': event.calendar.href.toString(),
     'etag': source.resource.etag,
-    if (source.recurring)
-      'recurrenceId': source.anchor.toUtc().toIso8601String(),
+    if (source.recurring) 'recurrenceId': _recurrenceId(source.anchor),
     'uid': source.uid,
     'title': event.title,
     'location': event.location,
@@ -264,6 +283,7 @@ Json eventJson(CalendarEvent event) {
     'start': _eventTime(event.start, event.allDay),
     'end': _eventTime(event.end, event.allDay),
     'allDay': event.allDay,
+    'calendarVisible': event.calendar.visible,
     if (!event.allDay)
       'eventTimeZone': start?.rawValue.endsWith('Z') == true ? 'UTC' : tzid,
     'recurring': source.recurring,

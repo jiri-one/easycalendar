@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dbus/dbus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show setEquals;
@@ -330,7 +329,6 @@ class _CalendarRootState extends State<_CalendarRoot> {
   bool _loading = true;
   bool _accountOpen = false;
   Future<void>? _runningSync;
-  DBusClient? _calendarBus;
   bool _remoteSyncRequested = false;
   var _reloads = 0;
   var _installed = 0;
@@ -348,8 +346,13 @@ class _CalendarRootState extends State<_CalendarRoot> {
       drop: (file) {
         unawaited(_screen.currentState?.importCalendar(file));
       },
+      sync: () {
+        _remoteSyncRequested = true;
+        _sync();
+      },
+      compareVisibility: _compareVisibility,
     );
-    unawaited(_registerCalendarControl());
+    unawaited(markCalendarControlReady());
     unawaited(_load());
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _sync());
   }
@@ -359,28 +362,9 @@ class _CalendarRootState extends State<_CalendarRoot> {
     _timer?.cancel();
     widget.window?.flushPendingDeletes = null;
     setDesktopHandlers();
-    unawaited(_calendarBus?.close());
     _http.close();
     unawaited(widget.cache.close());
     super.dispose();
-  }
-
-  Future<void> _registerCalendarControl() async {
-    try {
-      final bus = await CalendarControl(() {
-        _remoteSyncRequested = true;
-        _sync();
-      }, _compareVisibility).register();
-      if (mounted) {
-        _calendarBus = bus;
-      } else {
-        await bus.close();
-      }
-    } on Exception {
-      return;
-    } on StateError {
-      return;
-    }
   }
 
   Future<bool> _compareVisibility(
@@ -576,25 +560,28 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Future<void> _openAccount() async {
     if (_accountOpen) return;
     _accountOpen = true;
-    if (!(await _screen.currentState?.flushPendingDeletes() ?? true) ||
-        !mounted) {
-      _accountOpen = false;
-      return;
-    }
-    final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (route) => AccountScreen(
-          account: _account,
-          connect: (url, username, password) async {
-            await _connect(url, username, password);
-            if (route.mounted) Navigator.pop(route, true);
-          },
-          cancel: () => Navigator.pop(route, false),
+    bool? saved;
+    try {
+      if (!(await _screen.currentState?.flushPendingDeletes() ?? true) ||
+          !mounted) {
+        return;
+      }
+      saved = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (route) => AccountScreen(
+            account: _account,
+            connect: (url, username, password) async {
+              await _connect(url, username, password);
+              if (route.mounted) Navigator.pop(route, true);
+            },
+            cancel: () => Navigator.pop(route, false),
+          ),
         ),
-      ),
-    );
-    _accountOpen = false;
-    if (saved == true || _remoteSyncRequested) _sync();
+      );
+    } finally {
+      _accountOpen = false;
+      if (saved == true || _remoteSyncRequested) _sync();
+    }
   }
 
   Future<void> _setCalendarVisibility(Uri href, bool visible) async {

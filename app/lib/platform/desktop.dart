@@ -184,14 +184,41 @@ Future<List<String>> takeCalendarFiles() async {
   return (await _channel.invokeListMethod<String>('takeCalendarFiles')) ?? [];
 }
 
-void setDesktopHandlers({void Function(String)? drop, void Function()? open}) {
+void setDesktopHandlers({
+  void Function(String)? drop,
+  void Function()? open,
+  void Function()? sync,
+  Future<bool> Function(String, Uri, bool, bool)? compareVisibility,
+}) {
   _channel.setMethodCallHandler((call) async {
     if (call.method == 'dropCalendarFile' && call.arguments is String) {
       drop?.call(call.arguments as String);
     }
     if (call.method == 'calendarFilesAvailable') open?.call();
+    if (call.method == 'syncCalendar') sync?.call();
+    if (call case MethodCall(
+      method: 'compareCalendarVisibility',
+      arguments: [
+        final String key,
+        final String href,
+        final bool expected,
+        final bool visible,
+      ],
+    )) {
+      return compareVisibility?.call(key, Uri.parse(href), expected, visible);
+    }
     return null;
   });
+}
+
+Future<void> markCalendarControlReady() async {
+  try {
+    await _channel.invokeMethod<void>('calendarControlReady');
+  } on MissingPluginException {
+    return;
+  } on PlatformException {
+    return;
+  }
 }
 
 Future<tz.Location?> systemZone() async {

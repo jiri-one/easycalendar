@@ -11,10 +11,12 @@ import 'icalendar.dart';
 import 'recurrence.dart';
 
 class EventIndex {
-  EventIndex(CalendarSnapshot snapshot, this.zone) : _snapshot = snapshot {
+  EventIndex(CalendarSnapshot snapshot, this.zone, {bool includeHidden = false})
+    : _snapshot = snapshot {
     final calendars = {
       for (final calendar in snapshot.calendars)
-        if (calendar.visible && calendar.available) calendar.href: calendar,
+        if (calendar.available && (includeHidden || calendar.visible))
+          calendar.href: calendar,
     };
     final series = <(Uri, String), _Series>{};
     for (final resource in snapshot.resources) {
@@ -169,13 +171,19 @@ class EventIndex {
 
   ({List<CalendarEvent> events, bool truncated}) window(
     DateTime first,
-    DateTime last,
-  ) {
+    DateTime last, {
+    String? search,
+  }) {
     final query = _Query(first, last, zone);
     final events = <CalendarEvent>[];
+    final terms = search == null ? null : _searchTerms(search);
     collect:
     for (final series in _series) {
+      if (terms != null && !series.mightMatch(terms)) continue;
       for (final event in series.events(query)) {
+        if (terms != null && !series.matches(event.source!.component, terms)) {
+          continue;
+        }
         if (events.length == 50000) {
           query.truncated = true;
           break collect;
@@ -187,7 +195,7 @@ class EventIndex {
   }
 
   List<CalendarEvent> search(String input, DateTime today) {
-    final terms = _searchText(input.trim()).split(RegExp(r'\s+'));
+    final terms = _searchTerms(input);
     if (terms.first.isEmpty) return [];
     final immediate = _Query(today, shiftDays(today, 1), zone);
     final future = _Query(shiftDays(today, 1), shiftDays(today, 366), zone);
@@ -226,6 +234,9 @@ class EventIndex {
     return hits.take(80).toList();
   }
 }
+
+List<String> _searchTerms(String input) =>
+    _searchText(input.trim()).split(RegExp(r'\s+'));
 
 int _compare(CalendarEvent a, CalendarEvent b) {
   final day = dayOf(a.start).compareTo(dayOf(b.start));

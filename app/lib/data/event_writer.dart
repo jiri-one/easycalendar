@@ -43,6 +43,15 @@ class InvitationWrite {
   final String? serverFailure;
 }
 
+class EventWriteReceipt {
+  const EventWriteReceipt(this.calendar, this.href, this.before, this.after);
+
+  final Uri calendar;
+  final Uri href;
+  final CalendarResource? before;
+  final CalendarResource? after;
+}
+
 class WriteHistory {
   final _successors = <(Uri, String), String>{};
 
@@ -68,6 +77,7 @@ class EventWriter {
     this.now = DateTime.now,
     this.addresses = const {},
     this.strictEtags = false,
+    this.onWrite,
     WriteHistory? history,
   }) : history = history ?? WriteHistory();
 
@@ -78,6 +88,7 @@ class EventWriter {
   final DateTime Function() now;
   final WriteHistory history;
   final bool strictEtags;
+  final FutureOr<void> Function(EventWriteReceipt)? onWrite;
 
   Future<void> create(EventDraft draft) async {
     await _writable(draft.calendar);
@@ -520,13 +531,18 @@ class EventWriter {
       error is http.ClientException ||
       error is DavFailure && (error.status ?? 0) >= 500;
 
-  Future<String?> _insert(Uri calendar, Uri href, List<int> bytes) =>
-      client.putResource(
-        calendar,
-        href,
-        bytes,
-        const ResourcePrecondition.newResource(),
-      );
+  Future<String?> _insert(Uri calendar, Uri href, List<int> bytes) async {
+    final etag = await client.putResource(
+      calendar,
+      href,
+      bytes,
+      const ResourcePrecondition.newResource(),
+    );
+    if (onWrite != null) {
+      await _recordPut(calendar, href, null, etag, bytes);
+    }
+    return etag;
+  }
 
   Future<(String?, List<int>)?> _replace(
     CalendarResource fresh,
@@ -534,6 +550,9 @@ class EventWriter {
   ) async {
     if (raw == null) {
       await client.deleteResource(fresh);
+      await onWrite?.call(
+        EventWriteReceipt(fresh.calendar, fresh.href, fresh, null),
+      );
       return null;
     }
     final bytes = encodeIcalendar(raw);
@@ -543,7 +562,32 @@ class EventWriter {
       bytes,
       ResourcePrecondition.existing(fresh),
     );
+    if (onWrite != null) {
+      await _recordPut(fresh.calendar, fresh.href, fresh, etag, bytes);
+    }
     return (etag, bytes);
+  }
+
+  Future<void> _recordPut(
+    Uri calendar,
+    Uri href,
+    CalendarResource? before,
+    String? etag,
+    List<int> bytes,
+  ) async {
+    final CalendarResource? stored;
+    try {
+      stored = await client.getResourceForWrite(calendar, href);
+    } on Exception {
+      throw PartialCalendarWrite(source: href);
+    }
+    if (stored == null ||
+        (ResourcePrecondition.usableEtag(etag)
+            ? stored.etag != etag
+            : !_sameBytes(stored.bytes, bytes))) {
+      throw PartialCalendarWrite(source: href);
+    }
+    await onWrite!(EventWriteReceipt(calendar, href, before, stored));
   }
 
   Future<((String?, List<int>)?, (String?, List<int>))> _twoResources(
@@ -577,6 +621,7 @@ class EventWriter {
         if (created != null) {
           if (etag == null || created.etag != etag) throw partial;
           await client.deleteResource(created);
+          await onWrite?.call(EventWriteReceipt(calendar, href, created, null));
         }
       } on Exception {
         throw partial;
@@ -584,4 +629,12 @@ class EventWriter {
       rethrow;
     }
   }
+}
+
+bool _sameBytes(List<int> first, List<int> second) {
+  if (first.length != second.length) return false;
+  for (var index = 0; index < first.length; index++) {
+    if (first[index] != second[index]) return false;
+  }
+  return true;
 }
