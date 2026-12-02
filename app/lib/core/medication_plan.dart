@@ -11,8 +11,8 @@ class MedicationPack {
     this.notes = '',
   });
 
-  final int units;
-  final int perDose;
+  final num units;
+  final num perDose;
   final List<int> times;
   final List<int> weekdays;
   final String notes;
@@ -81,6 +81,7 @@ enum MedicationProblem implements Exception {
   contact,
   firstDose,
   cutoff,
+  stock,
   pack,
   times,
   skips,
@@ -97,14 +98,14 @@ class MedicationDose {
 
   final DateTime at;
   final int pack;
-  final int units;
-  final int fromNext;
+  final num units;
+  final num fromNext;
 }
 
 class MedicationUsage {
   const MedicationUsage({this.units = const {}, this.last});
 
-  final Map<int, int> units;
+  final Map<int, num> units;
   final DateTime? last;
 }
 
@@ -115,18 +116,21 @@ class MedicationSchedule {
     this.call,
     this.remainder, {
     required this.callBeforeCutoff,
+    this.callAdjusted = false,
   });
 
   final List<MedicationDose> doses;
   final DateTime? last;
   final DateTime? call;
-  final int remainder;
+  final num remainder;
   final bool callBeforeCutoff;
+  final bool callAdjusted;
 }
 
 MedicationSchedule scheduleMedication(
   MedicationPlan plan, {
   DateTime? cutoff,
+  DateTime? now,
   MedicationUsage usage = const MedicationUsage(),
   bool ended = false,
 }) {
@@ -152,7 +156,8 @@ MedicationSchedule scheduleMedication(
   final excluded = plan.skips.toSet();
   final remaining = [
     for (final (index, pack) in plan.packs.indexed)
-      pack.units - (usage.units[index] ?? 0),
+      medicationHundredths(pack.units) -
+          medicationHundredths(usage.units[index] ?? 0),
   ];
   final lowest = usage.units.keys.fold(0, (a, b) => a > b ? a : b);
   var previous = usage.last;
@@ -161,45 +166,65 @@ MedicationSchedule scheduleMedication(
     final pack = plan.packs[index];
     final times = pack.times.toList()..sort();
     while (remaining[index] > 0) {
-      final needsNext = pack.perDose - remaining[index];
-      if (needsNext > 0) {
+      final fullDose = medicationHundredths(pack.perDose);
+      var units = fullDose;
+      var fromNext = 0;
+      if (remaining[index] < fullDose) {
         if (index + 1 == remaining.length) {
-          remainder = remaining[index];
-          break;
+          units = remaining[index];
+          remainder = units;
+        } else {
+          fromNext = fullDose - remaining[index];
+          if (remaining[index + 1] < fromNext) throw MedicationProblem.split;
         }
-        if (remaining[index + 1] < needsNext) throw MedicationProblem.split;
       }
-      final first =
-          previous == null &&
-          !excluded.contains(dayOf(plan.start)) &&
-          (cutoff == null || !plan.instant(plan.start)!.isBefore(cutoff));
-      final at = first
-          ? plan.start
-          : _nextDose(plan, pack, times, excluded, previous, cutoff);
+      final at = _nextDose(plan, pack, times, excluded, previous, cutoff);
       if (doses.length == 20000) throw MedicationProblem.tooLong;
-      final fromNext = needsNext > 0 ? needsNext : 0;
-      remaining[index] -= pack.perDose - fromNext;
+      remaining[index] -= units - fromNext;
       if (fromNext > 0) remaining[index + 1] -= fromNext;
-      doses.add(MedicationDose(at, index, pack.perDose, fromNext: fromNext));
+      doses.add(
+        MedicationDose(
+          at,
+          index,
+          medicationQuantity(units),
+          fromNext: medicationQuantity(fromNext),
+        ),
+      );
       previous = at;
     }
   }
   if (previous == null) throw MedicationProblem.noDose;
-  final call = plan.callLead == null
-      ? null
-      : workingDayBefore(
-          previous,
-          plan.callLead!,
-        ).add(Duration(minutes: plan.callTime));
+  DateTime? call;
+  var callAdjusted = false;
+  final lead = plan.callLead;
+  if (lead != null) {
+    final day = lead == 0
+        ? workingDayBefore(shiftDays(previous, 1), 1)
+        : workingDayBefore(previous, lead);
+    call = day.add(Duration(minutes: plan.callTime));
+    final first = usage.last == null && doses.isNotEmpty
+        ? doses.first.at
+        : plan.start;
+    final today = now == null ? null : wallIn(now, plan.zone);
+    if (call.isBefore(first) || today != null && call.isBefore(today)) {
+      final threshold = today != null && today.isAfter(first) ? today : first;
+      var next = shiftDays(threshold, 1);
+      while (next.weekday > DateTime.friday || isCzechPublicHoliday(next)) {
+        next = shiftDays(next, 1);
+      }
+      call = next.add(Duration(minutes: plan.callTime));
+      callAdjusted = true;
+    }
+  }
   final callInstant = call == null ? null : _instant(plan, call);
-  final callBeforeCutoff =
-      callInstant != null && cutoff != null && callInstant.isBefore(cutoff);
   return MedicationSchedule(
     doses,
     previous,
     call,
-    remainder,
-    callBeforeCutoff: callBeforeCutoff,
+    medicationQuantity(remainder),
+    callBeforeCutoff:
+        callInstant != null && cutoff != null && callInstant.isBefore(cutoff),
+    callAdjusted: callAdjusted,
   );
 }
 
@@ -222,10 +247,8 @@ void _validate(MedicationPlan plan) {
     throw MedicationProblem.pack;
   }
   for (final pack in plan.packs) {
-    if (pack.units < 1 ||
-        pack.units > 10000 ||
-        pack.perDose < 1 ||
-        pack.perDose > 10000 ||
+    if (!validMedicationQuantity(pack.units) ||
+        !validMedicationQuantity(pack.perDose) ||
         pack.notes.length > 1000) {
       throw MedicationProblem.pack;
     }
@@ -243,13 +266,27 @@ void _validate(MedicationPlan plan) {
     throw MedicationProblem.skips;
   }
   if (plan.callLead != null &&
-      (plan.callLead! < 1 ||
+      (plan.callLead! < 0 ||
           plan.callLead! > 365 ||
           plan.callTime < 0 ||
           plan.callTime >= 1440)) {
     throw MedicationProblem.call;
   }
 }
+
+int medicationHundredths(num value) => (value * 100).round();
+
+num medicationQuantity(int hundredths) =>
+    hundredths % 100 == 0 ? hundredths ~/ 100 : hundredths / 100;
+
+bool validMedicationQuantity(num value, {bool allowZero = false}) =>
+    value.isFinite &&
+    value >= (allowZero ? 0 : 0.01) &&
+    value <= 10000 &&
+    (value * 100 - medicationHundredths(value)).abs() < 0.0000001;
+
+String medicationQuantityText(num value) =>
+    medicationQuantity(medicationHundredths(value)).toString();
 
 bool _validYear(DateTime value) => value.year >= 1 && value.year <= 9999;
 

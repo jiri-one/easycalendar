@@ -431,7 +431,8 @@ class EventResource {
     EventSource source,
     this.local, {
     this.addresses = const {},
-  }) : document = resource.parse(),
+  }) : _resource = resource,
+       document = resource.parse(),
        anchor = source.anchor {
     if (!document.wellFormed ||
         source.uid == null ||
@@ -473,6 +474,7 @@ class EventResource {
     date = _zones.date(start, local);
   }
 
+  final CalendarResource _resource;
   final IcalDocument document;
   final DateTime anchor;
   final tz.Location local;
@@ -512,35 +514,59 @@ class EventResource {
         zoneId != null && _zones.resolve(zoneId) == null) {
       throw const UnsupportedEventEdit();
     }
+    final movedEarlier = <(DateTime, IcalComponent)>[];
+    final movedLater = <(DateTime, IcalComponent)>[];
     for (final (id, node) in overrides) {
       final moved = node.property('DTSTART');
-      if (moved != null &&
-          _zones.date(moved, local).instant()!.isBefore(anchor) !=
-              id.isBefore(anchor)) {
-        throw const UnsupportedEventEdit();
+      if (moved == null) continue;
+      final actual = _zones.date(moved, local).instant()!;
+      if (actual.isBefore(anchor) && !id.isBefore(anchor)) {
+        movedEarlier.add((id, node));
+      } else if (!actual.isBefore(anchor) && id.isBefore(anchor)) {
+        movedLater.add((id, node));
       }
     }
     final rule = master.property('RRULE');
-    final affectsFuture =
-        !start.isBefore(anchor) ||
-        _futureOverrides.isNotEmpty ||
-        _hasFutureRdates ||
-        rule != null &&
-            EventRule.parse(
-              rule.rawValue,
-              date,
-            ).starts(date, anchor, DateTime.utc(10000)).isNotEmpty;
+    final pivots = [
+      if (!start.isBefore(anchor)) start,
+      if (rule != null)
+        ?EventRule.parse(
+          rule.rawValue,
+          date,
+        ).starts(date, anchor, DateTime.utc(10000)).firstOrNull?.instant(),
+      for (final property in master.properties('RDATE'))
+        for (final item in icalDateList(property))
+          if (_zones.date(property, local, item.start).instant() case final at?
+              when !at.isBefore(anchor))
+            at,
+      for (final (id, _) in overrides)
+        if (!id.isBefore(anchor)) id,
+    ]..sort();
+    final pivot = pivots.firstOrNull;
+    final affectsFuture = pivot != null || movedLater.isNotEmpty;
     if (affectsFuture &&
-        [master, ..._futureOverrides].any(
+        [
+          master,
+          ..._futureOverrides,
+          for (final (_, node) in movedLater) node,
+        ].any(
           (node) =>
               node.property('ORGANIZER') != null ||
               node.property('ATTENDEE') != null,
         )) {
       throw const UnsupportedEventEdit();
     }
-    final raw = affectsFuture
-        ? _following(null, now, null, null).original
-        : document.serialize();
+    var raw = pivot == null
+        ? document.serialize()
+        : EventResource(
+            _resource,
+            EventSource(_resource, master, master, pivot),
+            local,
+            addresses: addresses,
+          )._following(null, now, null, null).original;
+    if (movedEarlier.isNotEmpty || movedLater.isNotEmpty) {
+      raw = _retainMedicationMoves(raw, movedEarlier, movedLater, now);
+    }
     if (plan == null || raw == null) return raw;
     final current = IcalDocument.parse(raw);
     final calendar = current.calendars.single;
@@ -555,6 +581,67 @@ class EventResource {
                 child.setting(medicationPlanProperty, escapeIcalText(plan))
               else
                 child,
+          ]),
+        )
+        .serialize();
+  }
+
+  String _retainMedicationMoves(
+    String? raw,
+    List<(DateTime, IcalComponent)> earlier,
+    List<(DateTime, IcalComponent)> later,
+    DateTime now,
+  ) {
+    final current = raw == null ? document : IcalDocument.parse(raw);
+    final calendar = current.calendars.single;
+    final head = calendar
+        .components('VEVENT')
+        .singleWhere((node) => node.property('RECURRENCE-ID') == null);
+    final removed = {for (final (id, _) in later) id};
+    final preserved = {for (final (id, _) in earlier) id};
+    IcalProperty copyDate(String name, IcalComponent exception) {
+      final prop = exception.property('RECURRENCE-ID')!;
+      final timing = prop.header.substring('RECURRENCE-ID'.length);
+      return IcalProperty.value('$name$timing', prop.rawValue);
+    }
+
+    var updated = head;
+    if (raw == null) {
+      updated = head
+          .setting('RRULE', null)
+          .setting('RDATE', null)
+          .setting('EXDATE', null);
+      if (!preserved.contains(date.instant())) {
+        final start = head.property('DTSTART')!;
+        updated = updated.adding([
+          IcalProperty.value(
+            'EXDATE${start.header.substring('DTSTART'.length)}',
+            start.rawValue,
+          ),
+        ]);
+      }
+    }
+    updated = _stampEvent(
+      updated.adding([
+        for (final (_, node) in earlier) copyDate('RDATE', node),
+        for (final (_, node) in later) copyDate('EXDATE', node),
+      ]),
+      now,
+      timing: true,
+    );
+    return current
+        .replacing(
+          calendar,
+          calendar.withChildren([
+            for (final child in calendar.children)
+              if (identical(child, head))
+                updated
+              else if (child is! IcalComponent ||
+                  child.name != 'VEVENT' ||
+                  raw != null &&
+                      !removed.contains(_zones.recurrence(child, local)))
+                child,
+            for (final (_, node) in earlier) node,
           ]),
         )
         .serialize();
@@ -1165,17 +1252,6 @@ class EventResource {
             when start.instant()!.isBefore(anchor))
           (start, property, item.start),
   ]..sort((a, b) => a.$1.instant()!.compareTo(b.$1.instant()!));
-
-  bool get _hasFutureRdates => master
-      .properties('RDATE')
-      .any(
-        (property) => icalDateList(property).any(
-          (item) => !_zones
-              .date(property, local, item.start)
-              .instant()!
-              .isBefore(anchor),
-        ),
-      );
 
   IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
       node.withChildren([

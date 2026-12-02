@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'calendar.dart';
 import 'calendar_time.dart';
 import 'event_edit.dart';
@@ -127,19 +131,33 @@ class MedicationHistory {
     final details = {for (final item in doses) item.resource.href: item.dose!};
     final used = <int, int>{};
     DateTime? last;
-    void consume(int pack, int units) =>
-        used.update(pack, (before) => before + units, ifAbsent: () => units);
+    void consume(int pack, int hundredths) => used.update(
+      pack,
+      (before) => before + hundredths,
+      ifAbsent: () => hundredths,
+    );
     for (final event in window.events) {
       if (event.cancelled || !event.start.isBefore(cutoff)) continue;
       if (event.allDay) throw const UnsupportedEventEdit();
       final dose = details[event.source!.resource.href]!;
-      consume(dose.pack, dose.units - dose.fromNext);
-      if (dose.fromNext > 0) consume(dose.pack + 1, dose.fromNext);
+      final next = medicationHundredths(dose.fromNext);
+      consume(dose.pack, medicationHundredths(dose.units) - next);
+      if (next > 0) consume(dose.pack + 1, next);
       final at = wallIn(event.start, zone);
       if (last == null || at.isAfter(last)) last = at;
     }
+    for (final adjustment in state.stock) {
+      if (!adjustment.at.isAfter(cutoff)) {
+        consume(adjustment.pack, adjustment.hundredths);
+      }
+    }
     _lastCutoff = cutoff;
-    return _lastUsage = MedicationUsage(units: used, last: last);
+    return _lastUsage = MedicationUsage(
+      units: used.map(
+        (pack, hundredths) => MapEntry(pack, medicationQuantity(hundredths)),
+      ),
+      last: last,
+    );
   }
 }
 
@@ -150,6 +168,7 @@ class MedicationChange {
     required this.drafts,
     this.history,
     this.cutoff,
+    this.deleteWhole = false,
   });
 
   final Uri calendar;
@@ -157,6 +176,46 @@ class MedicationChange {
   final List<EventDraft> drafts;
   final MedicationHistory? history;
   final DateTime? cutoff;
+  final bool deleteWhole;
+
+  factory MedicationChange.end(
+    MedicationHistory history,
+    DateTime cutoff, {
+    bool deleteWhole = false,
+  }) {
+    final old = history.state;
+    return MedicationChange(
+      calendar: history.calendar,
+      state: MedicationState(
+        old.id,
+        old.revision + 1,
+        old.plan,
+        deleteWhole ? null : history.usageBefore(cutoff).last,
+        null,
+        ended: true,
+        calendar: history.calendar,
+        stock: old.stock.where((item) => !item.at.isAfter(cutoff)).toList(),
+      ),
+      drafts: const [],
+      history: history,
+      cutoff: cutoff,
+      deleteWhole: deleteWhole,
+    );
+  }
+}
+
+String medicationSeriesUid(EventDraft draft) {
+  final state = draft.medication!;
+  final key = jsonEncode([
+    state.id,
+    state.revision,
+    draft.dose?.pack,
+    draft.dose?.units,
+    draft.dose?.fromNext,
+    draft.times.start.millisecondsSinceEpoch,
+    draft.rule,
+  ]);
+  return 'medication-${sha256.convert(utf8.encode(key)).toString().substring(0, 32)}';
 }
 
 List<EventDraft> medicationDrafts(
@@ -164,25 +223,31 @@ List<EventDraft> medicationDrafts(
   MedicationSchedule schedule,
   Uri calendar, {
   required String Function(int, DateTime) packNote,
-  required String Function(int, String) splitNote,
-  required String Function(int) unitLabel,
+  required String Function(num, String) splitNote,
+  required String Function(num) unitLabel,
   required String Function(String) callTitle,
   required String Function(DateTime) supplyNote,
   required String Function(String) phoneNote,
 }) {
   final plan = state.plan;
   final lastByPack = {for (final dose in schedule.doses) dose.pack: dose.at};
-  final lanes = <(int, int, int, int), List<MedicationDose>>{};
+  final lanes = <(int, int, int, num, num), List<MedicationDose>>{};
   for (final dose in schedule.doses) {
     final day = plan.packs[dose.pack].weekdays.isEmpty ? 0 : dose.at.weekday;
     final time = dose.at.hour * 60 + dose.at.minute;
     lanes
-        .putIfAbsent((dose.pack, day, time, dose.fromNext), () => [])
+        .putIfAbsent((
+          dose.pack,
+          day,
+          time,
+          dose.units,
+          dose.fromNext,
+        ), () => [])
         .add(dose);
   }
 
   final drafts = <EventDraft>[];
-  for (final MapEntry(key: (_, day, _, _), value: lane) in lanes.entries) {
+  for (final MapEntry(key: (_, day, _, _, _), value: lane) in lanes.entries) {
     final interval = day == 0 ? 1 : 7;
     final frequency = day == 0 ? 'DAILY' : 'WEEKLY';
     var first = 0;
@@ -200,7 +265,9 @@ List<EventDraft> medicationDrafts(
         EventDraft(
           calendar: calendar,
           times: _times(plan, dose.at, 30),
-          title: plan.forPerson('${plan.name} ${dose.units} $unit'),
+          title: plan.forPerson(
+            '${plan.name} ${medicationQuantityText(dose.units)} $unit',
+          ),
           notes: [
             packNote(dose.pack + 1, end),
             if (dose.fromNext > 0)

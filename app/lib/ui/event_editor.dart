@@ -58,7 +58,6 @@ class QuickAdd extends StatefulWidget {
     required this.defaultAlarms,
     required this.caption,
     required this.save,
-    this.medicationEnabled = false,
   });
 
   final EventDraft draft;
@@ -66,7 +65,6 @@ class QuickAdd extends StatefulWidget {
   final List<EventAlarm> defaultAlarms;
   final String caption;
   final Future<void> Function(EventDraft) save;
-  final bool medicationEnabled;
 
   @override
   State<QuickAdd> createState() => _QuickAddState();
@@ -74,15 +72,13 @@ class QuickAdd extends StatefulWidget {
 
 class _QuickAddState extends State<QuickAdd> with BusyAction {
   final _title = TextEditingController();
-  final _typeMenu = GlobalKey<PopupMenuButtonState<int>>();
   late Uri _calendar = widget.draft.calendar;
 
-  EventDraft _draft([EventKind kind = EventKind.event]) => EventDraft(
+  EventDraft get _draft => EventDraft(
     calendar: _calendar,
     times: widget.draft.times,
     title: _title.text.trim(),
     alarms: widget.defaultAlarms,
-    kind: kind,
   );
 
   @override
@@ -94,7 +90,7 @@ class _QuickAddState extends State<QuickAdd> with BusyAction {
   Future<void> _save() async {
     if (syncFirst || _title.text.trim().isEmpty) return;
     await runBusy(() async {
-      await widget.save(_draft());
+      await widget.save(_draft);
       if (mounted) Navigator.pop(context);
     });
   }
@@ -105,85 +101,58 @@ class _QuickAddState extends State<QuickAdd> with BusyAction {
     final blocked = busy || syncFirst;
     return PopScope(
       canPop: !busy,
-      child: CallbackShortcuts(
-        bindings: {
-          if (widget.medicationEnabled && !blocked)
-            const SingleActivator(LogicalKeyboardKey.keyT, alt: true): () =>
-                _typeMenu.currentState?.showButtonMenu(),
-        },
-        child: Material(
-          color: Colors.white,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(l.newEvent, style: Theme.of(context).textTheme.titleLarge),
-                Text(widget.caption),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _title,
-                  autofocus: true,
-                  enabled: !busy,
-                  onChanged: (_) => setState(() {}),
-                  onSubmitted: (_) => _save(),
-                  decoration: InputDecoration(labelText: l.eventTitleField),
+      child: Material(
+        color: Colors.white,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(l.newEvent, style: Theme.of(context).textTheme.titleLarge),
+              Text(widget.caption),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _title,
+                autofocus: true,
+                enabled: !busy,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _save(),
+                decoration: InputDecoration(labelText: l.eventTitleField),
+              ),
+              const SizedBox(height: 12),
+              calendarField(
+                l,
+                _calendar,
+                widget.calendars,
+                busy
+                    ? null
+                    : (calendar) => setState(() => _calendar = calendar.href),
+              ),
+              if (error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(eventWriteError(l, error)),
                 ),
-                const SizedBox(height: 12),
-                if (widget.medicationEnabled) ...[
-                  selectField(
-                    l.eventKind,
-                    0,
-                    [l.kindEvent, l.kindBirthday, l.kindMedication],
-                    blocked
-                        ? null
-                        : (index) {
-                            if (index > 0) {
-                              Navigator.pop(
-                                context,
-                                _draft(EventKind.values[index]),
-                              );
-                            }
-                          },
-                    menuKey: _typeMenu,
-                    tooltip: withKeys(l.eventKind, 'Alt+T'),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                calendarField(
-                  l,
-                  _calendar,
-                  widget.calendars,
-                  busy
+              const SizedBox(height: 12),
+              dialogActions([
+                OutlinedButton(
+                  onPressed: blocked
                       ? null
-                      : (calendar) => setState(() => _calendar = calendar.href),
+                      : () => Navigator.pop(context, _draft),
+                  child: Text(l.editDetails),
                 ),
-                if (error case final error?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(eventWriteError(l, error)),
-                  ),
-                const SizedBox(height: 12),
-                dialogActions([
-                  OutlinedButton(
-                    onPressed: blocked
+                Tooltip(
+                  message: 'Enter',
+                  child: FilledButton(
+                    onPressed: blocked || _title.text.trim().isEmpty
                         ? null
-                        : () => Navigator.pop(context, _draft()),
-                    child: Text(l.editDetails),
+                        : _save,
+                    child: Text(l.saveEvent),
                   ),
-                  Tooltip(
-                    message: 'Enter',
-                    child: FilledButton(
-                      onPressed: blocked || _title.text.trim().isEmpty
-                          ? null
-                          : _save,
-                      child: Text(l.saveEvent),
-                    ),
-                  ),
-                ]),
-              ],
-            ),
+                ),
+              ]),
+            ],
           ),
         ),
       ),
@@ -201,7 +170,6 @@ class EventEditor extends StatefulWidget {
     this.delete,
     this.participants = false,
     this.alarmsFor,
-    this.startKind,
     this.medicationHistory,
     this.saveMedication,
     this.endMedication,
@@ -216,7 +184,6 @@ class EventEditor extends StatefulWidget {
   final Future<bool> Function()? delete;
   final bool participants;
   final List<EventAlarm> Function(bool)? alarmsFor;
-  final EventKind? startKind;
   final MedicationHistory? medicationHistory;
   final Future<bool> Function(MedicationChange)? saveMedication;
   final Future<bool> Function(MedicationChange)? endMedication;
@@ -244,9 +211,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   final _typeMenu = GlobalKey<PopupMenuButtonState<int>>();
   final _saveFocus = FocusNode();
   late bool _allDay = widget.initial.times.allDay;
-  late EventKind _kind = widget.startKind == null
-      ? widget.initial.kind
-      : EventKind.event;
+  late EventKind _kind = widget.initial.kind;
   late Uri _calendar =
       widget.medicationHistory?.calendar ?? widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
@@ -283,7 +248,6 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
       _age.text = '${age < 0 ? born : age}';
     }
     _initialText = [for (final field in _fields) field.text];
-    if (widget.startKind case final kind?) _switchKind(kind.index);
   }
 
   List<TextEditingController> get _fields => [
@@ -782,7 +746,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
             ],
           ),
           width: medication
-              ? scaledExtent(context, 480).clamp(720.0, 860.0)
+              ? scaledExtent(context, 590).clamp(720.0, 1000.0)
               : 590,
         ),
       ),

@@ -11,6 +11,11 @@ const medicationDoseProperty = 'X-EASYCALENDAR-MEDICATION-DOSE';
 const medicationWriteProperty = 'X-EASYCALENDAR-MEDICATION-WRITE-ID';
 const medicationCallMarker = 'call';
 
+bool isMedicationCategory(String value) =>
+    const {'medication', 'lék'}.contains(value.trim().toLowerCase());
+
+typedef MedicationStock = ({DateTime at, int pack, int hundredths});
+
 String? medicationIdOf(IcalComponent event) =>
     event.property(medicationIdProperty)?.text;
 
@@ -23,6 +28,7 @@ class MedicationState {
     this.call, {
     this.ended = false,
     this.calendar,
+    this.stock = const [],
   });
 
   final String id;
@@ -32,31 +38,48 @@ class MedicationState {
   final DateTime? call;
   final bool ended;
   final Uri? calendar;
+  final List<MedicationStock> stock;
 
-  String encode() => jsonEncode([
-    1,
-    revision,
-    plan.name,
-    plan.unit,
-    _wall(plan.start),
-    plan.zone.name,
-    [
-      for (final pack in plan.packs)
-        [pack.units, pack.perDose, pack.times, pack.weekdays, pack.notes],
-    ],
-    plan.skips.map(_wall).toList(),
-    plan.doseAlarm,
-    plan.callLead,
-    plan.callTime,
-    _wall(last),
-    _wall(call),
-    ended,
-    plan.person,
-    plan.doctor,
-    plan.phone,
-    calendar?.toString(),
-    plan.unitPreset?.name,
-  ]);
+  String encode() => base64Url
+      .encode(
+        utf8.encode(
+          jsonEncode([
+            1,
+            revision,
+            plan.name,
+            plan.unit,
+            _wall(plan.start),
+            plan.zone.name,
+            [
+              for (final pack in plan.packs)
+                [
+                  pack.units,
+                  pack.perDose,
+                  pack.times,
+                  pack.weekdays,
+                  pack.notes,
+                ],
+            ],
+            plan.skips.map(_wall).toList(),
+            plan.doseAlarm,
+            plan.callLead,
+            plan.callTime,
+            _wall(last),
+            _wall(call),
+            ended,
+            plan.person,
+            plan.doctor,
+            plan.phone,
+            calendar?.toString(),
+            plan.unitPreset?.name,
+            [
+              for (final item in stock)
+                [item.at.microsecondsSinceEpoch, item.pack, item.hundredths],
+            ],
+          ]),
+        ),
+      )
+      .replaceAll('=', '');
 
   static MedicationState? read(IcalComponent event) {
     final id = medicationIdOf(event);
@@ -68,7 +91,7 @@ class MedicationState {
       return null;
     }
     try {
-      if (jsonDecode(raw)
+      if (jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(raw))))
           case [
             1,
             int revision,
@@ -89,8 +112,10 @@ class MedicationState {
             String phone,
             String? calendar,
             String? unitPreset,
+            List<dynamic> stock,
           ]
           when revision >= 1 &&
+              packs.isNotEmpty &&
               packs.length <= medicationPackLimit &&
               skips.length <= 366) {
         final zone = resolveCalendarZone(zoneName);
@@ -119,6 +144,7 @@ class MedicationState {
           _decodeWall(call),
           ended: ended,
           calendar: calendar == null ? null : Uri.tryParse(calendar),
+          stock: stock.map(_decodeStock).toList(),
         );
       }
     } on FormatException {
@@ -132,13 +158,16 @@ class MedicationState {
   }
 
   static MedicationPack _decodePack(Object? data) {
-    if (data case [
-      int units,
-      int perDose,
-      List<dynamic> times,
-      List<dynamic> days,
-      String notes,
-    ]) {
+    if (data
+        case [
+          num units,
+          num perDose,
+          List<dynamic> times,
+          List<dynamic> days,
+          String notes,
+        ]
+        when validMedicationQuantity(units) &&
+            validMedicationQuantity(perDose)) {
       return MedicationPack(
         units,
         perDose,
@@ -148,6 +177,18 @@ class MedicationState {
       );
     }
     throw const FormatException('Invalid medication pack');
+  }
+
+  static MedicationStock _decodeStock(Object? data) {
+    if (data case [int at, int pack, int hundredths]
+        when pack >= 0 && pack < medicationPackLimit) {
+      return (
+        at: DateTime.fromMicrosecondsSinceEpoch(at, isUtc: true),
+        pack: pack,
+        hundredths: hundredths,
+      );
+    }
+    throw const FormatException('Invalid medication stock adjustment');
   }
 }
 
@@ -161,10 +202,10 @@ class MedicationDetail {
   });
 
   final int pack;
-  final int units;
+  final num units;
   final String unit;
   final DateTime packEnd;
-  final int fromNext;
+  final num fromNext;
 
   String encode() => jsonEncode([pack, units, unit, _wall(packEnd), fromNext]);
 
@@ -173,11 +214,11 @@ class MedicationDetail {
     if (raw == null || raw.length > 512) return null;
     try {
       if (jsonDecode(raw)
-          case [int pack, int units, String unit, int end, int next]
+          case [int pack, num units, String unit, int end, num next]
           when pack >= 0 &&
               pack < medicationPackLimit &&
-              units > 0 &&
-              next >= 0 &&
+              validMedicationQuantity(units) &&
+              validMedicationQuantity(next, allowZero: true) &&
               next < units &&
               (next == 0 || pack + 1 < medicationPackLimit)) {
         return MedicationDetail(

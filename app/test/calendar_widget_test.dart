@@ -4921,6 +4921,16 @@ void main() {
       );
       await control(tester, LogicalKeyboardKey.keyN);
       expect(find.byType(QuickAdd), findsOneWidget);
+      final details = find.text('Upravit podrobnosti');
+      for (
+        var i = 0;
+        i < 4 && !Focus.of(tester.element(details)).hasFocus;
+        i++
+      ) {
+        await _press(tester, LogicalKeyboardKey.tab);
+      }
+      expect(Focus.of(tester.element(details)).hasFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.enter);
       await _press(
         tester,
         LogicalKeyboardKey.keyT,
@@ -4971,7 +4981,8 @@ void main() {
       final phone = field('Telefon lékaře (nepovinné)');
       expect(focused(phone), isTrue);
       await put(phone, '603 123 456');
-      await tester.ensureVisible(find.byTooltip('Typ (Alt+T)'));
+      Scrollable.of(tester.element(find.byTooltip('Typ (Alt+T)'))).position
+          .jumpTo(0);
       await tester.pumpAndSettle();
       await _shot(tester, 'medication-form-$suffix');
 
@@ -5095,6 +5106,15 @@ void main() {
         expect(find.byType(MedicationForm), findsOneWidget);
         final from = find.widgetWithText(TextField, 'Změnit od tohoto času');
         expect(tester.widget<TextField>(from).controller!.text, '19:00');
+        final stock = find.widgetWithText(
+          TextFormField,
+          'Zbývající jednotky v době změny',
+        );
+        expect(stock, findsOneWidget);
+        expect(
+          find.descendant(of: stock, matching: find.text('50')),
+          findsOneWidget,
+        );
       }
 
       await showPlan(picture: true);
@@ -5105,6 +5125,28 @@ void main() {
       await control(tester, LogicalKeyboardKey.keyZ);
       expect(find.text('Ukončování léčby'), findsNothing);
       expect(dose, findsOneWidget);
+      await tester.tap(dose);
+      await tester.pumpAndSettle();
+      await _press(tester, LogicalKeyboardKey.delete);
+      expect(find.text('Smazat tento výskyt'), findsOneWidget);
+      expect(find.text('Ukončit plán od tohoto výskytu'), findsOneWidget);
+      await tapText(tester, 'Smazat celý plán');
+      expect(doses, findsNothing);
+      await control(tester, LogicalKeyboardKey.keyZ);
+      expect(dose, findsOneWidget);
+      if (points == 12) {
+        await showPlan();
+        final stock = find.widgetWithText(
+          TextFormField,
+          'Zbývající jednotky v době změny',
+        );
+        await tester.ensureVisible(stock);
+        await tester.enterText(stock, '1,5');
+        await control(tester, LogicalKeyboardKey.keyS);
+        expect(saved.single.state.stock.single.hundredths, 4850);
+        expect(saved.single.drafts.first.dose?.fromNext, 0.5);
+        saved.clear();
+      }
       await showPlan();
       await tapText(tester, 'Ukončit léčbu');
       expect(await key.currentState!.flushPendingDeletes(), isTrue);
@@ -5143,6 +5185,7 @@ void main() {
       ),
     );
     await control(tester, LogicalKeyboardKey.keyN);
+    await tapText(tester, 'Upravit podrobnosti');
     await _press(
       tester,
       LogicalKeyboardKey.keyT,

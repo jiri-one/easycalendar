@@ -1,9 +1,9 @@
+import 'dart:convert';
 import 'dart:ui' show Locale;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
-import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
@@ -45,7 +45,7 @@ void main() {
     expect(
       [
         for (final count in [1, 2, 5])
-          cs.medicationSummaryPack(1, 'datum', count, 3, 'tbl'),
+          cs.medicationSummaryPack(1, 'datum', count, '3', 'tbl'),
       ],
       [
         '1. balení • datum • 1 dávka • 3 tbl na dávku',
@@ -66,6 +66,78 @@ void main() {
     expect(schedule.doses[25].at, DateTime.utc(2026, 12, 11, 7));
     expect(schedule.last, DateTime.utc(2026, 12, 27, 12));
     expect(schedule.call, DateTime.utc(2026, 12, 17, 8));
+  });
+
+  test('decimal pack quantities leave a scheduled final partial dose', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(2.75, 0.5, [1140]),
+      ],
+      callLead: null,
+    );
+    final schedule = scheduleMedication(plan);
+    expect(schedule.doses.map((dose) => dose.units), [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.25,
+    ]);
+    expect(schedule.remainder, 0.25);
+    final drafts = medicationChange(plan).drafts;
+    expect(drafts.map((draft) => draft.title), [
+      'Isoprinosin 0.5 tbl',
+      'Isoprinosin 0.25 tbl',
+    ]);
+    expect(drafts.last.rule, isNull);
+    expect(
+      drafts.map(medicationSeriesUid),
+      medicationChange(plan).drafts.map(medicationSeriesUid),
+    );
+    final state = MedicationState.read(
+      medicationResources(medicationChange(plan)).first
+          .parse()
+          .calendars
+          .single
+          .components('VEVENT')
+          .single,
+    )!;
+    expect(state.plan.packs.single.units, 2.75);
+  });
+
+  test(
+    'call lead zero uses the last working day and past calls shift forward',
+    () {
+      final plan = isoprinosin(
+        packs: const [
+          MedicationPack(5, 1, [1140]),
+        ],
+        callLead: 0,
+      );
+      final schedule = scheduleMedication(plan);
+      expect(schedule.last, DateTime.utc(2026, 12, 6, 19));
+      expect(schedule.call, DateTime.utc(2026, 12, 4, 8));
+      final adjusted = scheduleMedication(
+        plan,
+        now: DateTime.utc(2026, 12, 4, 12),
+      );
+      expect(adjusted.call, DateTime.utc(2026, 12, 7, 8));
+      expect(adjusted.callAdjusted, isTrue);
+    },
+  );
+
+  test('a scheduled spring-forward gap explains the invalid time', () {
+    final plan = MedicationPlan(
+      name: 'Test',
+      unit: 'ml',
+      start: DateTime.utc(2026, 3, 28, 2, 30),
+      zone: tz.getLocation('Europe/Prague'),
+      packs: const [
+        MedicationPack(2, 1, [150]),
+      ],
+    );
+    expect(() => scheduleMedication(plan), throwsA(MedicationProblem.clockGap));
   });
 
   test('weekday packs start on the next matching day and cross years', () {
@@ -114,6 +186,7 @@ void main() {
           (DateTime.utc(2026, 12, 2, 19), 0, 2, 0),
           (DateTime.utc(2026, 12, 3, 7), 0, 2, 1),
           (DateTime.utc(2026, 12, 3, 12), 1, 3, 0),
+          (DateTime.utc(2026, 12, 3, 19), 1, 1, 0),
         ],
       );
       expect(schedule.remainder, 1);
@@ -127,30 +200,27 @@ void main() {
       final usage = history.usageBefore(cutoff);
       expect(usage.units, {0: 3, 1: 1});
       expect(
-        scheduleMedication(plan, cutoff: cutoff, usage: usage).doses.single.at,
+        scheduleMedication(plan, cutoff: cutoff, usage: usage).doses.first.at,
         DateTime.utc(2026, 12, 3, 12),
       );
     },
   );
 
-  test(
-    'first dose may start at a distinct time and a skipped day uses no units',
-    () {
-      final plan = isoprinosin(
-        packs: const [
-          MedicationPack(4, 1, [720]),
-        ],
-        skips: [DateTime.utc(2026, 12, 3)],
-        callLead: 1,
-      );
-      final schedule = scheduleMedication(plan);
-      expect(schedule.doses.map((dose) => dose.at), [
-        DateTime.utc(2026, 12, 2, 19),
-        for (final day in [4, 5, 6]) DateTime.utc(2026, 12, day, 12),
-      ]);
-      expect(schedule.call, DateTime.utc(2026, 12, 4, 8));
-    },
-  );
+  test('first dose snaps to a matching slot after skipped dates', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(4, 1, [720]),
+      ],
+      skips: [DateTime.utc(2026, 12, 3)],
+      callLead: 1,
+    );
+    final schedule = scheduleMedication(plan);
+    expect(schedule.doses.map((dose) => dose.at), [
+      for (final day in [4, 5, 6, 7]) DateTime.utc(2026, 12, day, 12),
+    ]);
+    expect(schedule.call, DateTime.utc(2026, 12, 7, 8));
+    expect(schedule.callAdjusted, isTrue);
+  });
 
   test(
     'a following weekday pack waits for another day even at a later time',
@@ -354,9 +424,21 @@ void main() {
       MedicationState.read(event)?.plan.packs.single.notes,
       plan.packs.single.notes,
     );
+    final payload = change.state.encode();
+    expect(payload, matches(r'^[A-Za-z0-9_-]+$'));
+    final json = utf8.decode(base64Url.decode(base64Url.normalize(payload)));
     final invalid = event.setting(
       medicationPlanProperty,
-      escapeIcalText(change.state.encode().replaceFirst('[1,', '[99,')),
+      base64Url.encode(utf8.encode(json.replaceFirst('[1,', '[99,'))),
+    );
+    expect(eventKindOf(invalid), EventKind.event);
+    expect(
+      eventKindOf(event.setting(medicationPlanProperty, 'broken')),
+      EventKind.event,
+    );
+    expect(
+      eventKindOf(event.setting('CATEGORIES', 'LéK')),
+      EventKind.medication,
     );
     expect(MedicationState.read(invalid), isNull);
   });

@@ -161,7 +161,16 @@ bool isBirthdayCategory(String value) =>
     const {'birthday', 'narozeniny'}.contains(value.trim().toLowerCase());
 
 EventKind eventKindOf(IcalComponent event) {
-  if (medicationIdOf(event) != null) return EventKind.medication;
+  final categories = event
+      .properties('CATEGORIES')
+      .expand((property) => icalTextList(property.rawValue));
+  if (categories.any(isMedicationCategory) &&
+      MedicationState.read(event) != null &&
+      (MedicationDetail.read(event) != null ||
+          event.property(medicationDoseProperty)?.text ==
+              medicationCallMarker)) {
+    return EventKind.medication;
+  }
   return event
           .properties('CATEGORIES')
           .any(

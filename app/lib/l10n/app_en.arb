@@ -242,6 +242,16 @@
   "kindEvent": "Event",
   "kindBirthday": "Birthday",
   "kindMedication": "Medication",
+  "medicationStock": "Units remaining at the change time",
+  "medicationBadStock": "Enter 0–10,000 remaining units with up to two decimals.",
+  "medicationCallAdjusted": "The call moved to the next working day because the calculated date was too early.",
+  "medicationDeleteDose": "Delete this occurrence",
+  "medicationEndFromDose": "End the plan from this occurrence",
+  "medicationDeletePlan": "Delete the whole plan",
+  "medicationDeleteTitle": "Delete medication events",
+  "medicationDeletePending": "Medication plan deleted",
+  "medicationDoctorLabel": "Doctor",
+  "medicationPhoneLabel": "Phone",
   "medicationCustomUnit": "Custom unit",
   "medicationTbl": "tbl",
   "medicationMl": "ml",
@@ -249,7 +259,7 @@
   "@medicationTablet": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -257,7 +267,7 @@
   "@medicationCapsule": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -265,7 +275,7 @@
   "@medicationVial": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -273,7 +283,7 @@
   "@medicationAmpoule": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -281,7 +291,7 @@
   "@medicationSachet": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -289,7 +299,7 @@
   "@medicationDrop": {
     "placeholders": {
       "count": {
-        "type": "int"
+        "type": "num"
       }
     }
   },
@@ -348,7 +358,7 @@
   "medicationDoseNotes": "Pack notes",
   "medicationDoseAlarm": "Remind at dose time",
   "medicationCallAlarm": "Remind me to call for the next pack",
-  "medicationLead": "Working days before last dose",
+  "medicationLead": "Working days before supply ends",
   "medicationCallTime": "Time to call",
   "medicationSkips": "Dates to skip, one per line (optional)",
   "medicationFromDate": "Change from this date",
@@ -368,7 +378,7 @@
         "type": "int"
       },
       "units": {
-        "type": "int"
+        "type": "String"
       },
       "unit": {
         "type": "String"
@@ -390,7 +400,7 @@
   "@medicationSplit": {
     "placeholders": {
       "units": {
-        "type": "int"
+        "type": "String"
       },
       "unit": {
         "type": "String"
@@ -416,11 +426,11 @@
       }
     }
   },
-  "medicationRemainder": "{units} {unit} left in the final pack, below a full dose.",
+  "medicationRemainder": "Final partial dose • {units} {unit}",
   "@medicationRemainder": {
     "placeholders": {
       "units": {
-        "type": "int"
+        "type": "String"
       },
       "unit": {
         "type": "String"
@@ -462,10 +472,10 @@
   "medicationBadName": "Enter a medicine name and a unit.",
   "medicationBadContact": "Shorten the person, doctor or phone field.",
   "medicationBadStart": "Enter a valid first dose date and time.",
-  "medicationBadPack": "Enter 1–10,000 units per pack and per dose. Pack notes can have up to 1,000 characters.",
+  "medicationBadPack": "Enter 0.01–10,000 units per pack and per dose with up to two decimals. Pack notes can have up to 1,000 characters.",
   "medicationBadTimes": "Enter distinct dose times. For a weekday schedule, pick at least one day and enter one time.",
   "medicationBadSkips": "Enter up to 366 valid dates to skip, one per line.",
-  "medicationBadCall": "Enter 1–365 working days and a valid time to call.",
+  "medicationBadCall": "Enter 0–365 working days and a valid time to call.",
   "medicationBadConsumed": "Keep the packs already used at the selected time and cover the units already taken.",
   "medicationBadSplit": "The next pack does not have enough units to complete a split dose.",
   "medicationBadNoDose": "There are not enough units for a single dose.",
@@ -486,7 +496,7 @@
         "type": "String"
       },
       "units": {
-        "type": "int"
+        "type": "String"
       },
       "unit": {
         "type": "String"

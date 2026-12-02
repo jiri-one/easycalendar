@@ -53,7 +53,7 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Home, Ctrl+T, Alt+↓ | Today |
 | Alt+1, Alt+2, Alt+3 | Month, week or agenda; Ctrl+Page Up and Ctrl+Page Down switch views |
 | Ctrl+N | New event now |
-| Alt+T | Choose the event type in quick add or the new event editor |
+| Alt+T | Choose the event type in the new event editor |
 | Alt+A, Alt+S | Add a pack or focus the medication schedule summary |
 | Ctrl+F | Search; ↑ ↓ choose a result and Enter opens it |
 | Ctrl+G | Go to a date |

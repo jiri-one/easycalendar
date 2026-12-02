@@ -126,7 +126,11 @@ class EventDraft {
   final MedicationState? medication;
   final MedicationDetail? dose;
 
-  factory EventDraft.forEvent(CalendarEvent event, tz.Location zone) {
+  factory EventDraft.forEvent(
+    CalendarEvent event,
+    tz.Location zone, {
+    EventKind? kind,
+  }) {
     final source = event.source;
     return EventDraft(
       calendar: event.calendar.href,
@@ -141,7 +145,7 @@ class EventDraft {
                 const <IcalComponent>[])
           EventAlarm.existing(alarm),
       ],
-      kind: event.kind,
+      kind: kind ?? event.kind,
       birthYear: event.birthYear,
     );
   }
@@ -156,6 +160,8 @@ class EventDraft {
     alarms: alarms,
     kind: kind,
     birthYear: birthYear,
+    medication: medication,
+    dose: dose,
   );
 }
 

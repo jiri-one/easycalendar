@@ -441,8 +441,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       : _visibleEvents
             .where(
               (event) => !_pendingChanges.any(
-                (pending) =>
-                    pending.patch == null && pending.covers(event.source),
+                (pending) => pending.patch == null && pending.covers(event),
               ),
             )
             .toList();
@@ -645,7 +644,9 @@ class CalendarScreenState extends State<CalendarScreen> {
           medication: _medicationDetails(event),
         ),
         location: location,
-        width: event.kind == EventKind.medication ? 470 : 380,
+        width: event.kind == EventKind.medication
+            ? scaledExtent(context, 380)
+            : 380,
       );
     }
     return _openInvitation(
@@ -955,7 +956,6 @@ class CalendarScreenState extends State<CalendarScreen> {
         caption: caption,
         defaultAlarms: editing.alarmsFor(times.allDay),
         save: editing.create,
-        medicationEnabled: editing.saveMedication != null,
       ),
       width: 410,
       location: location,
@@ -966,7 +966,6 @@ class CalendarScreenState extends State<CalendarScreen> {
       context,
       EventEditor(
         initial: draft,
-        startKind: draft.kind,
         calendars: calendars,
         zone: widget.index.zone,
         alarmsFor: editing.alarmsFor,
@@ -990,11 +989,15 @@ class CalendarScreenState extends State<CalendarScreen> {
     final source = event.source;
     final editing = widget.editing;
     if (event.calendar.readOnly || source == null || editing == null) return;
-    final initial = EventDraft.forEvent(event, widget.index.zone);
-    if (event.kind == EventKind.medication) {
-      _editMedication(event, source, initial, editing);
+    if (event.kind == EventKind.medication &&
+        _editMedication(event, source, editing)) {
       return;
     }
+    final initial = EventDraft.forEvent(
+      event,
+      widget.index.zone,
+      kind: event.kind == EventKind.medication ? EventKind.event : null,
+    );
     unawaited(
       editDialog<void>(
         context,
@@ -1052,32 +1055,31 @@ class CalendarScreenState extends State<CalendarScreen> {
     return null;
   }
 
-  void _editMedication(
+  bool _editMedication(
     CalendarEvent event,
     EventSource source,
-    EventDraft initial,
     CalendarEditing editing,
   ) {
     final save = editing.saveMedication;
-    if (save == null) return;
+    if (save == null) return false;
     final id = medicationIdOf(source.master)!;
     if (widget.pendingMedicationWrites.any((pending) => pending.id == id)) {
       setState(
         () => _operationError = Dates(context).l10n.medicationWritePending,
       );
-      return;
+      return true;
     }
     if (_pendingChanges.any((pending) => pending.medication?.state.id == id)) {
-      return;
+      return true;
     }
     try {
       final history = MedicationHistory.find(widget.index.snapshot, id);
-      if (history == null) throw const UnsupportedEventEdit();
+      if (history == null) return false;
       unawaited(
         editDialog<void>(
           context,
           EventEditor(
-            initial: initial,
+            initial: EventDraft.forEvent(event, widget.index.zone),
             calendars: _writable,
             zone: widget.index.zone,
             medicationHistory: history,
@@ -1103,10 +1105,14 @@ class CalendarScreenState extends State<CalendarScreen> {
           ),
         ),
       );
+      return true;
+    } on UnsupportedEventEdit {
+      return false;
     } on Exception catch (error) {
       setState(
         () => _operationError = eventWriteError(Dates(context).l10n, error),
       );
+      return true;
     }
   }
 
@@ -1133,8 +1139,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     final editing = widget.editing;
     if (source == null || editing == null || !event.editable) return false;
     if (event.kind == EventKind.medication) {
-      _edit(event);
-      return false;
+      return _deleteMedication(event, source, editing);
     }
     final scope = await _editScope(source, deleting: true);
     if (scope == null || !mounted) return false;
@@ -1153,13 +1158,73 @@ class CalendarScreenState extends State<CalendarScreen> {
     return staged;
   }
 
+  Future<bool> _deleteMedication(
+    CalendarEvent event,
+    EventSource source,
+    CalendarEditing editing,
+  ) async {
+    final l = Dates(context).l10n;
+    final choice = await editDialog<int>(
+      context,
+      _EditChoices<int>(
+        title: l.medicationDeleteTitle,
+        choices: [
+          (l.medicationDeleteDose, 0),
+          if (editing.saveMedication != null) ...[
+            (l.medicationEndFromDose, 1),
+            (l.medicationDeletePlan, 2),
+          ],
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return false;
+    try {
+      if (choice == 0) {
+        await _stageEventDeletion(
+          event,
+          source,
+          source.recurring ? EditScope.only : EditScope.all,
+          editing,
+        );
+      } else {
+        final id = medicationIdOf(source.master)!;
+        if (_pendingChanges.any(
+              (pending) => pending.medication?.state.id == id,
+            ) ||
+            widget.pendingMedicationWrites.any((pending) => pending.id == id)) {
+          throw const MedicationWritePending();
+        }
+        final plan = MedicationHistory.find(widget.index.snapshot, id);
+        if (plan == null) throw const UnsupportedEventEdit();
+        _stageChange(
+          _PendingChange(
+            source,
+            EditScope.all,
+            editing,
+            medication: MedicationChange.end(
+              plan,
+              choice == 2 ? DateTime.utc(1) : event.start,
+              deleteWhole: choice == 2,
+            ),
+          ),
+        );
+      }
+      if (mounted && _cursor?.key == eventKey(event)) _leaveEvent();
+      return true;
+    } on Exception catch (error) {
+      if (mounted) setState(() => _operationError = eventWriteError(l, error));
+      return false;
+    }
+  }
+
   void _move(CalendarEvent event, DateTime when, {required bool dateOnly}) {
     final source = event.source;
     final editing = widget.editing;
     if (source == null ||
         editing == null ||
         !event.editable ||
-        event.kind == EventKind.medication) {
+        source.master.property(medicationDoseProperty)?.text ==
+            medicationCallMarker) {
       return;
     }
     final systemZone = widget.index.zone;
@@ -1219,7 +1284,9 @@ class CalendarScreenState extends State<CalendarScreen> {
     EventPatch patch,
     CalendarEditing editing,
   ) async {
-    final scope = await _editScope(source, patch: patch);
+    final scope = patch.before.kind == EventKind.medication
+        ? (source.recurring ? EditScope.only : EditScope.all)
+        : await _editScope(source, patch: patch);
     if (scope == null || !mounted) return;
     if (source.hasParticipants) {
       final l = Dates(context).l10n;
@@ -1747,7 +1814,9 @@ class CalendarScreenState extends State<CalendarScreen> {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
-          pending.medication != null
+          pending.medication?.deleteWhole == true
+              ? dates.l10n.medicationDeletePending
+              : pending.medication != null
               ? dates.l10n.medicationEndPending
               : pending.patch == null
               ? dates.l10n.eventDeleted
@@ -2901,11 +2970,12 @@ class _PendingChange {
   late final Timer timer;
   bool saving = false;
 
-  bool covers(EventSource? other) {
+  bool covers(CalendarEvent event) {
+    final other = event.source;
     if (medication case final change?) {
       return other != null &&
           medicationIdOf(other.master) == change.state.id &&
-          !other.anchor.isBefore(change.cutoff!);
+          !event.start.isBefore(change.cutoff!);
     }
     if (other?.resource.href != source.resource.href) return false;
     return switch (scope) {

@@ -53,7 +53,7 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Home, Ctrl+T, Alt+↓ | Dnes |
 | Alt+1, Alt+2, Alt+3 | Měsíc, týden nebo agenda; Ctrl+Page Up a Ctrl+Page Down přepínají zobrazení |
 | Ctrl+N | Nová událost teď |
-| Alt+T | Výběr typu v rychlém přidání nebo editoru nové události |
+| Alt+T | Výběr typu v editoru nové události |
 | Alt+A, Alt+S | Přidání balení nebo přesun fokusu na přehled dávek |
 | Ctrl+F | Hledání; ↑ ↓ vybírají výsledek a Enter ho otevře |
 | Ctrl+G | Přechod na datum |

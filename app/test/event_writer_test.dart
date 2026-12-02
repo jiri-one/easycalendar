@@ -236,6 +236,7 @@ void main() {
         cutoff: cutoff,
       );
       await server.writer.saveMedication(after);
+      await server.writer.cache.setVisible(_other.href, false);
       final current = await history();
       expect(current.state.revision, 2);
       expect(current.calendar, _other.href);
@@ -466,6 +467,78 @@ void main() {
       },
     );
   }
+
+  test(
+    'medication creation checks a 412 against the same deterministic series',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final change = medicationChange(isoprinosin(), calendar: _calendar.href);
+      await server.writer.saveMedication(change);
+      final original = Map.of(server.live);
+      final secondCache = await CalendarCache.open(':memory:');
+      addTearDown(secondCache.close);
+      await secondCache.saveCalendars([_calendar]);
+      await EventWriter(
+        secondCache,
+        server.client,
+        tz.UTC,
+      ).saveMedication(change);
+      expect(server.live, original);
+      expect(await secondCache.pendingMedicationWrites(), isEmpty);
+      expect(
+        (await secondCache.snapshot()).resources,
+        hasLength(change.drafts.length),
+      );
+    },
+  );
+
+  test(
+    'ending medication retains a dose that was moved to before the cutoff',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin();
+      final change = medicationChange(plan, calendar: _calendar.href);
+      await server.writer.saveMedication(change);
+      Future<List<CalendarEvent>> doses() async =>
+          EventIndex(await server.writer.cache.snapshot(), plan.zone)
+              .between(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 8))
+              .where((event) => event.title.startsWith('Isoprinosin'))
+              .toList();
+      final original = (await doses()).singleWhere(
+        (event) => event.start.day == 4 && event.start.hour == 7,
+      );
+      final beforeMove = EventDraft.forEvent(original, plan.zone);
+      final times = beforeMove.times;
+      const shift = Duration(hours: -20);
+      await server.writer.edit(
+        original.source!,
+        EventPatch(
+          beforeMove,
+          beforeMove.withTimes(
+            EventTimes(
+              times.start.add(shift),
+              times.end.add(shift),
+              allDay: false,
+              tzid: times.tzid,
+            ),
+          ),
+        ),
+        EditScope.only,
+      );
+      final cutoff = plan.instant(DateTime.utc(2026, 12, 3, 12))!;
+      final before = (await doses())
+          .where((event) => event.start.isBefore(cutoff))
+          .map((event) => event.start)
+          .toList();
+      expect(before, hasLength(3));
+      final history = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        change.state.id,
+      )!;
+      await server.writer.saveMedication(MedicationChange.end(history, cutoff));
+      expect((await doses()).map((event) => event.start), before);
+    },
+  );
 
   for (final split in [false, true]) {
     test(

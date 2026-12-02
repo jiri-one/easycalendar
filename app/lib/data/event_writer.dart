@@ -226,7 +226,7 @@ class EventWriter {
     if (pending?.intent == intent) return;
 
     final stamp = now();
-    final receipt = randomCalendarUid();
+    final receipt = intent;
     final source = change.history;
     final cached = MedicationHistory.find(await cache.snapshot(), state.id);
     final original = <_MedicationWrite>[];
@@ -255,7 +255,7 @@ class EventWriter {
           fresh,
           cutoff,
           stamp,
-          plan: stateSaved ? null : encoded,
+          plan: !stateSaved && change.drafts.isEmpty ? encoded : null,
         );
         stateSaved |= raw != null;
         if (raw != fresh.raw) {
@@ -267,13 +267,13 @@ class EventWriter {
           ));
         }
       }
-    } else if (cached != null) {
+    } else if (cached != null && cached.state.encode() != state.encode()) {
       throw const ResourceConflict();
     }
 
     final writes = <_MedicationWrite>[];
     for (final draft in change.drafts) {
-      final uid = randomCalendarUid();
+      final uid = medicationSeriesUid(draft);
       writes.add((
         before: null,
         calendar: change.calendar,
@@ -359,9 +359,23 @@ class EventWriter {
         inFlight = write;
         final before = write.before;
         final bytes = write.bytes;
-        final etag = before == null
-            ? await _insert(write.calendar, write.href, bytes!)
-            : (await _replaceBytes(before, bytes))?.$1;
+        final String? etag;
+        try {
+          etag = before == null
+              ? await _insert(write.calendar, write.href, bytes!)
+              : (await _replaceBytes(before, bytes))?.$1;
+        } on ResourceConflict {
+          if (before != null || bytes == null) rethrow;
+          final stored = await client.getResourceForWrite(
+            write.calendar,
+            write.href,
+          );
+          if (stored == null || !_matchesMedicationWrite(stored, bytes)) {
+            rethrow;
+          }
+          inFlight = null;
+          continue;
+        }
         completed.add((write, etag));
         inFlight = null;
       }
