@@ -185,7 +185,7 @@ MedicationSchedule scheduleMedication(
     );
   }
   _validate(plan);
-  _validateUsage(plan, usage);
+  validateMedicationUsage(plan, usage);
 
   final doses = <MedicationDose>[];
   final packNumbers = plan.packNumbers;
@@ -324,7 +324,7 @@ void _validate(MedicationPlan plan) {
 
 int medicationHundredths(num value) => (value * 100).round();
 
-void _validateUsage(MedicationPlan plan, MedicationUsage usage) {
+void validateMedicationUsage(MedicationPlan plan, MedicationUsage usage) {
   if (usage.units.entries.any(
     (item) =>
         item.key < 0 ||

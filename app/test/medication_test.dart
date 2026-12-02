@@ -285,6 +285,63 @@ void main() {
     );
   });
 
+  test('a dose change note gives the dose that is scheduled', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(2, 2, [420]),
+        MedicationPack(1, 3, [420], continuesPreviousPack: true),
+      ],
+      callLead: null,
+    );
+    final preview = previewMedication(
+      plan,
+      usage: const MedicationUsage(),
+      now: medicationNow,
+    );
+    expect(
+      [for (final dose in preview.schedule.doses) (dose.pack, dose.units)],
+      [(0, 2), (1, 1)],
+    );
+    final change = MedicationChange.save(
+      plan,
+      medicationCalendar.href,
+      preview,
+      MedicationText('cs', 'cs'),
+      id: 'partial-change',
+    );
+    expect(
+      change.drafts.firstWhere((draft) => draft.dose?.pack == 0).notes,
+      'Od pá 4. 12. 2026 07:00 1 tbl na dávku',
+    );
+  });
+
+  test('a count keeps rejecting usage beyond a resized dosing entry', () {
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(20, 2, [420, 720, 1140]),
+        MedicationPack(50, 1, [420, 720, 1140], continuesPreviousPack: true),
+      ],
+      callLead: null,
+    );
+    final cutoff = plan.instant(DateTime.utc(2026, 12, 8, 7))!;
+    final usage = MedicationUsage(
+      units: {0: 30},
+      last: DateTime.utc(2026, 12, 7, 19),
+    );
+    for (final remainingUnits in [null, 50]) {
+      expect(
+        () => previewMedication(
+          plan,
+          usage: usage,
+          now: cutoff,
+          cutoff: cutoff,
+          remainingUnits: remainingUnits,
+        ),
+        throwsA(MedicationProblem.consumed),
+      );
+    }
+  });
+
   test('reads and preserves the exact version 1 plan payload', () {
     const stored =
         '[1,1,"Isoprinosin","tbl",1796238000000,"Europe/Prague",'
@@ -307,6 +364,61 @@ void main() {
     expect(state.plan.packNumbers, [0, 1]);
     expect(state.encode(), payload);
     expect(eventKindOf(event), EventKind.medication);
+  });
+
+  test('refuses malformed dose change metadata', () {
+    final event = medicationResources(medicationChange(isoprinosin())).first
+        .parse()
+        .calendars
+        .single
+        .components('VEVENT')
+        .single;
+    const times = [420, 720, 1140];
+    MedicationState? plan(int version, List<Object> first, List<Object> next) {
+      final stored = jsonEncode([
+        version,
+        1,
+        'Isoprinosin',
+        'tbl',
+        1796238000000,
+        'Europe/Prague',
+        [first, next],
+        [],
+        true,
+        5,
+        480,
+        1798372800000,
+        1797494400000,
+        false,
+        '',
+        '',
+        '',
+        null,
+        null,
+        [],
+      ]);
+      final payload = base64Url.encode(utf8.encode(stored)).replaceAll('=', '');
+      return MedicationState.read(
+        event.setting(medicationPlanProperty, payload),
+      );
+    }
+
+    const opening = [50, 2, times, [], ''];
+    expect(plan(2, opening, [50, 1, times, [], '', true])?.plan.packNumbers, [
+      0,
+      0,
+    ]);
+    expect(plan(2, [...opening, true], [50, 1, times, [], '', true]), isNull);
+    expect(plan(1, opening, [50, 1, times, [], '', true]), isNull);
+    expect(plan(2, opening, [50, 1, times, [], '', 'true']), isNull);
+    MedicationDetail? dose(List<int> later) => MedicationDetail.read(
+      event.setting(
+        medicationDoseProperty,
+        jsonEncode([1, 2, 'tbl', 1797494400000, 0.5, 0, later]),
+      ),
+    );
+    expect(dose([50])?.laterUnits, [50]);
+    expect(dose([30]), isNull);
   });
 
   test('preview validates quantities before converting them to stock', () {

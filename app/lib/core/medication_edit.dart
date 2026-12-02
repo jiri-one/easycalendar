@@ -279,6 +279,8 @@ MedicationPreview previewMedication(
   final adjustments = <MedicationStock>[];
   ({int pack, int hundredths})? stock;
   if (remainingUnits != null) {
+    // The count replaces entry usage, which would hide history that no longer fits.
+    validateMedicationUsage(plan, usage);
     stock = medicationStockAt(plan, usage);
     if (stock == null || cutoff == null) {
       throw MedicationProblem.stock;
@@ -407,7 +409,10 @@ List<EventDraft> medicationDrafts(
           ),
           notes: [
             if (nextInPack[dose.pack] case final next?)
-              doseChangeNote(byEntry[next]!.first.at, plan.packs[next].perDose)
+              doseChangeNote(
+                byEntry[next]!.first.at,
+                byEntry[next]!.first.units,
+              )
             else
               packNote(physicalPack + 1, end),
             if (fromNextPack > 0)

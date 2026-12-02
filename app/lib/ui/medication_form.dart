@@ -62,6 +62,7 @@ class MedicationFormState extends State<MedicationForm> {
   bool _ready = false;
   bool edited = false;
   ({DateTime at, int pack, String value})? _stockInput;
+  var _stockReset = 0;
 
   MedicationHistory? get _history => widget.history;
   tz.Location get _zone => _history?.state.plan.zone ?? widget.zone;
@@ -198,7 +199,10 @@ class MedicationFormState extends State<MedicationForm> {
         input.pack != medicationStockAt(plan, usage)?.pack) {
       return null;
     }
-    return _parseQuantity(input.value) ?? (throw MedicationProblem.stock);
+    return _parseQuantity(input.value) ??
+        (throw plan.packNumbers.where((pack) => pack == input.pack).length > 1
+            ? MedicationProblem.stockCapacity
+            : MedicationProblem.stock);
   }
 
   MedicationChange change(Uri calendar) {
@@ -240,14 +244,30 @@ class MedicationFormState extends State<MedicationForm> {
 
   void focusSummary() => _summary.requestFocus();
 
+  int _physicalPack(int index) =>
+      _packs
+          .take(index + 1)
+          .where((pack) => !pack.continuesPreviousPack)
+          .length -
+      1;
+
+  // A kept field state would go on showing a count the model no longer uses.
+  void _discardStockFrom(int pack) {
+    if (_stockInput case final input? when input.pack >= pack) {
+      _stockInput = null;
+      _stockReset++;
+    }
+  }
+
   void _removePack(int index) {
     final removed = _packs[index];
+    final changed = _physicalPack(index);
     _edit(() {
       _packs.removeAt(index);
       if (!removed.continuesPreviousPack && index < _packs.length) {
         _packs[index].continuesPreviousPack = false;
       }
-      _stockInput = null;
+      _discardStockFrom(changed);
     });
     _packs[index.clamp(0, _packs.length - 1)].quantityFocus.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
@@ -418,7 +438,7 @@ class MedicationFormState extends State<MedicationForm> {
   Widget _stockField(DateTime cutoff, ({int pack, int hundredths}) stock) {
     final input = _stockInput;
     return TextFormField(
-      key: ValueKey((cutoff, stock)),
+      key: ValueKey((cutoff, stock, _stockReset)),
       enabled: widget.enabled,
       initialValue: input?.at == cutoff && input?.pack == stock.pack
           ? input!.value
@@ -487,7 +507,7 @@ class MedicationFormState extends State<MedicationForm> {
                     onChanged: widget.enabled
                         ? (value) => _edit(() {
                             pack.continuesPreviousPack = value;
-                            _stockInput = null;
+                            _discardStockFrom(_physicalPack(index - 1));
                           })
                         : null,
                   ),
@@ -530,7 +550,13 @@ class MedicationFormState extends State<MedicationForm> {
                   l.medicationDoseTimes,
                   hint: [420, 720, 1140].map(_clock).join(', '),
                 ),
-              _field(pack.notes, l.medicationDoseNotes, multiline: true),
+              _field(
+                pack.notes,
+                pack.continuesPreviousPack
+                    ? l.medicationDoseChangeNotes
+                    : l.medicationDoseNotes,
+                multiline: true,
+              ),
             ],
           ),
         ),

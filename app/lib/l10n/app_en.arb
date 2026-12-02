@@ -304,6 +304,7 @@
   "medicationDoseTimes": "Dose times, separated by commas",
   "medicationDoseTime": "Dose time",
   "medicationDoseNotes": "Pack notes",
+  "medicationDoseChangeNotes": "Dose change notes",
   "medicationDoseAlarm": "Remind at dose time",
   "medicationCallAlarm": "Remind me to call for the next pack",
   "medicationLead": "Working days before supply ends",

@@ -411,7 +411,7 @@ final _tools = [
       'expectedRevision': _planRevision,
       'effectiveAt': _planMoment,
       'remainingUnits': Schema.num(
-        description: 'Optional counted balance in the active physical pack at effectiveAt. Units fill its dosing entries from the last entry back.',
+        description: 'Optional units counted in the active physical pack at effectiveAt. It is the whole box as the saved plan defines it, across all its dosing entries, including entries this call marks continuesPreviousPack. Units fill the entries from the last back. Omit it when nothing was counted.',
       ),
       'dryRun': Schema.bool(),
     },

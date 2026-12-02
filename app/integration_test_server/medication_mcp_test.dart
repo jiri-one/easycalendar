@@ -97,15 +97,7 @@ void main() {
       );
       final hrefs = (created['hrefs'] as List).cast<String>();
       final raw = await _raw(mcp, hrefs);
-      final descriptions = <String, Set<String>>{};
-      for (final content in raw.values) {
-        final event = IcalDocument.parse(content).calendars.single
-            .components('VEVENT')
-            .single;
-        descriptions
-            .putIfAbsent(event.property('SUMMARY')!.text, () => {})
-            .add(event.property('DESCRIPTION')!.text);
-      }
+      final descriptions = _notes(raw.values);
       expect(descriptions['Isoprinosin 2 tbl'], {
         'Od pá 11. 12. 2026 07:00 1 tbl na dávku',
       });
@@ -143,6 +135,13 @@ void main() {
         maps(afterChange['packs']).last['firstDose'],
         '2026-12-06T12:00:00',
       );
+      expect(afterChange['lastDose'], '2026-12-19T12:00:00');
+      final changedNotes = _notes(
+        (await _raw(mcp, (changed['hrefs'] as List).cast<String>())).values,
+      );
+      expect(changedNotes['Isoprinosin 1 tbl'], {
+        '1. balení končí so 19. 12. 2026 12:00',
+      });
       final adjusted = await mcp.call(planGet, {
         'planId': created['planId'],
         'at': cutoff,
@@ -188,6 +187,16 @@ void main() {
         [(1, 14), (1, 50)],
       );
       expect(convertedSummary['stock'], {'pack': 1, 'remainingUnits': 78});
+      final convertedNotes = _notes(
+        (await _raw(mcp, (converted['hrefs'] as List).cast<String>())).values,
+      );
+      expect(convertedNotes['Isoprinosin 2 tbl'], {
+        '1. balení končí čt 10. 12. 2026 19:00',
+        'Od pá 11. 12. 2026 07:00 1 tbl na dávku',
+      });
+      expect(convertedNotes['Isoprinosin 1 tbl'], {
+        '1. balení končí ne 27. 12. 2026 12:00',
+      });
       await undo(mcp, converted);
       expect(await _raw(mcp, oldHrefs), originalRaw);
       await undo(mcp, original);
@@ -633,6 +642,20 @@ Future<(McpProfile, McpProcess, Uri)> _session(DavTestProxy proxy) async {
     expect(deleted.statusCode, 204);
   });
   return (profile, mcp, calendar);
+}
+
+Map<String, Set<String>> _notes(Iterable<String> resources) {
+  final notes = <String, Set<String>>{};
+  for (final content in resources) {
+    for (final event in IcalDocument.parse(
+      content,
+    ).calendars.single.components('VEVENT')) {
+      notes
+          .putIfAbsent(event.property('SUMMARY')!.text, () => {})
+          .add(event.property('DESCRIPTION')!.text);
+    }
+  }
+  return notes;
 }
 
 Future<Map<String, String>> _raw(McpProcess mcp, List<String> hrefs) async => {

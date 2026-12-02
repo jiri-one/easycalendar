@@ -21,6 +21,7 @@ import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/medication_edit.dart';
+import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
@@ -5201,6 +5202,125 @@ void main() {
       expect(saved.single.drafts, isEmpty);
     });
   }
+
+  final planStock = find.widgetWithText(
+    TextFormField,
+    'Zbývající jednotky v době změny',
+  );
+  void showsStock(String text) => expect(
+    find.descendant(of: planStock, matching: find.text(text)),
+    findsOneWidget,
+  );
+  Future<List<MedicationChange>> paintPlan(
+    WidgetTester tester,
+    List<MedicationPack> packs,
+  ) async {
+    final saved = <MedicationChange>[];
+    final original = medicationChange(
+      isoprinosin(contacts: true, packs: packs),
+      czech: true,
+    );
+    await _size(tester, const Size(1440, 1020));
+    await _paint(
+      tester,
+      screen(
+        now: medicationNow,
+        sample: CalendarSnapshot([
+          medicationCalendar,
+        ], medicationResources(original)),
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async => fail('This is a plan operation'),
+          saveDefaults: (_, _) async {},
+          saveMedication: (change) async => saved.add(change),
+        ),
+      ),
+      desktop: const DesktopAppearance(
+        family: _fontName,
+        points: 12,
+        timeLocale: 'cs_CZ.UTF-8',
+        firstWeekday: DateTime.monday,
+      ),
+    );
+    final doses = chip('Isoprinosin 2 tbl (Anička)');
+    for (var wait = 0; wait < 30 && doses.evaluate().isEmpty; wait++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pumpAndSettle();
+    }
+    return saved;
+  }
+
+  Future<void> countPlanStock(WidgetTester tester, String count) async {
+    await tester.tap(chip('Isoprinosin 2 tbl (Anička)').first);
+    await tester.pumpAndSettle();
+    final edit = find.widgetWithText(OutlinedButton, 'Upravit plán léku');
+    await tester.ensureVisible(edit);
+    await tapText(tester, 'Upravit plán léku');
+    await tester.ensureVisible(planStock);
+    await tester.enterText(planStock, count);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('pack changes keep the shown count and the saved count equal', (
+    tester,
+  ) async {
+    final saved = await paintPlan(tester, const [
+      MedicationPack(50, 2, [420, 720, 1140]),
+      MedicationPack(50, 1, [420, 720, 1140]),
+      MedicationPack(50, 1, [420, 720, 1140]),
+    ]);
+    await countPlanStock(tester, '40');
+    final continuation = find.widgetWithText(
+      CalendarToggleTile,
+      'Pokračovat ze stejného balení',
+    );
+    await tester.ensureVisible(continuation.last);
+    await tester.tap(continuation.last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CalendarToggleTile>(continuation.last).value, isTrue);
+    showsStock('40');
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(saved.single.state.plan.packNumbers, [0, 1, 1]);
+    expect(saved.single.state.stock, [
+      (at: medicationNow, pack: 0, hundredths: 1000),
+    ]);
+    saved.clear();
+
+    await countPlanStock(tester, '40');
+    final remove = find.byTooltip('Odebrat balení 1 (Enter)');
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    showsStock('50');
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(saved.single.state.plan.packs, hasLength(2));
+    expect(saved.single.state.stock, isEmpty);
+  });
+
+  testWidgets('a counted box fills its dose change from the end', (
+    tester,
+  ) async {
+    final saved = await paintPlan(tester, const [
+      MedicationPack(50, 2, [420, 720, 1140]),
+      MedicationPack(50, 1, [420, 720, 1140], continuesPreviousPack: true),
+    ]);
+    await countPlanStock(tester, 'x');
+    showsStock('1. balení');
+    expect(
+      find.textContaining('v celém balení od nuly do jeho celkové velikosti'),
+      findsOneWidget,
+    );
+    expect(find.text('Poznámky ke změně dávkování'), findsOneWidget);
+    await tester.enterText(planStock, '70');
+    await tester.pumpAndSettle();
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(saved.single.state.plan.packNumbers, [0, 0]);
+    expect(saved.single.state.stock, [
+      (at: medicationNow, pack: 0, hundredths: 3000),
+    ]);
+  });
 
   testWidgets('keyboard focuses the recovery banner and opens the plan', (
     tester,

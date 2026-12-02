@@ -260,6 +260,7 @@
   "medicationDoseTimes": "Časy dávek oddělené čárkou",
   "medicationDoseTime": "Čas dávky",
   "medicationDoseNotes": "Poznámky k balení",
+  "medicationDoseChangeNotes": "Poznámky ke změně dávkování",
   "medicationDoseAlarm": "Připomenout v čase dávky",
   "medicationCallAlarm": "Připomenout zavolání o další balení",
   "medicationLead": "Pracovních dnů před koncem",
