@@ -21,6 +21,7 @@ EasyCalendar is a CalDAV desktop calendar for Linux, in Czech and English. You c
 - Drag an event to move it. Deletions and moves wait six seconds and can be undone, also with Ctrl+Z.
 - Reminders offer presets and custom offsets. All-day events can also remind at a set time on the day or a number of days before. Defaults for new events are in Settings.
 - Birthdays: set an event's Type to Birthday and enter the age, or a year of birth. The event becomes all-day and yearly, and every occurrence shows the age it celebrates. The type is stored as the `Birthday` category, which Thunderbird and Evolution show, and the birth year as `X-EASYCALENDAR-BIRTH-YEAR`.
+- Choose Medication to plan doses pack by pack for yourself or someone else. Use a preset unit or enter your own. The editor previews daily or weekday doses and a call reminder based on Czech working days, with optional doctor contact details. Other calendar apps see ordinary events. Open any dose or call to edit the plan from a chosen time or end the treatment. If CalDAV only partly saves the plan, retry it from the calendar.
 - Accept, tentatively accept or decline meeting invitations. Settings let you add attendee aliases and deliver replies by SMTP, compose a draft in the system mail app, or save an iTIP file. SMTP credentials use the desktop Secret Service. Certificate pins are available for loopback SMTP servers.
 - Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. F8 creates, renames, recolors and shows or hides calendars.
 
@@ -52,6 +53,8 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Home, Ctrl+T, Alt+↓ | Today |
 | Alt+1, Alt+2, Alt+3 | Month, week or agenda; Ctrl+Page Up and Ctrl+Page Down switch views |
 | Ctrl+N | New event now |
+| Alt+T | Choose the event type in the new event editor |
+| Alt+A, Alt+S | Add a pack or focus the medication schedule summary |
 | Ctrl+F | Search; ↑ ↓ choose a result and Enter opens it |
 | Ctrl+G | Go to a date |
 | Ctrl+Enter, Ctrl+S | Save in the event editor |

@@ -8,6 +8,7 @@ import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/invitation.dart';
+import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
 import 'package:easycalendar/data/event_writer.dart';
@@ -17,6 +18,8 @@ import 'package:http/testing.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:xml/xml.dart';
+
+import 'support/medication.dart';
 
 final _calendar = CalendarInfo(
   href: Uri.parse('https://fixture.invalid/meetings/'),
@@ -200,6 +203,342 @@ class _Server {
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+
+  test(
+    'medication updates keep past occurrences and other plans intact',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin(contacts: true);
+      final original = medicationChange(plan, calendar: _calendar.href);
+      final independent = medicationChange(
+        isoprinosin(),
+        calendar: _calendar.href,
+        id: 'independent',
+      );
+      server.normalize = (raw) => raw.replaceFirst(
+        'END:VEVENT',
+        'X-OTHER-CLIENT:retained\r\nEND:VEVENT',
+      );
+      await server.writer.saveMedication(original);
+      server.normalize = null;
+      await server.writer.saveMedication(independent);
+
+      Future<MedicationHistory> history() async => MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        original.state.id,
+      )!;
+      final before = await history();
+      final cutoff = plan.instant(DateTime.utc(2026, 12, 3, 10))!;
+      final after = medicationChange(
+        isoprinosin(contacts: true, skips: [DateTime.utc(2026, 12, 4)]),
+        calendar: _other.href,
+        history: before,
+        cutoff: cutoff,
+      );
+      await server.writer.saveMedication(after);
+      await server.writer.cache.setVisible(_other.href, false);
+      final current = await history();
+      expect(current.state.revision, 2);
+      expect(current.calendar, _other.href);
+      expect(current.usageBefore(cutoff).units, {0: 4});
+      expect(
+        current.records.where(
+          (record) => record.resource.calendar == _calendar.href,
+        ),
+        hasLength(2),
+      );
+      for (final record in current.records.where(
+        (item) => item.resource.calendar == _calendar.href,
+      )) {
+        expect(record.master.property('RRULE')?.rawValue, 'FREQ=DAILY;COUNT=1');
+        expect(record.master.property('X-OTHER-CLIENT')?.rawValue, 'retained');
+        expect(
+          record.master
+              .components('VALARM')
+              .single
+              .property('TRIGGER')
+              ?.rawValue,
+          'PT0S',
+        );
+      }
+
+      final stop = plan.instant(DateTime.utc(2026, 12, 5, 9, 15))!;
+      final units = current.usageBefore(stop).units;
+      await server.writer.saveMedication(
+        medicationChange(
+          current.state.plan,
+          calendar: _other.href,
+          history: current,
+          cutoff: stop,
+          ended: true,
+        ),
+      );
+      final ended = await history();
+      expect(ended.state.ended, isTrue);
+      expect(ended.state.call, isNull);
+      expect(ended.usageBefore(DateTime.utc(2027)).units, units);
+      expect(server.live[_href]?.$1, _ics());
+      final other = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        independent.state.id,
+      )!;
+      expect(other.state.revision, 1);
+      expect(other.records, hasLength(7));
+    },
+  );
+
+  test(
+    'medication rolls back earlier writes if a later resource conflicts',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin();
+      final original = medicationChange(plan, calendar: _calendar.href);
+      await server.writer.saveMedication(original);
+      final before = server.live.map(
+        (href, resource) => MapEntry(href, resource.$1),
+      );
+      final old = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        original.state.id,
+      )!;
+      var inserts = 0;
+      server.intercept = (request) {
+        if (request.method == 'PUT' &&
+            request.headers['if-none-match'] == '*' &&
+            ++inserts == 2) {
+          return http.Response('', 412);
+        }
+        return null;
+      };
+      final revised = medicationChange(
+        plan,
+        calendar: _calendar.href,
+        history: old,
+        cutoff: plan.instant(DateTime.utc(2026, 12, 3, 10)),
+      );
+      await expectLater(
+        server.writer.saveMedication(revised),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(
+        server.live.map((href, resource) => MapEntry(href, resource.$1)),
+        before,
+      );
+      final restored = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        original.state.id,
+      )!;
+      expect(restored.state.revision, 1);
+      expect(restored.records, hasLength(original.drafts.length));
+    },
+  );
+
+  test(
+    'medication rejects a stale plan before changing any resource',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin();
+      final original = medicationChange(plan, calendar: _calendar.href);
+      await server.writer.saveMedication(original);
+      final history = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        original.state.id,
+      )!;
+      final changed = history.records.last.resource.href;
+      server.live[changed] = (server.live[changed]!.$1, '"remote-update"');
+      server.mutations.clear();
+      await expectLater(
+        server.writer.saveMedication(
+          medicationChange(
+            plan,
+            calendar: _calendar.href,
+            history: history,
+            cutoff: DateTime.utc(2026, 12, 3, 10),
+          ),
+        ),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(server.mutations, isEmpty);
+    },
+  );
+
+  test(
+    'an uncertain medication create resumes with the same resources',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final change = medicationChange(
+        isoprinosin(contacts: true),
+        calendar: _calendar.href,
+      );
+      final attempted = <Uri>[];
+      server.intercept = (request) {
+        if (request.method == 'PUT' &&
+            request.headers['if-none-match'] == '*') {
+          attempted.add(request.url);
+          if (attempted.length == 2) {
+            server.live[request.url] = (request.body, '"timeout-after-commit"');
+            throw http.ClientException('response lost');
+          }
+        }
+        return null;
+      };
+      try {
+        await server.writer.saveMedication(change);
+        fail('Expected partial write');
+      } on PartialCalendarWrite catch (error) {
+        expect(error.planId, change.state.id);
+        expect(error.present, unorderedEquals(attempted));
+        expect(error.unconfirmed, isEmpty);
+      }
+      expect(await server.writer.cache.pendingMedicationWrites(), [
+        (id: change.state.id, name: 'Isoprinosin (Anička)'),
+      ]);
+      final original = attempted.toList();
+      server.intercept = null;
+      server.mutations.clear();
+      final reopened = EventWriter(server.writer.cache, server.client, tz.UTC);
+      await reopened.retryMedication(change.state.id);
+      expect(await reopened.cache.pendingMedicationWrites(), isEmpty);
+      expect(
+        server.mutations,
+        hasLength(change.drafts.length - original.length),
+      );
+      for (final href in original) {
+        expect(server.live, contains(href));
+        expect(server.mutations, isNot(contains('PUT $href')));
+      }
+      server.mutations.clear();
+      await reopened.saveMedication(change);
+      expect(server.mutations, isEmpty);
+      expect(server.live, hasLength(change.drafts.length + 1));
+    },
+  );
+
+  for (final ended in [false, true]) {
+    test(
+      'an uncertain medication ${ended ? 'end' : 'change'} can finish after a late server write',
+      () async {
+        final server = await _Server.withCache(_ics());
+        final plan = isoprinosin();
+        final original = medicationChange(plan, calendar: _calendar.href);
+        await server.writer.saveMedication(original);
+        final history = MedicationHistory.find(
+          await server.writer.cache.snapshot(),
+          original.state.id,
+        )!;
+        final cutoff = plan.instant(DateTime.utc(2026, 12, 3, 10))!;
+        final next = medicationChange(
+          plan,
+          calendar: _calendar.href,
+          history: history,
+          cutoff: cutoff,
+          ended: ended,
+        );
+        Uri? lateHref;
+        void Function()? complete;
+        server.intercept = (request) {
+          if (request.method == 'DELETE') {
+            lateHref = request.url;
+            complete = () => server.live.remove(request.url);
+            throw http.ClientException('delete request still in flight');
+          }
+          return null;
+        };
+        try {
+          await server.writer.saveMedication(next);
+          fail('Expected partial write');
+        } on PartialCalendarWrite catch (error) {
+          expect(error.unconfirmed, contains(lateHref));
+          expect(error.present, contains(lateHref));
+        }
+        complete!();
+        server.mutations.clear();
+        server.intercept = null;
+        await server.writer.saveMedication(next);
+        expect(server.mutations, isNot(contains('DELETE $lateHref')));
+        final applied = MedicationHistory.find(
+          await server.writer.cache.snapshot(),
+          original.state.id,
+        )!;
+        expect(applied.state.revision, next.state.revision);
+        expect(applied.state.ended, ended);
+        expect(applied.usageBefore(cutoff).units, {0: 4});
+        expect(await server.writer.cache.pendingMedicationWrites(), isEmpty);
+      },
+    );
+  }
+
+  test(
+    'medication creation checks a 412 against the same deterministic series',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final change = medicationChange(isoprinosin(), calendar: _calendar.href);
+      await server.writer.saveMedication(change);
+      final original = Map.of(server.live);
+      final secondCache = await CalendarCache.open(':memory:');
+      addTearDown(secondCache.close);
+      await secondCache.saveCalendars([_calendar]);
+      await EventWriter(
+        secondCache,
+        server.client,
+        tz.UTC,
+      ).saveMedication(change);
+      expect(server.live, original);
+      expect(await secondCache.pendingMedicationWrites(), isEmpty);
+      expect(
+        (await secondCache.snapshot()).resources,
+        hasLength(change.drafts.length),
+      );
+    },
+  );
+
+  test(
+    'ending medication retains a dose that was moved to before the cutoff',
+    () async {
+      final server = await _Server.withCache(_ics());
+      final plan = isoprinosin();
+      final change = medicationChange(plan, calendar: _calendar.href);
+      await server.writer.saveMedication(change);
+      Future<List<CalendarEvent>> doses() async =>
+          EventIndex(await server.writer.cache.snapshot(), plan.zone)
+              .between(DateTime.utc(2026, 12, 2), DateTime.utc(2026, 12, 8))
+              .where((event) => event.title.startsWith('Isoprinosin'))
+              .toList();
+      final original = (await doses()).singleWhere(
+        (event) => event.start.day == 4 && event.start.hour == 7,
+      );
+      final beforeMove = EventDraft.forEvent(original, plan.zone);
+      final times = beforeMove.times;
+      const shift = Duration(hours: -20);
+      await server.writer.edit(
+        original.source!,
+        EventPatch(
+          beforeMove,
+          beforeMove.withTimes(
+            EventTimes(
+              times.start.add(shift),
+              times.end.add(shift),
+              allDay: false,
+              tzid: times.tzid,
+            ),
+          ),
+        ),
+        EditScope.only,
+      );
+      final cutoff = plan.instant(DateTime.utc(2026, 12, 3, 12))!;
+      final before = (await doses())
+          .where((event) => event.start.isBefore(cutoff))
+          .map((event) => event.start)
+          .toList();
+      expect(before, hasLength(3));
+      final history = MedicationHistory.find(
+        await server.writer.cache.snapshot(),
+        change.state.id,
+      )!;
+      await server.writer.saveMedication(MedicationChange.end(history, cutoff));
+      expect((await doses()).map((event) => event.start), before);
+    },
+  );
 
   for (final split in [false, true]) {
     test(

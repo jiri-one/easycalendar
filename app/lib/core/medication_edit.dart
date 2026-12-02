@@ -1,0 +1,317 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import 'calendar.dart';
+import 'calendar_time.dart';
+import 'event_edit.dart';
+import 'event_index.dart';
+import 'event_mutation.dart';
+import 'icalendar.dart';
+import 'medication_metadata.dart';
+import 'medication_plan.dart';
+
+class MedicationRecord {
+  const MedicationRecord(this.resource, this.master, this.state, this.dose);
+
+  final CalendarResource resource;
+  final IcalComponent master;
+  final MedicationState state;
+  final MedicationDetail? dose;
+
+  String? endAt(
+    CalendarResource fresh,
+    DateTime cutoff,
+    DateTime now, {
+    String? plan,
+  }) {
+    final fraction = cutoff.millisecond * 1000 + cutoff.microsecond;
+    final boundary = fraction == 0
+        ? cutoff
+        : cutoff.add(
+            Duration(microseconds: Duration.microsecondsPerSecond - fraction),
+          );
+    return EventResource(
+      fresh,
+      EventSource(resource, master, master, boundary),
+      state.plan.zone,
+    ).endMedicationAt(now, plan: plan);
+  }
+}
+
+class MedicationHistory {
+  MedicationHistory._(this.records);
+
+  final List<MedicationRecord> records;
+
+  MedicationState get state => records.first.state;
+  Uri get calendar =>
+      records
+          .where((record) => record.resource.calendar == state.calendar)
+          .firstOrNull
+          ?.resource
+          .calendar ??
+      records.first.resource.calendar;
+
+  static final _idLine = RegExp(
+    '^$medicationIdProperty[:;]',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static MedicationHistory? find(CalendarSnapshot snapshot, String id) {
+    final records = <MedicationRecord>[];
+    for (final resource in snapshot.resources) {
+      final raw = resource.raw;
+      if (!_idLine.hasMatch(raw)) continue;
+      final document = IcalDocument.parse(raw);
+      for (final root in document.calendars) {
+        for (final event in root.components('VEVENT')) {
+          if (event.property('RECURRENCE-ID') != null ||
+              medicationIdOf(event) != id) {
+            continue;
+          }
+          final state = MedicationState.read(event);
+          final dose = MedicationDetail.read(event);
+          if (!document.wellFormed ||
+              state == null ||
+              dose == null &&
+                  event.property(medicationDoseProperty)?.text !=
+                      medicationCallMarker) {
+            throw const UnsupportedEventEdit();
+          }
+          records.add(MedicationRecord(resource, event, state, dose));
+        }
+      }
+    }
+    if (records.isEmpty) return null;
+    records.sort((a, b) {
+      final revision = b.state.revision.compareTo(a.state.revision);
+      return revision != 0
+          ? revision
+          : a.resource.href.toString().compareTo(b.resource.href.toString());
+    });
+    final identities = <(Uri, String?)>{};
+    final canonical = records.first.state;
+    for (final record in records) {
+      if (!identities.add((
+            record.resource.calendar,
+            record.master.property('UID')?.rawValue,
+          )) ||
+          record.state.revision == canonical.revision &&
+              record.state.encode() != canonical.encode()) {
+        throw const ResourceConflict();
+      }
+    }
+    return MedicationHistory._(List.unmodifiable(records));
+  }
+
+  DateTime? _lastCutoff;
+  MedicationUsage? _lastUsage;
+
+  MedicationUsage usageBefore(DateTime cutoff) {
+    if (_lastCutoff == cutoff) return _lastUsage!;
+    final zone = state.plan.zone;
+    final doses = [
+      for (final record in records)
+        if (record.dose != null) record,
+    ];
+    final index = EventIndex(
+      CalendarSnapshot([
+        for (final href in doses.map((item) => item.resource.calendar).toSet())
+          CalendarInfo(href: href, name: ''),
+      ], doses.map((item) => item.resource).toList()),
+      zone,
+    );
+    final window = index.window(
+      DateTime.utc(1),
+      shiftDays(wallIn(cutoff, zone), 1),
+    );
+    if (window.truncated) throw MedicationProblem.tooLong;
+    final details = {for (final item in doses) item.resource.href: item.dose!};
+    final used = <int, int>{};
+    DateTime? last;
+    void consume(int pack, int hundredths) => used.update(
+      pack,
+      (before) => before + hundredths,
+      ifAbsent: () => hundredths,
+    );
+    for (final event in window.events) {
+      if (event.cancelled || !event.start.isBefore(cutoff)) continue;
+      if (event.allDay) throw const UnsupportedEventEdit();
+      final dose = details[event.source!.resource.href]!;
+      final next = medicationHundredths(dose.fromNext);
+      consume(dose.pack, medicationHundredths(dose.units) - next);
+      if (next > 0) consume(dose.pack + 1, next);
+      final at = wallIn(event.start, zone);
+      if (last == null || at.isAfter(last)) last = at;
+    }
+    for (final adjustment in state.stock) {
+      if (!adjustment.at.isAfter(cutoff)) {
+        consume(adjustment.pack, adjustment.hundredths);
+      }
+    }
+    _lastCutoff = cutoff;
+    return _lastUsage = MedicationUsage(
+      units: used.map(
+        (pack, hundredths) => MapEntry(pack, medicationQuantity(hundredths)),
+      ),
+      last: last,
+    );
+  }
+}
+
+class MedicationChange {
+  const MedicationChange({
+    required this.calendar,
+    required this.state,
+    required this.drafts,
+    this.history,
+    this.cutoff,
+    this.deleteWhole = false,
+  });
+
+  final Uri calendar;
+  final MedicationState state;
+  final List<EventDraft> drafts;
+  final MedicationHistory? history;
+  final DateTime? cutoff;
+  final bool deleteWhole;
+
+  factory MedicationChange.end(
+    MedicationHistory history,
+    DateTime cutoff, {
+    bool deleteWhole = false,
+  }) {
+    final old = history.state;
+    return MedicationChange(
+      calendar: history.calendar,
+      state: MedicationState(
+        old.id,
+        old.revision + 1,
+        old.plan,
+        deleteWhole ? null : history.usageBefore(cutoff).last,
+        null,
+        ended: true,
+        calendar: history.calendar,
+        stock: old.stock.where((item) => !item.at.isAfter(cutoff)).toList(),
+      ),
+      drafts: const [],
+      history: history,
+      cutoff: cutoff,
+      deleteWhole: deleteWhole,
+    );
+  }
+}
+
+String medicationSeriesUid(EventDraft draft) {
+  final state = draft.medication!;
+  final key = jsonEncode([
+    state.id,
+    state.revision,
+    draft.dose?.pack,
+    draft.dose?.units,
+    draft.dose?.fromNext,
+    draft.times.start.millisecondsSinceEpoch,
+    draft.rule,
+  ]);
+  return 'medication-${sha256.convert(utf8.encode(key)).toString().substring(0, 32)}';
+}
+
+List<EventDraft> medicationDrafts(
+  MedicationState state,
+  MedicationSchedule schedule,
+  Uri calendar, {
+  required String Function(int, DateTime) packNote,
+  required String Function(num, String) splitNote,
+  required String Function(num) unitLabel,
+  required String Function(String) callTitle,
+  required String Function(DateTime) supplyNote,
+  required String Function(String) phoneNote,
+}) {
+  final plan = state.plan;
+  final lastByPack = {for (final dose in schedule.doses) dose.pack: dose.at};
+  final lanes = <(int, int, int, num, num), List<MedicationDose>>{};
+  for (final dose in schedule.doses) {
+    final day = plan.packs[dose.pack].weekdays.isEmpty ? 0 : dose.at.weekday;
+    final time = dose.at.hour * 60 + dose.at.minute;
+    lanes
+        .putIfAbsent((
+          dose.pack,
+          day,
+          time,
+          dose.units,
+          dose.fromNext,
+        ), () => [])
+        .add(dose);
+  }
+
+  final drafts = <EventDraft>[];
+  for (final MapEntry(key: (_, day, _, _, _), value: lane) in lanes.entries) {
+    final interval = day == 0 ? 1 : 7;
+    final frequency = day == 0 ? 'DAILY' : 'WEEKLY';
+    var first = 0;
+    for (var index = 1; index <= lane.length; index++) {
+      if (index < lane.length &&
+          lane[index].at == lane[index - 1].at.add(Duration(days: interval))) {
+        continue;
+      }
+      final dose = lane[first];
+      final pack = plan.packs[dose.pack];
+      final end = lastByPack[dose.pack]!;
+      final count = index - first;
+      final unit = unitLabel(dose.units);
+      drafts.add(
+        EventDraft(
+          calendar: calendar,
+          times: _times(plan, dose.at, 30),
+          title: plan.forPerson(
+            '${plan.name} ${medicationQuantityText(dose.units)} $unit',
+          ),
+          notes: [
+            packNote(dose.pack + 1, end),
+            if (dose.fromNext > 0)
+              splitNote(dose.fromNext, unitLabel(dose.fromNext)),
+            if (pack.notes.isNotEmpty) pack.notes,
+          ].join('\n'),
+          rule: count == 1 ? null : 'FREQ=$frequency;COUNT=$count',
+          alarms: [if (plan.doseAlarm) const EventAlarm.before(Duration.zero)],
+          kind: EventKind.medication,
+          medication: state,
+          dose: MedicationDetail(
+            dose.pack,
+            dose.units,
+            unit,
+            end,
+            fromNext: dose.fromNext,
+          ),
+        ),
+      );
+      first = index;
+    }
+  }
+
+  if (schedule.call case final call? when !schedule.callBeforeCutoff) {
+    drafts.add(
+      EventDraft(
+        calendar: calendar,
+        times: _times(plan, call, 15),
+        title: callTitle(plan.callSubject),
+        notes: [
+          supplyNote(schedule.last!),
+          if (plan.phone.isNotEmpty) phoneNote(plan.phone),
+        ].join('\n'),
+        alarms: const [EventAlarm.before(Duration.zero)],
+        kind: EventKind.medication,
+        medication: state,
+      ),
+    );
+  }
+  return drafts;
+}
+
+EventTimes _times(MedicationPlan plan, DateTime start, int minutes) {
+  final end = start.add(Duration(minutes: minutes));
+  if (end.year > 9999) throw MedicationProblem.tooLong;
+  return EventTimes(start, end, allDay: false, tzid: plan.zone.name);
+}

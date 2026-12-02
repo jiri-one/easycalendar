@@ -8,12 +8,15 @@ import '../core/calendar.dart';
 import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import '../core/icalendar.dart';
+import '../core/medication_edit.dart';
+import '../core/medication_plan.dart';
 import '../data/account_service.dart';
 import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
 import '../platform/desktop_window.dart';
 import 'account_screen.dart';
 import 'event_reminders.dart';
+import 'medication_form.dart';
 import 'presentation.dart';
 import 'window_header.dart';
 
@@ -22,6 +25,19 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarInputLimit() => l.calendarInputLimit,
   CalendarError() => calendarErrorText(l, error),
   EventMissing() => l.eventMissing,
+  PartialCalendarWrite(planId: String(), :final present, :final unconfirmed) =>
+    [
+      l.medicationPartial,
+      if (present.isNotEmpty) ...[
+        l.medicationPresent,
+        for (final href in present) href.path,
+      ],
+      if (unconfirmed.isNotEmpty) ...[
+        l.medicationUnconfirmed,
+        for (final href in unconfirmed) href.path,
+      ],
+    ].join('\n'),
+  MedicationWritePending() => l.medicationWritePending,
   PartialCalendarWrite(:final source?, :final destination?) => [
     l.writeNeedsSync,
     source.path,
@@ -30,6 +46,7 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
+  MedicationProblem() => medicationProblemText(l, error),
   _ => l.storageError,
 };
 
@@ -153,6 +170,11 @@ class EventEditor extends StatefulWidget {
     this.delete,
     this.participants = false,
     this.alarmsFor,
+    this.medicationHistory,
+    this.saveMedication,
+    this.endMedication,
+    this.medicationNow,
+    this.retryMedication,
   });
 
   final EventDraft initial;
@@ -162,6 +184,11 @@ class EventEditor extends StatefulWidget {
   final Future<bool> Function()? delete;
   final bool participants;
   final List<EventAlarm> Function(bool)? alarmsFor;
+  final MedicationHistory? medicationHistory;
+  final Future<bool> Function(MedicationChange)? saveMedication;
+  final Future<bool> Function(MedicationChange)? endMedication;
+  final DateTime? medicationNow;
+  final Future<void> Function(String)? retryMedication;
 
   @override
   State<EventEditor> createState() => _EventEditorState();
@@ -180,13 +207,18 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   late final _RepeatFields _repeat;
   bool _initialized = false;
   late final List<String> _initialText;
+  final _medicationForm = GlobalKey<MedicationFormState>();
+  final _typeMenu = GlobalKey<PopupMenuButtonState<int>>();
+  final _saveFocus = FocusNode();
   late bool _allDay = widget.initial.times.allDay;
   late EventKind _kind = widget.initial.kind;
-  late Uri _calendar = widget.initial.calendar;
+  late Uri _calendar =
+      widget.medicationHistory?.calendar ?? widget.initial.calendar;
   late List<EventAlarm> _alarms = widget.initial.alarms;
   bool _alarmsEdited = false;
   DesktopWindow? _window;
   Future<bool>? _discarding;
+  String? _retryPlanId;
 
   @override
   void didChangeDependencies() {
@@ -231,14 +263,19 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
 
   // A new event is unsaved as soon as it has a title, even one typed in quick add.
   bool get _unsaved =>
-      (widget.delete == null && _title.text.trim().isNotEmpty) ||
-      _allDay != widget.initial.times.allDay ||
-      _kind != widget.initial.kind ||
-      _calendar != widget.initial.calendar ||
-      _alarmsEdited ||
-      _repeat._edited ||
-      [for (final (i, field) in _fields.indexed) field.text != _initialText[i]]
-          .any((changed) => changed);
+      _retryPlanId == null &&
+      ((widget.delete == null && _title.text.trim().isNotEmpty) ||
+          _allDay != widget.initial.times.allDay ||
+          _kind != widget.initial.kind ||
+          (_medicationForm.currentState?.edited ?? false) ||
+          _calendar !=
+              (widget.medicationHistory?.calendar ?? widget.initial.calendar) ||
+          _alarmsEdited ||
+          _repeat._edited ||
+          [
+            for (final (i, field) in _fields.indexed)
+              field.text != _initialText[i],
+          ].any((changed) => changed));
 
   void _close() {
     if (busy) return;
@@ -298,6 +335,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
       controller.dispose();
     }
     _repeat.dispose();
+    _saveFocus.dispose();
     super.dispose();
   }
 
@@ -403,14 +441,42 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     return year >= 1 && year <= _ageYear ? (true, year) : (false, null);
   }
 
-  Future<void> _run(Future<bool> Function() action) async {
-    if (syncFirst) return;
+  Future<void> _run(
+    Future<bool> Function() action, {
+    bool retry = false,
+  }) async {
+    if (syncFirst && !retry) return;
     await runBusy(() async {
-      if (await action() && mounted) Navigator.pop(context);
+      try {
+        if (await action() && mounted) Navigator.pop(context);
+      } on PartialCalendarWrite catch (error) {
+        _retryPlanId ??= error.planId;
+        rethrow;
+      }
     });
+    if (mounted && _retryPlanId != null && widget.retryMedication != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _saveFocus.requestFocus();
+      });
+    }
   }
 
   Future<void> _save() async {
+    if (_retryPlanId case final id? when widget.retryMedication != null) {
+      await _run(() async {
+        await widget.retryMedication!(id);
+        return true;
+      }, retry: true);
+      return;
+    }
+    if (_kind == EventKind.medication) {
+      await _run(
+        () => widget.saveMedication!(
+          _medicationForm.currentState!.change(_calendar),
+        ),
+      );
+      return;
+    }
     final times = _times();
     final repeat = times == null
         ? null
@@ -452,6 +518,11 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final medication = _kind == EventKind.medication;
+    final retryingPlan = _retryPlanId != null && widget.retryMedication != null;
+    final history = widget.medicationHistory;
+    final medicationChoice =
+        widget.saveMedication != null && widget.delete == null;
     // Esc, Ctrl+W and closing the window ask before unsaved changes are lost; Cancel discards them directly.
     return PopScope(
       canPop: false,
@@ -469,6 +540,15 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
               unawaited(_save()),
           const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
               unawaited(_save()),
+          if (medicationChoice && history == null && !busy && !syncFirst)
+            const SingleActivator(LogicalKeyboardKey.keyT, alt: true): () =>
+                _typeMenu.currentState?.showButtonMenu(),
+          if (medication && !busy && !syncFirst)
+            const SingleActivator(LogicalKeyboardKey.keyA, alt: true): () =>
+                _medicationForm.currentState?.addPack(),
+          if (medication)
+            const SingleActivator(LogicalKeyboardKey.keyS, alt: true): () =>
+                _medicationForm.currentState?.focusSummary(),
         },
         child: editorPanel(
           Column(
@@ -476,7 +556,9 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                widget.delete == null ? l.newEvent : l.editEvent,
+                medication
+                    ? (history == null ? l.medicationNew : l.medicationEdit)
+                    : (widget.delete == null ? l.newEvent : l.editEvent),
                 style: Theme.of(context).textTheme.headlineSmall
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
@@ -493,77 +575,102 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                           Text(l.participantsNotice),
                           const SizedBox(height: 12),
                         ],
-                        _field(_title, l.eventTitleField, autofocus: true),
-                        const SizedBox(height: 10),
-                        selectField(l.eventKind, _kind.index, [
-                          l.kindEvent,
-                          l.kindBirthday,
-                        ], busy ? null : _switchKind),
-                        if (_kind == EventKind.birthday) ...[
+                        if (!medication) ...[
+                          _field(_title, l.eventTitleField, autofocus: true),
                           const SizedBox(height: 10),
-                          _ageField(l),
                         ],
-                        const SizedBox(height: 10),
-                        _field(_location, l.location),
-                        const SizedBox(height: 10),
-                        calendarField(
-                          l,
-                          _calendar,
-                          widget.calendars,
-                          busy
+                        selectField(
+                          l.eventKind,
+                          _kind.index,
+                          [
+                            l.kindEvent,
+                            l.kindBirthday,
+                            if (medicationChoice) l.kindMedication,
+                          ],
+                          busy || history != null || syncFirst
                               ? null
-                              : (calendar) =>
-                                    setState(() => _calendar = calendar.href),
+                              : _switchKind,
+                          menuKey: _typeMenu,
+                          tooltip: medicationChoice && history == null
+                              ? withKeys(l.eventKind, 'Alt+T')
+                              : null,
                         ),
-                        const SizedBox(height: 8),
-                        CalendarToggleTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(l.allDay),
-                          value: _allDay,
-                          onChanged: busy ? null : _switchAllDay,
-                        ),
-                        _dateRow(
-                          _startDate,
-                          _startTime,
-                          l.startDate,
-                          l.startTime,
-                        ),
-                        const SizedBox(height: 10),
-                        _dateRow(_endDate, _endTime, l.endDate, l.endTime),
-                        if ((widget.initial.times.utc
-                                ? 'UTC'
-                                : widget.initial.times.tzid)
-                            case final zone? when !_allDay) ...[
-                          const SizedBox(height: 6),
+                        if (medication) ...[
+                          const SizedBox(height: 10),
+                          _calendarField(l),
+                          const SizedBox(height: 10),
+                          MedicationForm(
+                            key: _medicationForm,
+                            start: widget.initial.times.allDay
+                                ? dayOf(widget.initial.times.start)
+                                      .add(const Duration(hours: 7))
+                                : widget.initial.times.start,
+                            name: _title.text,
+                            zone: widget.zone,
+                            history: history,
+                            now: widget.medicationNow ?? DateTime.now(),
+                            enabled: !busy && !syncFirst,
+                            autofocus: true,
+                          ),
+                        ] else ...[
+                          if (_kind == EventKind.birthday) ...[
+                            const SizedBox(height: 10),
+                            _ageField(l),
+                          ],
+                          const SizedBox(height: 10),
+                          _field(_location, l.location),
+                          const SizedBox(height: 10),
+                          _calendarField(l),
+                          const SizedBox(height: 8),
+                          CalendarToggleTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(l.allDay),
+                            value: _allDay,
+                            onChanged: busy ? null : _switchAllDay,
+                          ),
+                          _dateRow(
+                            _startDate,
+                            _startTime,
+                            l.startDate,
+                            l.startTime,
+                          ),
+                          const SizedBox(height: 10),
+                          _dateRow(_endDate, _endTime, l.endDate, l.endTime),
+                          if ((widget.initial.times.utc
+                                  ? 'UTC'
+                                  : widget.initial.times.tzid)
+                              case final zone? when !_allDay) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              zone,
+                              style: const TextStyle(color: secondaryInk),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          _repeat.build(
+                            context,
+                            busy ? null : () => setState(() {}),
+                          ),
+                          const Divider(height: 26),
                           Text(
-                            zone,
-                            style: const TextStyle(color: secondaryInk),
+                            l.reminders,
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
+                          const SizedBox(height: 6),
+                          IgnorePointer(
+                            ignoring: busy,
+                            child: ReminderList(
+                              _alarms,
+                              allDay: _allDay,
+                              onChanged: (alarms) => setState(() {
+                                _alarms = alarms;
+                                _alarmsEdited = true;
+                              }),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _field(_notes, l.notes, lines: 3),
                         ],
-                        const SizedBox(height: 16),
-                        _repeat.build(
-                          context,
-                          busy ? null : () => setState(() {}),
-                        ),
-                        const Divider(height: 26),
-                        Text(
-                          l.reminders,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 6),
-                        IgnorePointer(
-                          ignoring: busy,
-                          child: ReminderList(
-                            _alarms,
-                            allDay: _allDay,
-                            onChanged: (alarms) => setState(() {
-                              _alarms = alarms;
-                              _alarmsEdited = true;
-                            }),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        _field(_notes, l.notes, lines: 3),
                         const SizedBox(height: 4),
                       ],
                     ),
@@ -574,10 +681,15 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
               if (error case final error?)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
-                  child: Text(switch (error) {
-                    String message => message,
-                    _ => eventWriteError(l, error),
-                  }, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    child: SingleChildScrollView(
+                      child: Text(switch (error) {
+                        String message => message,
+                        _ => eventWriteError(l, error),
+                      }, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
                 ),
               const SizedBox(height: 12),
               Wrap(
@@ -585,7 +697,22 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 runSpacing: 8,
                 children: [
-                  if (widget.delete case final delete?)
+                  if (medication && history != null && !history.state.ended)
+                    OutlinedButton.icon(
+                      onPressed: busy || syncFirst
+                          ? null
+                          : () => _run(
+                              () => widget.endMedication!(
+                                _medicationForm.currentState!.change(
+                                  history.calendar,
+                                  ended: true,
+                                ),
+                              ),
+                            ),
+                      icon: const Icon(Icons.stop_circle_outlined),
+                      label: Text(l.medicationEnd),
+                    )
+                  else if (widget.delete case final delete?)
                     OutlinedButton.icon(
                       onPressed: busy || syncFirst ? null : () => _run(delete),
                       icon: const Icon(Icons.delete_outline),
@@ -603,8 +730,13 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                       Tooltip(
                         message: 'Ctrl+Enter',
                         child: FilledButton(
-                          onPressed: busy || syncFirst ? null : _save,
-                          child: Text(l.done),
+                          focusNode: _saveFocus,
+                          onPressed: busy || syncFirst && !retryingPlan
+                              ? null
+                              : _save,
+                          child: Text(
+                            retryingPlan ? l.medicationRetry : l.done,
+                          ),
                         ),
                       ),
                     ],
@@ -613,10 +745,22 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
               ),
             ],
           ),
+          width: medication
+              ? scaledExtent(context, 590).clamp(720.0, 1000.0)
+              : 590,
         ),
       ),
     );
   }
+
+  Widget _calendarField(AppLocalizations l) => calendarField(
+    l,
+    _calendar,
+    widget.calendars,
+    busy || _kind == EventKind.medication && syncFirst
+        ? null
+        : (calendar) => setState(() => _calendar = calendar.href),
+  );
 
   Widget _ageField(AppLocalizations l) {
     final (valid, year) = _birthYear();

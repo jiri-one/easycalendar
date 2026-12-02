@@ -7,6 +7,7 @@ import 'calendar.dart';
 import 'calendar_time.dart';
 import 'calendar_zones.dart';
 import 'icalendar.dart';
+import 'medication_metadata.dart';
 
 enum EditScope { only, following, all }
 
@@ -109,6 +110,8 @@ class EventDraft {
     this.alarms = const [],
     this.kind = EventKind.event,
     this.birthYear,
+    this.medication,
+    this.dose,
   });
 
   final Uri calendar;
@@ -120,8 +123,14 @@ class EventDraft {
   final List<EventAlarm> alarms;
   final EventKind kind;
   final int? birthYear;
+  final MedicationState? medication;
+  final MedicationDetail? dose;
 
-  factory EventDraft.forEvent(CalendarEvent event, tz.Location zone) {
+  factory EventDraft.forEvent(
+    CalendarEvent event,
+    tz.Location zone, {
+    EventKind? kind,
+  }) {
     final source = event.source;
     return EventDraft(
       calendar: event.calendar.href,
@@ -136,7 +145,7 @@ class EventDraft {
                 const <IcalComponent>[])
           EventAlarm.existing(alarm),
       ],
-      kind: event.kind,
+      kind: kind ?? event.kind,
       birthYear: event.birthYear,
     );
   }
@@ -151,6 +160,8 @@ class EventDraft {
     alarms: alarms,
     kind: kind,
     birthYear: birthYear,
+    medication: medication,
+    dose: dose,
   );
 }
 

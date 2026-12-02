@@ -315,6 +315,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   bool _receivingFiles = false;
   EventIndex? _index;
   List<CalendarInfo> _calendars = [];
+  List<PendingMedicationWrite> _pendingMedicationWrites = [];
   bool _loading = true;
   bool _accountOpen = false;
   Future<void>? _runningSync;
@@ -437,7 +438,10 @@ class _CalendarRootState extends State<_CalendarRoot> {
 
   Future<void> _reload() async {
     final reload = ++_reloads;
-    final snapshot = await widget.cache.snapshot();
+    final (snapshot, pending) = await (
+      widget.cache.snapshot(),
+      widget.cache.pendingMedicationWrites(),
+    ).wait;
     final zone = widget.zone;
     final index = snapshot.resources.length > 50
         ? await EventIndex.buildInWorker(snapshot, zone)
@@ -447,6 +451,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       _installed = reload;
       setState(() {
         _calendars = snapshot.calendars;
+        _pendingMedicationWrites = pending;
         _index = index;
       });
     }
@@ -669,6 +674,21 @@ class _CalendarRootState extends State<_CalendarRoot> {
           ),
           remember: draft.calendar,
         ),
+        saveMedication: (change) => _write(
+          _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.saveMedication(change),
+          ),
+          remember: change.state.ended ? null : change.calendar,
+        ),
+        retryMedication: (id) => _write(
+          _service.write(
+            account,
+            widget.zone,
+            (writer) => writer.retryMedication(id),
+          ),
+        ),
         update: (source, patch, scope, overwrite) => _write(
           _service.write(
             account,
@@ -679,6 +699,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
         ),
       ),
       index: _index!,
+      pendingMedicationWrites: _pendingMedicationWrites,
       calendars: _calendars,
       sync: _sync,
       status: _status,
