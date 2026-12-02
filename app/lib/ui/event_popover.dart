@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calendar.dart';
+import '../core/calendar_time.dart';
 import '../core/medication_metadata.dart';
 import '../core/medication_plan.dart';
 import '../l10n/app_localizations.dart';
@@ -10,6 +11,8 @@ import 'medication_form.dart';
 import 'presentation.dart';
 
 typedef EventTap = void Function(BuildContext context, CalendarEvent event);
+
+const medicationTakenKeys = 'Alt+V';
 
 Future<T?> calendarPopover<T>(
   BuildContext anchor,
@@ -61,6 +64,8 @@ class EventDetails extends StatelessWidget {
     this.onDelete,
     this.keyboard = false,
     this.medication,
+    this.medicationNow,
+    this.onDoseTaken,
   });
 
   final CalendarEvent event;
@@ -71,6 +76,8 @@ class EventDetails extends StatelessWidget {
   // Opened from the keyboard, so Enter goes on to the editor.
   final bool keyboard;
   final MedicationState? medication;
+  final DateTime? medicationNow;
+  final ValueChanged<bool>? onDoseTaken;
 
   @override
   Widget build(BuildContext context) {
@@ -78,8 +85,26 @@ class EventDetails extends StatelessWidget {
     final l10n = dates.l10n;
     final editable = event.editable && onEdit != null;
     final delete = onDelete;
+    final plan = medication?.plan;
+    final now = medicationNow;
+    final canRecord =
+        event.editable &&
+        !event.cancelled &&
+        event.source != null &&
+        isMedicationDose(event.source!.master) &&
+        plan != null &&
+        now != null &&
+        !dayOf(wallIn(event.start, plan.zone))
+            .isAfter(dayOf(wallIn(now, plan.zone)));
+    final record = canRecord && onDoseTaken != null
+        ? () {
+            Navigator.pop(context);
+            onDoseTaken!(!event.doseTaken);
+          }
+        : null;
     return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyV, alt: true): ?record,
         if (editable && delete != null)
           const SingleActivator(LogicalKeyboardKey.delete): () {
             Navigator.pop(context);
@@ -102,7 +127,7 @@ class EventDetails extends StatelessWidget {
           onEdit!(event);
           return KeyEventResult.handled;
         },
-        child: _content(context, dates, l10n, editable),
+        child: _content(context, dates, l10n, editable, record),
       ),
     );
   }
@@ -112,9 +137,13 @@ class EventDetails extends StatelessWidget {
     Dates dates,
     AppLocalizations l10n,
     bool editable,
+    VoidCallback? record,
   ) {
     final master = event.source?.master;
     final dose = master == null ? null : MedicationDetail.read(master);
+    final recordLabel = event.doseTaken
+        ? l10n.medicationClearTaken
+        : l10n.medicationTaken;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(22, 16, 16, 20),
       child: Column(
@@ -141,6 +170,8 @@ class EventDetails extends StatelessWidget {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           const SizedBox(height: 14),
+          if (event.doseTaken)
+            _Detail(Icons.check, l10n.medicationTaken, _takenStatus(dates)),
           if (event.kind == EventKind.birthday)
             _Detail(
               Icons.cake_outlined,
@@ -227,6 +258,15 @@ class EventDetails extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
+                if (record != null)
+                  Tooltip(
+                    message: withKeys(recordLabel, medicationTakenKeys),
+                    child: OutlinedButton.icon(
+                      onPressed: record,
+                      icon: Icon(event.doseTaken ? Icons.undo : Icons.check),
+                      label: Text(recordLabel),
+                    ),
+                  ),
                 if (editable)
                   Tooltip(
                     message: 'Enter',
@@ -259,6 +299,19 @@ class EventDetails extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  String _takenStatus(Dates dates) {
+    final at = event.doseTakenAt;
+    final zone = medication?.plan.zone;
+    if (at == null || zone == null) return dates.l10n.medicationTaken;
+    final wall = wallIn(at, zone);
+    final day = dayOf(wall);
+    final current = dayOf(wallIn(medicationNow ?? DateTime.now(), zone));
+    final label = day == current
+        ? dates.l10n.medicationTakenToday
+        : dates.relative(day, current);
+    return dates.l10n.medicationTakenAt(label, dates.time(wall));
   }
 }
 

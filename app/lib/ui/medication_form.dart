@@ -281,10 +281,12 @@ class MedicationFormState extends State<MedicationForm> {
       _packs.map((pack) => pack.continuesPreviousPack),
     );
     String summary;
+    MedicationDoseOverview? records;
     var lastUsed = -1;
     ({int pack, int hundredths})? stock;
     DateTime? cutoff;
     try {
+      records = _history?.doseOverview(widget.now);
       cutoff = _cutoff();
       final usage = _usage(cutoff);
       for (final pack in usage.units.keys) {
@@ -423,6 +425,29 @@ class MedicationFormState extends State<MedicationForm> {
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                         Text(summary),
+                        if (records case final overview?) ...[
+                          for (final MapEntry(key: pack, value: count)
+                              in overview.packs.entries)
+                            Text(
+                              l.medicationTakenCount(
+                                l.medicationPack(pack + 1),
+                                count.taken,
+                                count.due,
+                              ),
+                            ),
+                          if (overview.missing.isNotEmpty) ...[
+                            Text(
+                              l.medicationMissingRecords,
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            for (final event in overview.missing)
+                              Text(
+                                '${_texts.moment(event.start)} · ${event.title}',
+                              ),
+                            if (overview.more > 0)
+                              Text(l.medicationMoreMissing(overview.more)),
+                          ],
+                        ],
                       ],
                     ),
                   ),

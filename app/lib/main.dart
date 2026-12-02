@@ -751,6 +751,23 @@ class _CalendarRootState extends State<_CalendarRoot> {
             (writer) => writer.retryMedication(id),
           ),
         ),
+        setDoseTaken: (source, taken) async {
+          final undo = await _write(
+            _service.write(
+              account,
+              widget.zone,
+              (writer) => writer.setMedicationDoseTaken(source, taken),
+            ),
+          );
+          if (undo == null) return null;
+          return () => _write(
+            _service.write(
+              account,
+              widget.zone,
+              (writer) => writer.undoMedicationDose(undo),
+            ),
+          );
+        },
         update: (source, patch, scope, overwrite) => _write(
           _service.write(
             account,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show AsyncCallback;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 
@@ -40,6 +41,7 @@ class CalendarEditing {
     this.lastCalendar,
     this.saveMedication,
     this.retryMedication,
+    this.setDoseTaken,
   });
 
   final Future<void> Function(EventDraft) create;
@@ -49,6 +51,7 @@ class CalendarEditing {
   final Uri? lastCalendar;
   final Future<void> Function(MedicationChange)? saveMedication;
   final Future<void> Function(String)? retryMedication;
+  final Future<AsyncCallback?> Function(EventSource, bool)? setDoseTaken;
 
   List<EventAlarm> alarmsFor(bool allDay) => allDay ? defaults.$2 : defaults.$1;
 }
@@ -247,6 +250,9 @@ class CalendarScreenState extends State<CalendarScreen> {
   bool _windowTruncated = false;
   final _createButton = GlobalKey();
   final _pendingChanges = <_PendingChange>[];
+  ({AsyncCallback change, bool taken, int order})? _doseUndo;
+  var _undoOrder = 0;
+  var _doseWriting = false;
   final _commits = <Future<bool>>{};
   String? _operationError;
   String? _retryingMedication;
@@ -599,7 +605,50 @@ class CalendarScreenState extends State<CalendarScreen> {
     final pending = _pendingChanges
         .where((change) => !change.saving)
         .lastOrNull;
-    if (pending != null) _undo(pending);
+    final dose = _doseUndo;
+    if (dose != null && (pending == null || dose.order > pending.order)) {
+      unawaited(_undoDose());
+    } else if (pending != null) {
+      _undo(pending);
+    }
+  }
+
+  Future<void> _recordDose(CalendarEvent event, bool taken) async {
+    if (_doseWriting) return;
+    final order = ++_undoOrder;
+    await _runDoseWrite(() async {
+      final change = await widget.editing!.setDoseTaken!(event.source!, taken);
+      if (mounted && change != null) {
+        setState(
+          () => _doseUndo = (change: change, taken: taken, order: order),
+        );
+      }
+    });
+  }
+
+  Future<void> _undoDose() async {
+    final dose = _doseUndo;
+    if (_doseWriting || dose == null) return;
+    setState(() => _doseUndo = null);
+    await _runDoseWrite(dose.change);
+  }
+
+  Future<void> _runDoseWrite(Future<void> Function() write) async {
+    setState(() {
+      _doseWriting = true;
+      _operationError = null;
+    });
+    try {
+      await write();
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _doseWriting = false);
+    }
   }
 
   // Only the keyboard moves the focus into an event, so a click leaves the popover unfocused.
@@ -644,6 +693,10 @@ class CalendarScreenState extends State<CalendarScreen> {
               : (event) => unawaited(_delete(event)),
           keyboard: keyboard ?? _focusedWithin(anchor),
           medication: _medicationDetails(event),
+          medicationNow: widget.now(),
+          onDoseTaken: widget.editing?.setDoseTaken == null || _doseWriting
+              ? null
+              : (taken) => unawaited(_recordDose(event, taken)),
         ),
         location: location,
         width: event.kind == EventKind.medication
@@ -1504,6 +1557,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   }
 
   void _stageChange(_PendingChange pending) {
+    pending.order = ++_undoOrder;
     pending.timer = Timer(
       const Duration(seconds: 6),
       () => unawaited(_commitChange(pending)),
@@ -1704,6 +1758,8 @@ class CalendarScreenState extends State<CalendarScreen> {
         (l.medicationSummary, 'Alt+S'),
         (l.medicationRecovery, 'Alt+P, Enter'),
       ],
+      if (widget.editing?.setDoseTaken != null)
+        (l.medicationTakenShortcut, medicationTakenKeys),
       (l.close, 'Ctrl+Q / Ctrl+W'),
       (l.search, 'Ctrl+F'),
       (l.goToDate, 'Ctrl+G'),
@@ -1911,26 +1967,17 @@ class CalendarScreenState extends State<CalendarScreen> {
       },
   };
 
-  Widget _undoBar(_PendingChange pending, Dates dates) => Container(
+  Widget _undoBar(String message, Dates dates, VoidCallback? undo) => Container(
     color: ink,
     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text(
-          pending.medication?.deleteWhole == true
-              ? dates.l10n.medicationDeletePending
-              : pending.medication != null
-              ? dates.l10n.medicationEndPending
-              : pending.patch == null
-              ? dates.l10n.eventDeleted
-              : dates.l10n.eventMovePending,
-          style: const TextStyle(color: Colors.white),
-        ),
+        Text(message, style: const TextStyle(color: Colors.white)),
         const SizedBox(width: 8),
         TextButton(
           style: TextButton.styleFrom(foregroundColor: Colors.white),
-          onPressed: () => _undo(pending),
+          onPressed: undo,
           child: Text(dates.l10n.undo),
         ),
         if (widget.editing != null)
@@ -2127,7 +2174,24 @@ class CalendarScreenState extends State<CalendarScreen> {
                 ),
               ),
               for (final pending in _pendingChanges)
-                if (!pending.saving) _undoBar(pending, dates),
+                if (!pending.saving)
+                  _undoBar(
+                    pending.medication?.deleteWhole == true
+                        ? l.medicationDeletePending
+                        : pending.medication != null
+                        ? l.medicationEndPending
+                        : pending.patch == null
+                        ? l.eventDeleted
+                        : l.eventMovePending,
+                    dates,
+                    () => _undo(pending),
+                  ),
+              if (_doseUndo case final dose?)
+                _undoBar(
+                  dose.taken ? l.medicationTaken : l.medicationTakenCleared,
+                  dates,
+                  _doseWriting ? null : () => unawaited(_undoDose()),
+                ),
             ],
           ),
         ),
@@ -3068,6 +3132,7 @@ class _PendingChange {
   final Future<void> Function()? decline;
   final MedicationChange? medication;
   late final Timer timer;
+  late final int order;
   bool saving = false;
 
   bool covers(CalendarEvent event) {

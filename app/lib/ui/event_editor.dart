@@ -9,6 +9,7 @@ import '../core/calendar_time.dart';
 import '../core/event_edit.dart';
 import '../core/icalendar.dart';
 import '../core/medication_edit.dart';
+import '../core/medication_metadata.dart';
 import '../core/medication_plan.dart';
 import '../core/medication_text.dart';
 import '../data/account_service.dart';
@@ -49,6 +50,14 @@ String eventWriteError(AppLocalizations l, Object error) => switch (error) {
   CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
+  TakenDoseAtCutoff() => MedicationText(
+    l.localeName,
+    l.localeName,
+  ).takenCutoff(error),
+  MedicationDoseProblem() => MedicationText(
+    l.localeName,
+    l.localeName,
+  ).doseProblem(error),
   MedicationProblem() => medicationProblemMessage(l.localeName, error),
   _ => l.storageError,
 };
