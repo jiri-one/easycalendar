@@ -76,6 +76,7 @@ MedicationChange medicationChange(
       packNote: (pack, end) => czech
           ? '$pack. balení končí ${end.day}. ${end.month}. v ${end.hour}:00'
           : 'Pack $pack ends $end',
+      doseChangeNote: (at, dose) => 'From $at, $dose ${plan.unit} per dose',
       splitNote: (units, unit) => '$units $unit from the next pack',
       unitLabel: (_) => plan.unit,
       callTitle: (subject) => 'Call for the next pack: $subject',

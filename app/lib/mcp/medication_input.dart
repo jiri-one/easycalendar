@@ -58,7 +58,13 @@ MedicationPlan medicationPlanInput(
     MedicationProblem.firstDose,
   );
   if (start.second != 0) throw MedicationProblem.firstDose;
-  final packs = input['packs'] as List;
+  final packs = [
+    for (final pack in input['packs'] as List)
+      _pack((pack as Map).cast<String, Object?>()),
+  ];
+  if (packs.firstOrNull?.continuesPreviousPack == true) {
+    throw MedicationProblem.firstPackContinuation;
+  }
   final skips = (input['skips'] as List?)?.cast<String>() ?? const [];
   final call = (input['callReminder'] as Map?)?.cast<String, Object?>();
   final callEnabled = call?['enabled'] != false;
@@ -73,9 +79,7 @@ MedicationPlan medicationPlanInput(
     unitPreset: unitPreset,
     start: start,
     zone: zone,
-    packs: [
-      for (final pack in packs) _pack((pack as Map).cast<String, Object?>()),
-    ],
+    packs: packs,
     skips: {for (final day in skips) _skip(day)}.toList()..sort(),
     person: (input['person'] as String? ?? '').trim(),
     doctor: (input['doctor'] as String? ?? '').trim(),
@@ -96,6 +100,7 @@ MedicationPack _pack(Json input) {
     [for (final time in times) _minutes(time, MedicationProblem.times)],
     weekdays: days == null ? const [] : (days.toList()..sort()),
     notes: (input['notes'] as String? ?? '').trim(),
+    continuesPreviousPack: input['continuesPreviousPack'] as bool? ?? false,
   );
 }
 
@@ -139,6 +144,7 @@ DateTime medicationCutoff(String? input, tz.Location zone, DateTime now) {
 }
 
 String _iso(DateTime wall) => wall.toIso8601String().substring(0, 19);
+String? _isoOrNull(DateTime? wall) => wall == null ? null : _iso(wall);
 String _clock(int minutes) =>
     '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
 
@@ -163,6 +169,7 @@ Json medicationPlanJson(MedicationPlan plan, Uri calendar) => {
         'times': pack.times.map(_clock).toList(),
         if (pack.weekdays.isNotEmpty) 'weekdays': pack.weekdays,
         'notes': pack.notes,
+        if (pack.continuesPreviousPack) 'continuesPreviousPack': true,
       },
   ],
   'doseReminder': plan.doseAlarm,
@@ -179,32 +186,37 @@ Json medicationSummaryJson(
   MedicationText text, {
   ({int pack, int hundredths})? stock,
 }) {
-  final packs = medicationDosesByPack(schedule);
+  final dosesByEntry = medicationDosesByPack(schedule);
+  final packNumbers = plan.packNumbers;
+  final grouped = plan.hasDoseChanges;
   return {
     'text': text.summary(plan, schedule),
     'packs': [
-      for (final MapEntry(key: pack, value: doses) in packs.entries)
-        {
-          'pack': pack + 1,
-          'firstDose': _iso(doses.first.at),
-          'lastDose': _iso(doses.last.at),
-          'doseCount': doses.length,
-          'unitsPerDose': plan.packs[pack].perDose,
-          'unit': text.unitLabel(plan, plan.packs[pack].perDose),
-        },
+      for (final (entry, pack) in plan.packs.indexed)
+        if (grouped || dosesByEntry.containsKey(entry))
+          {
+            'pack': packNumbers[entry] + 1,
+            if (grouped) 'entry': entry + 1,
+            if (grouped) 'continuesPreviousPack': pack.continuesPreviousPack,
+            'firstDose': _isoOrNull(dosesByEntry[entry]?.first.at),
+            'lastDose': _isoOrNull(dosesByEntry[entry]?.last.at),
+            'doseCount': dosesByEntry[entry]?.length ?? 0,
+            'unitsPerDose': pack.perDose,
+            'unit': text.unitLabel(plan, pack.perDose),
+          },
     ],
     'splitDoses': [
       for (final dose in schedule.doses)
-        if (dose.fromNext > 0)
+        if (dose.fromNextPack(packNumbers) case final next when next > 0)
           {
             'at': _iso(dose.at),
-            'pack': dose.pack + 1,
+            'pack': packNumbers[dose.pack] + 1,
             'units': dose.units,
-            'fromNextPack': dose.fromNext,
+            'fromNextPack': next,
           },
     ],
-    'lastDose': schedule.last == null ? null : _iso(schedule.last!),
-    'call': schedule.call == null ? null : _iso(schedule.call!),
+    'lastDose': _isoOrNull(schedule.last),
+    'call': _isoOrNull(schedule.call),
     'remainder': schedule.remainder,
     'callBeforeCutoff': schedule.callBeforeCutoff,
     'callAdjusted': schedule.callAdjusted,

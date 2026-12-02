@@ -39,6 +39,45 @@ void main() {
     'callReminder': {'enabled': true, 'workingDays': 0, 'time': '09:15'},
   };
 
+  test(
+    'save input round-trips dose changes and refuses a continuing first entry',
+    () {
+      const first = {
+        'units': 50,
+        'unitsPerDose': 2,
+        'times': ['07:00'],
+      };
+      const second = {
+        'units': 50,
+        'unitsPerDose': 1,
+        'times': ['19:00'],
+        'weekdays': [5],
+        'continuesPreviousPack': true,
+      };
+      final plan = medicationPlanInput({
+        ...input,
+        'packs': [first, second],
+      }, tz.UTC);
+      final encoded = medicationPlanJson(plan, calendar);
+      final entries = (encoded['packs'] as List).cast<Map>();
+      expect(entries.first.containsKey('continuesPreviousPack'), false);
+      expect(entries.last['continuesPreviousPack'], true);
+      expect(plan.packs.last.weekdays, [5]);
+      expect(plan.packNumbers, [0, 0]);
+      expect(
+        medicationPlanJson(medicationPlanInput(encoded, tz.UTC), calendar),
+        encoded,
+      );
+      expect(
+        () => medicationPlanInput({
+          ...input,
+          'packs': [second],
+        }, tz.UTC),
+        throwsA(MedicationProblem.firstPackContinuation),
+      );
+    },
+  );
+
   test('round-trips skips, time zone, weekday/decimal packs, contacts and unit choices', () {
     final plan = medicationPlanInput(input, tz.UTC);
     expect(plan.name, 'Imunor');

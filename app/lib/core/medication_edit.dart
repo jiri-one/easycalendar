@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
@@ -143,7 +144,13 @@ class MedicationHistory {
       final dose = details[event.source!.resource.href]!;
       final next = medicationHundredths(dose.fromNext);
       consume(dose.pack, medicationHundredths(dose.units) - next);
-      if (next > 0) consume(dose.pack + 1, next);
+      if (dose.laterUnits.isNotEmpty) {
+        for (final (offset, units) in dose.laterUnits.indexed) {
+          if (units > 0) consume(dose.pack + 1 + offset, units);
+        }
+      } else if (next > 0) {
+        consume(dose.pack + 1, next);
+      }
       final at = wallIn(event.start, zone);
       if (last == null || at.isAfter(last)) last = at;
     }
@@ -206,7 +213,7 @@ class MedicationChange {
       stock: [
         for (final item in history?.state.stock ?? const <MedicationStock>[])
           if (cutoff == null || !item.at.isAfter(cutoff)) item,
-        ?preview.adjustment,
+        ...preview.adjustments,
       ],
     );
     return MedicationChange(
@@ -219,6 +226,7 @@ class MedicationChange {
         schedule,
         calendar,
         packNote: text.packEnd,
+        doseChangeNote: (at, dose) => text.doseChange(plan, at, dose),
         splitNote: text.split,
         unitLabel: (count) => text.unitLabel(plan, count),
         callTitle: text.callTitle,
@@ -257,7 +265,8 @@ class MedicationChange {
 
 typedef MedicationPreview = ({
   MedicationSchedule schedule,
-  MedicationStock? adjustment,
+  List<MedicationStock> adjustments,
+  ({int pack, int hundredths})? stock,
 });
 
 MedicationPreview previewMedication(
@@ -267,30 +276,52 @@ MedicationPreview previewMedication(
   DateTime? cutoff,
   num? remainingUnits,
 }) {
-  MedicationStock? adjustment;
+  final adjustments = <MedicationStock>[];
+  ({int pack, int hundredths})? stock;
   if (remainingUnits != null) {
-    final stock = medicationStockAt(plan, usage);
-    if (stock == null ||
-        cutoff == null ||
-        !validMedicationQuantity(remainingUnits, allowZero: true)) {
+    // The count replaces entry usage, which would hide history that no longer fits.
+    validateMedicationUsage(plan, usage);
+    stock = medicationStockAt(plan, usage);
+    if (stock == null || cutoff == null) {
       throw MedicationProblem.stock;
     }
-    final delta = stock.hundredths - medicationHundredths(remainingUnits);
-    if (delta != 0) {
-      adjustment = (at: cutoff, pack: stock.pack, hundredths: delta);
-      final consumed = medicationHundredths(usage.units[stock.pack] ?? 0);
-      usage = MedicationUsage(
-        units: {
-          ...usage.units,
-          stock.pack: medicationQuantity(consumed + delta),
-        },
-        last: usage.last,
-      );
+    final entries = [
+      for (final (index, pack) in plan.packNumbers.indexed)
+        if (pack == stock.pack) index,
+    ];
+    final grouped = entries.length > 1;
+    final capacity = grouped
+        ? entries.fold(
+            0,
+            (total, index) =>
+                total + medicationHundredths(plan.packs[index].units),
+          )
+        : 1000000;
+    if (!validMedicationQuantity(
+      remainingUnits,
+      allowZero: true,
+      maximum: medicationQuantity(capacity),
+    )) {
+      throw grouped ? MedicationProblem.stockCapacity : MedicationProblem.stock;
     }
+    var balance = medicationHundredths(remainingUnits);
+    stock = (pack: stock.pack, hundredths: balance);
+    final used = {...usage.units};
+    for (final index in entries.reversed) {
+      final units = medicationHundredths(plan.packs[index].units);
+      final available = grouped ? min(units, balance) : balance;
+      balance -= available;
+      final delta = medicationEntryBalance(plan, usage, index) - available;
+      if (delta == 0) continue;
+      adjustments.add((at: cutoff, pack: index, hundredths: delta));
+      used[index] = medicationQuantity(units - available);
+    }
+    usage = MedicationUsage(units: used, last: usage.last);
   }
   return (
     schedule: scheduleMedication(plan, cutoff: cutoff, now: now, usage: usage),
-    adjustment: adjustment,
+    adjustments: adjustments,
+    stock: stock ?? medicationStockAt(plan, usage),
   );
 }
 
@@ -313,6 +344,7 @@ List<EventDraft> medicationDrafts(
   MedicationSchedule schedule,
   Uri calendar, {
   required String Function(int, DateTime) packNote,
+  required String Function(DateTime, num) doseChangeNote,
   required String Function(num, String) splitNote,
   required String Function(num) unitLabel,
   required String Function(String) callTitle,
@@ -320,8 +352,21 @@ List<EventDraft> medicationDrafts(
   required String Function(String) phoneNote,
 }) {
   final plan = state.plan;
-  final lastByPack = {for (final dose in schedule.doses) dose.pack: dose.at};
-  final lanes = <(int, int, int, num, num), List<MedicationDose>>{};
+  final grouped = plan.hasDoseChanges;
+  final packNumbers = plan.packNumbers;
+  final byEntry = medicationDosesByPack(schedule);
+  final lastByPack = {
+    for (final dose in schedule.doses) packNumbers[dose.pack]: dose.at,
+  };
+  final nextInPack = <int, int>{};
+  int? previous;
+  for (final entry in byEntry.keys) {
+    if (previous != null && packNumbers[previous] == packNumbers[entry]) {
+      nextInPack[previous] = entry;
+    }
+    previous = entry;
+  }
+  final lanes = <(int, int, int, num, num, String), List<MedicationDose>>{};
   for (final dose in schedule.doses) {
     final day = plan.packs[dose.pack].weekdays.isEmpty ? 0 : dose.at.weekday;
     final time = dose.at.hour * 60 + dose.at.minute;
@@ -332,12 +377,14 @@ List<EventDraft> medicationDrafts(
           time,
           dose.units,
           dose.fromNext,
+          dose.laterUnits.join(','),
         ), () => [])
         .add(dose);
   }
 
   final drafts = <EventDraft>[];
-  for (final MapEntry(key: (_, day, _, _, _), value: lane) in lanes.entries) {
+  for (final MapEntry(key: (_, day, _, _, _, _), value: lane)
+      in lanes.entries) {
     final interval = day == 0 ? 1 : 7;
     final frequency = day == 0 ? 'DAILY' : 'WEEKLY';
     var first = 0;
@@ -348,7 +395,9 @@ List<EventDraft> medicationDrafts(
       }
       final dose = lane[first];
       final pack = plan.packs[dose.pack];
-      final end = lastByPack[dose.pack]!;
+      final physicalPack = packNumbers[dose.pack];
+      final end = lastByPack[physicalPack]!;
+      final fromNextPack = dose.fromNextPack(packNumbers);
       final count = index - first;
       final unit = unitLabel(dose.units);
       drafts.add(
@@ -359,9 +408,15 @@ List<EventDraft> medicationDrafts(
             '${plan.name} ${medicationQuantityText(dose.units)} $unit',
           ),
           notes: [
-            packNote(dose.pack + 1, end),
-            if (dose.fromNext > 0)
-              splitNote(dose.fromNext, unitLabel(dose.fromNext)),
+            if (nextInPack[dose.pack] case final next?)
+              doseChangeNote(
+                byEntry[next]!.first.at,
+                byEntry[next]!.first.units,
+              )
+            else
+              packNote(physicalPack + 1, end),
+            if (fromNextPack > 0)
+              splitNote(fromNextPack, unitLabel(fromNextPack)),
             if (pack.notes.isNotEmpty) pack.notes,
           ].join('\n'),
           rule: count == 1 ? null : 'FREQ=$frequency;COUNT=$count',
@@ -374,6 +429,8 @@ List<EventDraft> medicationDrafts(
             unit,
             end,
             fromNext: dose.fromNext,
+            physicalPack: grouped ? physicalPack : null,
+            laterUnits: dose.laterUnits,
           ),
         ),
       );

@@ -294,6 +294,9 @@
     }
   },
   "medicationPackUnits": "Units in the pack",
+  "medicationContinuePack": "Use the same pack as above",
+  "medicationContinuationUnits": "Units taken from this pack",
+  "medicationRemoveDoseChange": "Remove dose change",
   "medicationDoseUnits": "Units per dose",
   "medicationFrequency": "Dose schedule",
   "medicationDaily": "Every day",
@@ -301,6 +304,7 @@
   "medicationDoseTimes": "Dose times, separated by commas",
   "medicationDoseTime": "Dose time",
   "medicationDoseNotes": "Pack notes",
+  "medicationDoseChangeNotes": "Dose change notes",
   "medicationDoseAlarm": "Remind at dose time",
   "medicationCallAlarm": "Remind me to call for the next pack",
   "medicationLead": "Working days before supply ends",

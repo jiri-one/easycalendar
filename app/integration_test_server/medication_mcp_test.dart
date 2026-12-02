@@ -29,6 +29,183 @@ void main() {
   setUpAll(zones.initializeTimeZones);
 
   test(
+    'one physical box keeps both dosing entries, counted stock and undo',
+    () async {
+      final proxy = await DavTestProxy.start();
+      final (profile, mcp, calendar) = await _session(proxy);
+      final cache = await CalendarCache.open(profile.database);
+      await cache.setPreferences({'language': 'cs', 'dateFormats': 'language'});
+      await cache.close();
+      const start = '2026-12-02T18:00:00Z';
+      const cutoff = '2026-12-06T09:00';
+      const times = ['07:00', '12:00', '19:00'];
+      const first = {'units': 50, 'unitsPerDose': 2, 'times': times};
+      const second = {'units': 50, 'unitsPerDose': 1, 'times': times};
+      const continuation = {...second, 'continuesPreviousPack': true};
+      final common = {
+        'name': 'Isoprinosin',
+        'unitPreset': 'tbl',
+        'calendar': calendar.toString(),
+        'start': '2026-12-02T19:00',
+        'timeZone': 'Europe/Prague',
+        'callReminder': {'enabled': true, 'workingDays': 4, 'time': '08:00'},
+      };
+      final grouped = {
+        ...common,
+        'packs': [first, continuation],
+      };
+      final rejected = await mcp.call(planSave, {
+        'plan': {
+          ...common,
+          'packs': [continuation],
+        },
+        'dryRun': true,
+      }, 'invalid_input');
+      expect(rejected['fieldProblem'], 'firstPackContinuation');
+      final created = await mcp.call(planSave, {
+        'planId': 'one-box-reference',
+        'plan': grouped,
+        'effectiveAt': start,
+      });
+      final summary = map(created['summary']);
+      final packs = maps(summary['packs']);
+      expect(
+        packs.map(
+          (entry) => (entry['entry'], entry['pack'], entry['doseCount']),
+        ),
+        [(1, 1, 25), (2, 1, 50)],
+      );
+      expect(packs.last['firstDose'], '2026-12-11T07:00:00');
+      expect(summary['lastDose'], '2026-12-27T12:00:00');
+      expect(summary['call'], '2026-12-18T08:00:00');
+      expect(summary['splitDoses'], isEmpty);
+      expect(summary['stock'], {'pack': 1, 'remainingUnits': 100});
+      expect(summary['text'], contains('Změna dávkování v balení 1'));
+      final events = await mcp.call('event_list', {
+        'calendar': calendar.toString(),
+        'from': '2026-12-02',
+        'until': '2026-12-28',
+      });
+      final titles = maps(events['events']).map((event) => event['title']);
+      expect(
+        titles.where((title) => title == 'Isoprinosin 2 tbl'),
+        hasLength(25),
+      );
+      expect(
+        titles.where((title) => title == 'Isoprinosin 1 tbl'),
+        hasLength(50),
+      );
+      final hrefs = (created['hrefs'] as List).cast<String>();
+      final raw = await _raw(mcp, hrefs);
+      final descriptions = _notes(raw.values);
+      expect(descriptions['Isoprinosin 2 tbl'], {
+        'Od pá 11. 12. 2026 07:00 1 tbl na dávku',
+      });
+      expect(descriptions['Isoprinosin 1 tbl'], {
+        '1. balení končí ne 27. 12. 2026 12:00',
+      });
+      expect(descriptions['Zavolat o další balení: Isoprinosin'], {
+        'Poslední dávka ne 27. 12. 2026 12:00',
+      });
+      final loaded = await mcp.call(planGet, {
+        'href': hrefs.first,
+        'at': cutoff,
+      });
+      expect(map(loaded['summary'])['stock'], {
+        'pack': 1,
+        'remainingUnits': 78,
+      });
+      final saveInput = map(loaded['saveInput']);
+      expect(
+        maps(map(saveInput['plan'])['packs']).last['continuesPreviousPack'],
+        true,
+      );
+      final changed = await mcp.call(planSave, {
+        ...saveInput,
+        'effectiveAt': cutoff,
+        'remainingUnits': 40,
+      });
+      final afterChange = map(changed['summary']);
+      expect(afterChange['stock'], {'pack': 1, 'remainingUnits': 40});
+      expect(maps(afterChange['packs']).map((entry) => entry['doseCount']), [
+        0,
+        40,
+      ]);
+      expect(
+        maps(afterChange['packs']).last['firstDose'],
+        '2026-12-06T12:00:00',
+      );
+      expect(afterChange['lastDose'], '2026-12-19T12:00:00');
+      final changedNotes = _notes(
+        (await _raw(mcp, (changed['hrefs'] as List).cast<String>())).values,
+      );
+      expect(changedNotes['Isoprinosin 1 tbl'], {
+        '1. balení končí so 19. 12. 2026 12:00',
+      });
+      final adjusted = await mcp.call(planGet, {
+        'planId': created['planId'],
+        'at': cutoff,
+      });
+      expect(map(adjusted['summary'])['stock'], afterChange['stock']);
+      await undo(mcp, changed);
+      expect(await _raw(mcp, hrefs), raw);
+      final ended = await mcp.call(planEnd, {
+        'planId': created['planId'],
+        'expectedRevision': 1,
+        'effectiveAt': cutoff,
+      });
+      expect(
+        (await mcp.call(planGet, {'planId': created['planId']}))['ended'],
+        true,
+      );
+      await undo(mcp, ended);
+      expect(await _raw(mcp, hrefs), raw);
+      await undo(mcp, created);
+      await mcp.call(planGet, {'planId': created['planId']}, 'not_found');
+
+      final original = await mcp.call(planSave, {
+        'planId': 'reference-two-boxes',
+        'plan': {
+          ...common,
+          'packs': [first, second],
+        },
+        'effectiveAt': start,
+      });
+      final oldHrefs = (original['hrefs'] as List).cast<String>();
+      final originalRaw = await _raw(mcp, oldHrefs);
+      final converted = await mcp.call(planSave, {
+        'planId': original['planId'],
+        'expectedRevision': 1,
+        'plan': grouped,
+        'effectiveAt': cutoff,
+      });
+      expect(converted['revision'], 2);
+      final convertedSummary = map(converted['summary']);
+      expect(
+        maps(convertedSummary['packs'])
+            .map((entry) => (entry['pack'], entry['doseCount'])),
+        [(1, 14), (1, 50)],
+      );
+      expect(convertedSummary['stock'], {'pack': 1, 'remainingUnits': 78});
+      final convertedNotes = _notes(
+        (await _raw(mcp, (converted['hrefs'] as List).cast<String>())).values,
+      );
+      expect(convertedNotes['Isoprinosin 2 tbl'], {
+        '1. balení končí čt 10. 12. 2026 19:00',
+        'Od pá 11. 12. 2026 07:00 1 tbl na dávku',
+      });
+      expect(convertedNotes['Isoprinosin 1 tbl'], {
+        '1. balení končí ne 27. 12. 2026 12:00',
+      });
+      await undo(mcp, converted);
+      expect(await _raw(mcp, oldHrefs), originalRaw);
+      await undo(mcp, original);
+      await mcp.call(planGet, {'planId': original['planId']}, 'not_found');
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
     'planner round-trips both form reference plans and undoes every operation',
     () async {
       final proxy = await DavTestProxy.start();
@@ -465,6 +642,20 @@ Future<(McpProfile, McpProcess, Uri)> _session(DavTestProxy proxy) async {
     expect(deleted.statusCode, 204);
   });
   return (profile, mcp, calendar);
+}
+
+Map<String, Set<String>> _notes(Iterable<String> resources) {
+  final notes = <String, Set<String>>{};
+  for (final content in resources) {
+    for (final event in IcalDocument.parse(
+      content,
+    ).calendars.single.components('VEVENT')) {
+      notes
+          .putIfAbsent(event.property('SUMMARY')!.text, () => {})
+          .add(event.property('DESCRIPTION')!.text);
+    }
+  }
+  return notes;
 }
 
 Future<Map<String, String>> _raw(McpProcess mcp, List<String> hrefs) async => {

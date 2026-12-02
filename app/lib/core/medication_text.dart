@@ -62,6 +62,19 @@ class MedicationText {
       ? '$pack. balení končí ${moment(at)}'
       : 'Pack $pack ends ${moment(at)}';
 
+  String packLabel(int pack, {required bool doseChange}) => doseChange
+      ? (_czech
+            ? 'Změna dávkování v balení $pack'
+            : 'Dose change in pack $pack')
+      : (_czech ? '$pack. balení' : 'Pack $pack');
+
+  String doseChange(MedicationPlan plan, DateTime at, num dose) {
+    final amount = '${medicationQuantityText(dose)} ${unitLabel(plan, dose)}';
+    return _czech
+        ? 'Od ${moment(at)} $amount na dávku'
+        : 'From ${moment(at)}, $amount per dose';
+  }
+
   String split(num amount, String unit) {
     final quantity = medicationQuantityText(amount);
     return _czech
@@ -80,6 +93,7 @@ class MedicationText {
 
   String summary(MedicationPlan plan, MedicationSchedule schedule) {
     final groups = medicationDosesByPack(schedule);
+    final packNumbers = plan.packNumbers;
     return [
       plan.forPerson(plan.name),
       if (schedule.doses.isEmpty)
@@ -87,7 +101,7 @@ class MedicationText {
             ? 'Od tohoto času nezbývají žádné dávky.'
             : 'No remaining doses from this time.',
       for (final MapEntry(key: pack, value: doses) in groups.entries)
-        ..._packSummary(plan, pack, doses),
+        ..._packSummary(plan, pack, doses, packNumbers),
       if (schedule.remainder > 0) _remainder(plan, schedule),
       if (schedule.call case final call?)
         '${callTitle(plan.callSubject)} • ${moment(call)}'
@@ -115,10 +129,17 @@ class MedicationText {
     MedicationPlan plan,
     int pack,
     List<MedicationDose> doses,
+    List<int> packNumbers,
   ) sync* {
-    final size = plan.packs[pack].perDose;
+    final entry = plan.packs[pack];
+    final size = entry.perDose;
+    final number = packNumbers[pack] + 1;
+    final label = packLabel(number, doseChange: entry.continuesPreviousPack);
     final full = doses.where((dose) => dose.units == size).toList();
-    if (full.isEmpty) return;
+    if (full.isEmpty) {
+      if (entry.continuesPreviousPack) yield label;
+      return;
+    }
     final first = moment(full.first.at);
     final range = full.length == 1 ? first : '$first – ${moment(full.last.at)}';
     final count = full.length;
@@ -130,12 +151,14 @@ class MedicationText {
       few: '$count dávky',
       other: _czech ? '$count dávek' : '$count doses',
     );
-    final number = pack + 1;
     yield _czech
-        ? '$number. balení • $range • $countText • $quantity na dávku'
-        : 'Pack $number • $range • $countText of $quantity';
-    for (final dose in full.where((dose) => dose.fromNext > 0)) {
-      yield '${moment(dose.at)} • ${split(dose.fromNext, unitLabel(plan, dose.fromNext))}';
+        ? '$label • $range • $countText • $quantity na dávku'
+        : '$label • $range • $countText of $quantity';
+    for (final dose in full) {
+      final next = dose.fromNextPack(packNumbers);
+      if (next > 0) {
+        yield '${moment(dose.at)} • ${split(next, unitLabel(plan, next))}';
+      }
     }
   }
 }
@@ -169,12 +192,20 @@ String medicationProblemMessage(String language, MedicationProblem problem) {
       'Enter a valid date and time for the change.',
     ),
     MedicationProblem.stock => (
-      'Zadejte 0 až 10 000 zbývajících jednotek s nejvýše dvěma desetinnými místy.',
-      'Enter 0–10,000 remaining units with up to two decimals.',
+      'Zadejte 0 až 10 000 zbývajících jednotek v balení s nejvýše dvěma desetinnými místy.',
+      'Enter 0–10,000 remaining units in the pack with up to two decimals.',
+    ),
+    MedicationProblem.stockCapacity => (
+      'Zadejte zbývající jednotky v celém balení od nuly do jeho celkové velikosti, s nejvýše dvěma desetinnými místy.',
+      'Enter the remaining units in the whole pack, from zero to its full size, with up to two decimals.',
     ),
     MedicationProblem.pack => (
       'Zadejte 0,01 až 10 000 jednotek v balení a na dávku s nejvýše dvěma desetinnými místy. Poznámky mohou mít až 1 000 znaků.',
       'Enter 0.01–10,000 units per pack and per dose with up to two decimals. Pack notes can have up to 1,000 characters.',
+    ),
+    MedicationProblem.firstPackContinuation => (
+      'První položka musí začínat nové balení.',
+      'The first entry must start a new pack.',
     ),
     MedicationProblem.times => (
       'Zadejte různé časy dávek. Pro týdenní rozvrh vyberte alespoň jeden den a zadejte jeden čas.',
