@@ -4,6 +4,8 @@
 
 EasyCalendar je desktopový kalendář pro Linux se synchronizací přes CalDAV, v češtině a angličtině. Celý se dá ovládat jen z klávesnice, bez myši. Kontrastní vzhled s obrysy a malými barevnými značkami je stavěný pro e-ink monitory, ale stejně dobře poslouží na jakékoli jiné obrazovce. Kalendáře sdílí s telefonem i dalšími aplikacemi, aniž by přepisoval jejich změny, a prohlížet je můžete i offline.
 
+Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balení po balení, a než lék dojde, připomene, že je čas zavolat o další balení. AI agenti jako Claude Code a Codex mohou kalendář číst a upravovat přes jeho místní server MCP a každou jejich změnu lze vrátit.
+
 ## Funkce
 
 ### Zobrazení
@@ -21,9 +23,26 @@ EasyCalendar je desktopový kalendář pro Linux se synchronizací přes CalDAV,
 - Událost přesunete přetažením. Smazání a přesuny šest sekund čekají a dají se vrátit, i klávesami Ctrl+Z.
 - Připomenutí nabízejí předvolby i vlastní předstih. Celodenní události mohou připomínat v nastavený čas v den události nebo zadaný počet dní předem. Výchozí připomenutí nových událostí jsou v Nastavení.
 - Narozeniny: nastavte události Typ na Narozeniny a zadejte věk nebo rok narození. Událost se stane celodenní a každoroční a každý výskyt ukáže, kolikáté narozeniny slaví. Typ se ukládá jako kategorie `Birthday`, kterou zobrazí Thunderbird i Evolution, a rok narození jako `X-EASYCALENDAR-BIRTH-YEAR`.
-- Typ Lék naplánuje dávky balení po balení pro vás nebo někoho dalšího. Jednotku vyberte z nabídky nebo zadejte vlastní. Editor ukáže přehled dávek každý den nebo ve vybraných dnech a připomenutí zavolání podle českých pracovních dnů. Můžete přidat kontakt na lékaře. Jiné kalendáře zobrazí běžné události. Otevřením dávky nebo připomenutí můžete plán od zvoleného času upravit nebo léčbu ukončit. Částečně uložený plán můžete dokončit opakováním uložení z kalendáře.
 - Pozvánky na schůzky lze přijmout, přijmout předběžně nebo odmítnout. V Nastavení přidáte aliasy účastníka a zvolíte, jak se odpověď doručí: přes SMTP, jako koncept v systémovém poštovním programu, nebo uložením souboru iTIP. Přihlašovací údaje k SMTP ukládá desktopová služba Secret Service. Pro SMTP servery na loopbacku lze připnout certifikát.
 - Soubory `.ics` otevřete z plochy, importujete z menu nebo přetáhnete do okna. Import zachovává původní UID, a když událost už existuje, nabídne volbu. Událost nebo sérii exportujete z jejích detailů, celý kalendář z menu. F8 vytváří, přejmenovává, přebarvuje a skrývá či zobrazuje kalendáře.
+
+### Plány léků
+
+- Typ Lék udělá z předpisu plán pro vás nebo pro někoho dalšího. Každé balení má vlastní počet jednotek na dávku, časy i dny. Jedním plánem je „z prvního balení 2 tablety třikrát denně, z druhého 1 tableta“ stejně jako „jedna lahvička v pondělí a ve čtvrtek“.
+- Jednotku vyberete z nabídky (tablety, kapsle, lahvičky, ampule, sáčky, kapky, mililitry), nebo napíšete vlastní.
+- Editor před uložením ukáže rozpis: termíny a počet dávek každého balení, dávku, kterou je potřeba dobrat z dalšího balení, a zavolání.
+- Připomenutí, že je čas zavolat o další balení, přijde zvolený počet českých pracovních dní před poslední dávkou, ve výchozím nastavení pět, mimo víkendy a svátky. Každý plán má vlastní zavolání, se jménem a telefonem lékaře, pokud je zadáte.
+- Každá dávka je běžná událost s připomenutím v čase dávky, takže ji připomene i telefon nebo jiný kalendář.
+- Otevřením kterékoli dávky nebo zavolání plán od zvoleného času upravíte: vynecháte dny, opravíte počet zbývajících jednotek, změníte dávkování nebo léčbu ukončíte. Dřívější dávky zůstanou beze změny.
+- Když CalDAV uloží plán jen částečně, kalendář nabídne uložení dokončit.
+
+### Agenti AI
+
+- EasyCalendar obsahuje místní server MCP. AI agenti jako Claude Code a Codex přes něj mohou hledat, vytvářet a upravovat události včetně jednotlivých výskytů a připomenutí. Umí také odpovídat na pozvánky, spravovat kalendáře, importovat a exportovat soubory `.ics`, plánovat léky a synchronizovat.
+- Agenti používají váš účet v EasyCalendaru a stejné podmíněné zápisy CalDAV jako aplikace, takže nepřepíšou změnu provedenou jinde.
+- Každá změna se zapíše do deníku a jde vrátit jedním voláním.
+- Otevřené okno ukáže změny hned. Server funguje i při zavřeném okně a sám ho neotevře.
+- Nastavení a pravidla pro agenty najdete v části [Server MCP](#server-mcp).
 
 ### Synchronizace a data
 
@@ -96,9 +115,9 @@ Spouštěč sestavuje z místního Git `HEAD` a znovu použije hotové vydání,
 
 Spouštěč potřebuje Python 3.10+, Git a závislosti pro sestavení na Linuxu uvedené výše. Pokud je Flutter mimo cesty, kde ho spouštěč hledá, nastavte `EASYCALENDAR_FLUTTER_BIN`. Když v `PATH` chybí CMake nebo Ninja, hledá je v `~/Android/Sdk/cmake`. Pro kontrolu a registraci desktopového záznamu nainstalujte `desktop-file-utils`, pro oznámení o sestavení `libnotify`.
 
-## Agenti AI
+## Server MCP
 
-EasyCalendar MCP umožňuje místnímu agentovi hledat a upravovat události včetně jednotlivých výskytů a připomenutí, odpovídat na pozvánky, spravovat kalendáře, importovat či exportovat soubory `.ics` a synchronizovat. Používá účet nastavený v EasyCalendaru a odemčenou systémovou klíčenku. Otevřené okno se aktualizuje automaticky. Server funguje i při zavřeném okně.
+Server používá účet nastavený v EasyCalendaru a odemčenou systémovou klíčenku.
 
 Výpis i hledání ve výchozím nastavení zahrnují skryté kalendáře a uvádějí, zda je kalendář viditelný. U obou lze vymezit období i kalendář a procházet výsledky po stránkách.
 
@@ -129,6 +148,8 @@ startup_timeout_sec = 120
 ```
 
 Spouštěč sestavuje program v Dartu ze souborů uložených v Gitu. Po změně vstupů spustí poslední funkční verzi a novou sestaví na pozadí. Při prvním spuštění počká na dokončení sestavení. Instalace vytvoří symbolický odkaz na spouštěč. Agenta spusťte ve stejné linuxové relaci jako EasyCalendar.
+
+Názvy a poznámky plánů léků se píšou v jazyce rozhraní zvoleném v Nastavení. Při jazyce systému se server řídí vlastní proměnnou `LC_MESSAGES`. Pokud chcete jazyk určit jen agentům, přidejte v `claude mcp add` za název serveru `-e LC_MESSAGES=cs_CZ.UTF-8`. V Codexu odeberte `LC_MESSAGES` z `env_vars` a nastavte ji v `[mcp_servers.easycalendar.env]`.
 
 ## Testy
 

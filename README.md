@@ -4,6 +4,8 @@
 
 EasyCalendar is a CalDAV desktop calendar for Linux, in Czech and English. You can do everything from the keyboard alone, without the mouse. Its high-contrast look with outlines and small color markers is made for e-ink monitors and works just as well on any other screen. It shares calendars with your phone and other apps without overwriting their changes, and keeps them readable offline.
 
+It also plans medication. A doctor's instructions become dose reminders, pack by pack, and a reminder to call for the next pack comes before the supply runs out. AI agents such as Claude Code and Codex can read and edit the calendar through EasyCalendar's local MCP server, and each change they make can be undone.
+
 ## Features
 
 ### Views
@@ -21,9 +23,26 @@ EasyCalendar is a CalDAV desktop calendar for Linux, in Czech and English. You c
 - Drag an event to move it. Deletions and moves wait six seconds and can be undone, also with Ctrl+Z.
 - Reminders offer presets and custom offsets. All-day events can also remind at a set time on the day or a number of days before. Defaults for new events are in Settings.
 - Birthdays: set an event's Type to Birthday and enter the age, or a year of birth. The event becomes all-day and yearly, and every occurrence shows the age it celebrates. The type is stored as the `Birthday` category, which Thunderbird and Evolution show, and the birth year as `X-EASYCALENDAR-BIRTH-YEAR`.
-- Choose Medication to plan doses pack by pack for yourself or someone else. Use a preset unit or enter your own. The editor previews daily or weekday doses and a call reminder based on Czech working days, with optional doctor contact details. Other calendar apps see ordinary events. Open any dose or call to edit the plan from a chosen time or end the treatment. If CalDAV only partly saves the plan, retry it from the calendar.
 - Accept, tentatively accept or decline meeting invitations. Settings let you add attendee aliases and deliver replies by SMTP, compose a draft in the system mail app, or save an iTIP file. SMTP credentials use the desktop Secret Service. Certificate pins are available for loopback SMTP servers.
 - Open `.ics` files from the desktop, import them from the menu or drop them onto the window. Imports keep the original UID and offer a choice when an event already exists. Export an event or series from its details, or a calendar from the menu. F8 creates, renames, recolors and shows or hides calendars.
+
+### Medication plans
+
+- Set an event's Type to Medication to turn a prescription into a plan for yourself or someone else. Each pack has its own units per dose, dose times and days. "2 tablets three times a day from the first pack, then 1 tablet from the second" is one plan, and so is "one vial on Mondays and Thursdays".
+- Choose tablets, capsules, vials, ampoules, sachets, drops or millilitres, or enter your own unit.
+- Before you save, the editor shows the schedule: each pack's dates and number of doses, any dose that has to be finished from the next pack, and the call.
+- A reminder to call for the next pack comes a chosen number of Czech working days before the last dose, five by default, skipping weekends and public holidays. Each plan has its own call, with the doctor's name and phone if you add them.
+- Every dose is an ordinary event with a reminder at dose time, so your phone and other calendar apps remind you too.
+- Open any dose or call to change the plan from a chosen time: skip days, correct the units left, change the dosing or end the treatment. Earlier doses stay as they were.
+- If CalDAV only partly saves a plan, the calendar offers to finish the save.
+
+### AI agents
+
+- EasyCalendar includes a local MCP server. AI agents such as Claude Code and Codex can use it to search, create and edit events, including single occurrences and reminders. They can also answer invitations, manage calendars, import and export `.ics` files, plan medication and sync.
+- Agents use your EasyCalendar account and the same conditional CalDAV writes as the app, so they don't overwrite a change made elsewhere.
+- Each change is recorded in a journal and can be undone with one call.
+- An open window shows the changes at once. The server also works while the window is closed and never opens it.
+- Setup and the rules for agents are under [MCP server](#mcp-server).
 
 ### Sync and data
 
@@ -96,9 +115,9 @@ The launcher builds from the local Git `HEAD` and reuses the release when its bu
 
 The launcher needs Python 3.10+, Git and the Linux build dependencies above. Set `EASYCALENDAR_FLUTTER_BIN` if Flutter is outside the launcher’s search paths. If CMake or Ninja is missing from `PATH`, it looks in `~/Android/Sdk/cmake`. Install `desktop-file-utils` for desktop entry validation and registration, and `libnotify` for build notifications.
 
-## AI agents
+## MCP server
 
-EasyCalendar MCP lets a local agent search and edit events, work with recurring occurrences and reminders, answer invitations, manage calendars, import or export `.ics` files, and sync. It uses the configured EasyCalendar account and the unlocked desktop keyring. An open window updates automatically. The server also works while the window is closed.
+The server uses the account configured in EasyCalendar and the unlocked desktop keyring.
 
 Event lists and searches include hidden calendars by default and report whether each calendar is visible. Both tools accept a date range and a calendar filter, and return a page at a time.
 
@@ -129,6 +148,8 @@ startup_timeout_sec = 120
 ```
 
 The launcher builds the Dart executable from committed Git inputs. After a commit changes the inputs, the launcher starts the last working build while it compiles the new one in the background. The first launch builds synchronously. Installation creates the command symlink. Start the agent in the same Linux session as EasyCalendar.
+
+Medication plan titles and notes use the interface language chosen in Settings. With the system language, the server follows its own `LC_MESSAGES`. To choose the language for agents only, add `-e LC_MESSAGES=cs_CZ.UTF-8` after the server name in `claude mcp add`. For Codex, remove `LC_MESSAGES` from `env_vars` and set it under `[mcp_servers.easycalendar.env]`.
 
 ## Test
 
