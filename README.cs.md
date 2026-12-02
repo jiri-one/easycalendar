@@ -21,6 +21,7 @@ EasyCalendar je desktopový kalendář pro Linux se synchronizací přes CalDAV,
 - Událost přesunete přetažením. Smazání a přesuny šest sekund čekají a dají se vrátit, i klávesami Ctrl+Z.
 - Připomenutí nabízejí předvolby i vlastní předstih. Celodenní události mohou připomínat v nastavený čas v den události nebo zadaný počet dní předem. Výchozí připomenutí nových událostí jsou v Nastavení.
 - Narozeniny: nastavte události Typ na Narozeniny a zadejte věk nebo rok narození. Událost se stane celodenní a každoroční a každý výskyt ukáže, kolikáté narozeniny slaví. Typ se ukládá jako kategorie `Birthday`, kterou zobrazí Thunderbird i Evolution, a rok narození jako `X-EASYCALENDAR-BIRTH-YEAR`.
+- Typ Lék naplánuje dávky balení po balení pro vás nebo někoho dalšího. Jednotku vyberte z nabídky nebo zadejte vlastní. Editor ukáže přehled dávek každý den nebo ve vybraných dnech a připomenutí zavolání podle českých pracovních dnů. Můžete přidat kontakt na lékaře. Jiné kalendáře zobrazí běžné události. Otevřením dávky nebo připomenutí můžete plán od zvoleného času upravit nebo léčbu ukončit. Částečně uložený plán můžete dokončit opakováním uložení z kalendáře.
 - Pozvánky na schůzky lze přijmout, přijmout předběžně nebo odmítnout. V Nastavení přidáte aliasy účastníka a zvolíte, jak se odpověď doručí: přes SMTP, jako koncept v systémovém poštovním programu, nebo uložením souboru iTIP. Přihlašovací údaje k SMTP ukládá desktopová služba Secret Service. Pro SMTP servery na loopbacku lze připnout certifikát.
 - Soubory `.ics` otevřete z plochy, importujete z menu nebo přetáhnete do okna. Import zachovává původní UID, a když událost už existuje, nabídne volbu. Událost nebo sérii exportujete z jejích detailů, celý kalendář z menu. F8 vytváří, přejmenovává, přebarvuje a skrývá či zobrazuje kalendáře.
 
@@ -52,6 +53,8 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Home, Ctrl+T, Alt+↓ | Dnes |
 | Alt+1, Alt+2, Alt+3 | Měsíc, týden nebo agenda; Ctrl+Page Up a Ctrl+Page Down přepínají zobrazení |
 | Ctrl+N | Nová událost teď |
+| Alt+T | Výběr typu v rychlém přidání nebo editoru nové události |
+| Alt+A, Alt+S | Přidání balení nebo přesun fokusu na přehled dávek |
 | Ctrl+F | Hledání; ↑ ↓ vybírají výsledek a Enter ho otevře |
 | Ctrl+G | Přechod na datum |
 | Ctrl+Enter, Ctrl+S | Uložení v editoru události |

@@ -2,8 +2,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calendar.dart';
+import '../core/medication_metadata.dart';
 import '../l10n/app_localizations.dart';
 import 'month_event_text.dart';
+import 'medication_form.dart';
 import 'presentation.dart';
 
 typedef EventTap = void Function(BuildContext context, CalendarEvent event);
@@ -57,6 +59,7 @@ class EventDetails extends StatelessWidget {
     this.onExport,
     this.onDelete,
     this.keyboard = false,
+    this.medication,
   });
 
   final CalendarEvent event;
@@ -66,6 +69,7 @@ class EventDetails extends StatelessWidget {
   final ValueChanged<CalendarEvent>? onDelete;
   // Opened from the keyboard, so Enter goes on to the editor.
   final bool keyboard;
+  final MedicationState? medication;
 
   @override
   Widget build(BuildContext context) {
@@ -143,6 +147,31 @@ class EventDetails extends StatelessWidget {
                 null => l10n.kindBirthday,
               },
             ),
+          if (medication case final state?)
+            _Detail(
+              Icons.medication_outlined,
+              l10n.kindMedication,
+              [
+                if (state.plan.person.isNotEmpty)
+                  l10n.medicationForPerson(state.plan.person),
+                if (event.source case final source?)
+                  if (MedicationDetail.read(source.master) case final dose?)
+                    l10n.medicationDoseDetail(
+                      l10n.medicationPack(dose.pack + 1),
+                      dose.units,
+                      dose.unit,
+                    ),
+                if (state.last case final end?)
+                  l10n.medicationSupplyEnd(medicationMoment(dates, end)),
+                if (state.call case final call?)
+                  l10n.medicationCallDate(medicationMoment(dates, call)),
+                if (state.plan.doctor.isNotEmpty || state.plan.phone.isNotEmpty)
+                  [
+                    state.plan.doctor,
+                    state.plan.phone,
+                  ].where((value) => value.isNotEmpty).join(', '),
+              ].join('\n'),
+            ),
           if (event.location.isNotEmpty)
             _Detail(Icons.place_outlined, l10n.location, event.location),
           if (event.notes.isNotEmpty)
@@ -182,7 +211,11 @@ class EventDetails extends StatelessWidget {
                         onEdit!(event);
                       },
                       icon: const Icon(Icons.edit_outlined),
-                      label: Text(l10n.editEvent),
+                      label: Text(
+                        event.kind == EventKind.medication
+                            ? l10n.medicationEdit
+                            : l10n.editEvent,
+                      ),
                     ),
                   ),
                 if (onExport != null)
@@ -436,7 +469,9 @@ class EventChip extends StatelessWidget {
       ),
     );
     final chip = calendarTooltip(tooltip, announce: false, child: button);
-    if (!canDrag || !event.editable) return chip;
+    if (!canDrag || !event.editable || event.kind == EventKind.medication) {
+      return chip;
+    }
     return Draggable<CalendarEvent>(
       data: event,
       dragAnchorStrategy: pointerDragAnchorStrategy,

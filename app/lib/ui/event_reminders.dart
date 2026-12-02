@@ -428,12 +428,15 @@ Widget selectField(
   String label,
   int value,
   List<String> labels,
-  ValueChanged<int>? onChange,
-) => LayoutBuilder(
+  ValueChanged<int>? onChange, {
+  GlobalKey<PopupMenuButtonState<int>>? menuKey,
+  String? tooltip,
+}) => LayoutBuilder(
   builder: (context, size) => PopupMenuButton<int>(
+    key: menuKey,
     enabled: onChange != null,
     onSelected: onChange,
-    tooltip: label,
+    tooltip: tooltip ?? label,
     initialValue: value,
     elevation: 0,
     color: Colors.white,

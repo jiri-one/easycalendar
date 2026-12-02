@@ -10,6 +10,9 @@ import '../core/calendar_file.dart';
 import '../core/calendar_preferences.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
+import '../core/medication_edit.dart';
+import '../core/medication_metadata.dart';
+import '../data/cache.dart';
 import '../data/event_writer.dart';
 import '../platform/desktop.dart';
 import '../core/calendar_time.dart';
@@ -35,6 +38,8 @@ class CalendarEditing {
     required this.saveDefaults,
     this.defaults = const ([], []),
     this.lastCalendar,
+    this.saveMedication,
+    this.retryMedication,
   });
 
   final Future<void> Function(EventDraft) create;
@@ -42,6 +47,8 @@ class CalendarEditing {
   final Future<void> Function(List<EventAlarm>, List<EventAlarm>) saveDefaults;
   final (List<EventAlarm>, List<EventAlarm>) defaults;
   final Uri? lastCalendar;
+  final Future<void> Function(MedicationChange)? saveMedication;
+  final Future<void> Function(String)? retryMedication;
 
   List<EventAlarm> alarmsFor(bool allDay) => allDay ? defaults.$2 : defaults.$1;
 }
@@ -172,6 +179,7 @@ class CalendarScreen extends StatefulWidget {
     this.setCalendarVisibility,
     this.updateCalendar,
     this.setCalendarMarker,
+    this.pendingMedicationWrites = const [],
   });
 
   final EventIndex index;
@@ -184,6 +192,7 @@ class CalendarScreen extends StatefulWidget {
   final String? statusDetail;
   final String? notice;
   final CalendarEditing? editing;
+  final List<PendingMedicationWrite> pendingMedicationWrites;
   final InvitationActions? invitations;
   final Future<int> Function(
     Uri calendar,
@@ -239,6 +248,7 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _pendingChanges = <_PendingChange>[];
   final _commits = <Future<bool>>{};
   String? _operationError;
+  String? _retryingMedication;
 
   List<CalendarInfo> get _writable => [
     for (final calendar in widget.calendars)
@@ -612,7 +622,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     Offset? location,
   }) {
     final actions = widget.invitations;
-    final invitation = actions == null || event.cancelled
+    final invitation =
+        actions == null || event.cancelled || event.kind == EventKind.medication
         ? null
         : MeetingInvitation.fromEvent(
             event,
@@ -631,8 +642,10 @@ class CalendarScreenState extends State<CalendarScreen> {
               ? null
               : (event) => unawaited(_delete(event)),
           keyboard: keyboard ?? _focusedWithin(anchor),
+          medication: _medicationDetails(event),
         ),
         location: location,
+        width: event.kind == EventKind.medication ? 470 : 380,
       );
     }
     return _openInvitation(
@@ -942,6 +955,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         caption: caption,
         defaultAlarms: editing.alarmsFor(times.allDay),
         save: editing.create,
+        medicationEnabled: editing.saveMedication != null,
       ),
       width: 410,
       location: location,
@@ -952,9 +966,18 @@ class CalendarScreenState extends State<CalendarScreen> {
       context,
       EventEditor(
         initial: draft,
+        startKind: draft.kind,
         calendars: calendars,
         zone: widget.index.zone,
         alarmsFor: editing.alarmsFor,
+        medicationNow: widget.now(),
+        retryMedication: editing.retryMedication,
+        saveMedication: editing.saveMedication == null
+            ? null
+            : (change) async {
+                await editing.saveMedication!(change);
+                return true;
+              },
         save: (draft) async {
           await editing.create(draft);
           return true;
@@ -968,6 +991,10 @@ class CalendarScreenState extends State<CalendarScreen> {
     final editing = widget.editing;
     if (event.calendar.readOnly || source == null || editing == null) return;
     final initial = EventDraft.forEvent(event, widget.index.zone);
+    if (event.kind == EventKind.medication) {
+      _editMedication(event, source, initial, editing);
+      return;
+    }
     unawaited(
       editDialog<void>(
         context,
@@ -1010,10 +1037,105 @@ class CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  MedicationState? _medicationDetails(CalendarEvent event) {
+    final master = event.source?.master;
+    if (master == null || event.kind != EventKind.medication) return null;
+    final id = medicationIdOf(master);
+    try {
+      if (id != null) {
+        return MedicationHistory.find(widget.index.snapshot, id)?.state ??
+            MedicationState.read(master);
+      }
+    } on Exception {
+      return MedicationState.read(master);
+    }
+    return null;
+  }
+
+  void _editMedication(
+    CalendarEvent event,
+    EventSource source,
+    EventDraft initial,
+    CalendarEditing editing,
+  ) {
+    final save = editing.saveMedication;
+    if (save == null) return;
+    final id = medicationIdOf(source.master)!;
+    if (widget.pendingMedicationWrites.any((pending) => pending.id == id)) {
+      setState(
+        () => _operationError = Dates(context).l10n.medicationWritePending,
+      );
+      return;
+    }
+    if (_pendingChanges.any((pending) => pending.medication?.state.id == id)) {
+      return;
+    }
+    try {
+      final history = MedicationHistory.find(widget.index.snapshot, id);
+      if (history == null) throw const UnsupportedEventEdit();
+      unawaited(
+        editDialog<void>(
+          context,
+          EventEditor(
+            initial: initial,
+            calendars: _writable,
+            zone: widget.index.zone,
+            medicationHistory: history,
+            medicationNow: widget.now(),
+            retryMedication: editing.retryMedication,
+            save: (_) => throw const UnsupportedEventEdit(),
+            saveMedication: (change) async {
+              await save(change);
+              return true;
+            },
+            endMedication: (change) async {
+              _stageChange(
+                _PendingChange(
+                  source,
+                  EditScope.all,
+                  editing,
+                  medication: change,
+                ),
+              );
+              if (_cursor?.key == eventKey(event)) _leaveEvent();
+              return true;
+            },
+          ),
+        ),
+      );
+    } on Exception catch (error) {
+      setState(
+        () => _operationError = eventWriteError(Dates(context).l10n, error),
+      );
+    }
+  }
+
+  Future<void> _retryMedication(String id) async {
+    setState(() {
+      _retryingMedication = id;
+      _operationError = null;
+    });
+    try {
+      await widget.editing!.retryMedication!(id);
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(
+          () => _operationError = eventWriteError(Dates(context).l10n, error),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _retryingMedication = null);
+    }
+  }
+
   Future<bool> _delete(CalendarEvent event) async {
     final source = event.source;
     final editing = widget.editing;
     if (source == null || editing == null || !event.editable) return false;
+    if (event.kind == EventKind.medication) {
+      _edit(event);
+      return false;
+    }
     final scope = await _editScope(source, deleting: true);
     if (scope == null || !mounted) return false;
     final bool staged;
@@ -1034,7 +1156,12 @@ class CalendarScreenState extends State<CalendarScreen> {
   void _move(CalendarEvent event, DateTime when, {required bool dateOnly}) {
     final source = event.source;
     final editing = widget.editing;
-    if (source == null || editing == null || !event.editable) return;
+    if (source == null ||
+        editing == null ||
+        !event.editable ||
+        event.kind == EventKind.medication) {
+      return;
+    }
     final systemZone = widget.index.zone;
     final draft = EventDraft.forEvent(event, systemZone);
     final original = draft.times;
@@ -1237,7 +1364,9 @@ class CalendarScreenState extends State<CalendarScreen> {
   Future<bool> _performChange(_PendingChange pending) async {
     setState(() => pending.saving = true);
     try {
-      if (pending.decline case final decline?) {
+      if (pending.medication case final change?) {
+        await pending.editing.saveMedication!(change);
+      } else if (pending.decline case final decline?) {
         await decline();
       } else {
         await _update(
@@ -1403,6 +1532,11 @@ class CalendarScreenState extends State<CalendarScreen> {
       if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
       (l.sync, 'F5 / Ctrl+R'),
       if (editing) (l.newEvent, 'Ctrl+N'),
+      if (widget.editing?.saveMedication != null) ...[
+        (l.medicationChooseType, 'Alt+T'),
+        (l.medicationAddPack, 'Alt+A'),
+        (l.medicationSummary, 'Alt+S'),
+      ],
       (l.close, 'Ctrl+Q / Ctrl+W'),
       (l.search, 'Ctrl+F'),
       (l.goToDate, 'Ctrl+G'),
@@ -1613,7 +1747,9 @@ class CalendarScreenState extends State<CalendarScreen> {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
-          pending.patch == null
+          pending.medication != null
+              ? dates.l10n.medicationEndPending
+              : pending.patch == null
               ? dates.l10n.eventDeleted
               : dates.l10n.eventMovePending,
           style: const TextStyle(color: Colors.white),
@@ -1755,7 +1891,33 @@ class CalendarScreenState extends State<CalendarScreen> {
               if (widget.statusDetail case final detail?)
                 _Notice(Icons.sync_problem, detail),
               if (_operationError case final error?)
-                _Notice(Icons.error_outline, error),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 150),
+                  child: SingleChildScrollView(
+                    child: _Notice(Icons.error_outline, error),
+                  ),
+                ),
+              if (widget.editing?.retryMedication != null &&
+                  widget.pendingMedicationWrites.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 120),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final pending in widget.pendingMedicationWrites)
+                          OutlinedButton(
+                            onPressed: _retryingMedication == null
+                                ? () => unawaited(_retryMedication(pending.id))
+                                : null,
+                            child: Text(l.medicationRetryPlan(pending.name)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               if (widget.notice case final notice?)
                 _Notice(Icons.schedule, notice),
               Expanded(
@@ -2727,6 +2889,7 @@ class _PendingChange {
     this.editing, {
     this.patch,
     this.decline,
+    this.medication,
   });
 
   final EventSource source;
@@ -2734,10 +2897,16 @@ class _PendingChange {
   final CalendarEditing editing;
   final EventPatch? patch;
   final Future<void> Function()? decline;
+  final MedicationChange? medication;
   late final Timer timer;
   bool saving = false;
 
   bool covers(EventSource? other) {
+    if (medication case final change?) {
+      return other != null &&
+          medicationIdOf(other.master) == change.state.id &&
+          !other.anchor.isBefore(change.cutoff!);
+    }
     if (other?.resource.href != source.resource.href) return false;
     return switch (scope) {
       EditScope.only => other!.anchor == source.anchor,

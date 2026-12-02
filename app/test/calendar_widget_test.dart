@@ -19,6 +19,7 @@ import 'package:easycalendar/ui/settings_screen.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
+import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/main.dart';
 import 'package:easycalendar/ui/account_screen.dart';
 import 'package:easycalendar/ui/calendar_screen.dart';
@@ -28,6 +29,7 @@ import 'package:easycalendar/ui/calendar_file_dialog.dart';
 import 'package:easycalendar/ui/invitation_settings.dart';
 import 'package:easycalendar/ui/event_popover.dart';
 import 'package:easycalendar/ui/event_editor.dart';
+import 'package:easycalendar/ui/medication_form.dart';
 import 'package:easycalendar/data/account_service.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/gestures.dart';
@@ -41,6 +43,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'support/ical_fixtures.dart';
 import 'support/invitations.dart' show sample, identities;
+import 'support/medication.dart';
 
 const _shots = String.fromEnvironment('EASYCALENDAR_SCREENSHOTS');
 const _fontName = 'Liberation Sans';
@@ -4887,6 +4890,282 @@ void main() {
     expect(draft.times.allDay, isTrue);
     expect(draft.times.end, shiftDays(draft.times.start, 1));
     expect(draft.rule, 'FREQ=YEARLY');
+  });
+
+  for (final points in [12.0, 18.0]) {
+    testWidgets('medication keyboard form and summary at $points pt', (
+      tester,
+    ) async {
+      final saved = <MedicationChange>[];
+      final editing = CalendarEditing(
+        create: (_) async => fail('A plan must use the medication writer'),
+        update: (_, _, _, _) async {},
+        saveDefaults: (_, _) async {},
+        saveMedication: (change) async => saved.add(change),
+      );
+      final suffix = points.toInt();
+      await _size(tester, const Size(1440, 1020));
+      await _paint(
+        tester,
+        screen(
+          editing: editing,
+          now: medicationNow,
+          sample: CalendarSnapshot([medicationCalendar], []),
+        ),
+        desktop: DesktopAppearance(
+          family: _fontName,
+          points: points,
+          timeLocale: 'cs_CZ.UTF-8',
+          firstWeekday: DateTime.monday,
+        ),
+      );
+      await control(tester, LogicalKeyboardKey.keyN);
+      expect(find.byType(QuickAdd), findsOneWidget);
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyT,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      final medicationItem = find.text('Lék');
+      expect(medicationItem, findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.tab);
+      for (
+        var i = 0;
+        i < 5 && !Focus.of(tester.element(medicationItem)).hasFocus;
+        i++
+      ) {
+        await _press(tester, LogicalKeyboardKey.tab);
+      }
+      expect(Focus.of(tester.element(medicationItem)).hasFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(find.byType(MedicationForm), findsOneWidget);
+      expect(find.text('Nový plán léku'), findsOneWidget);
+
+      Finder field(String label) => find.widgetWithText(TextField, label);
+      bool focused(Finder finder) => tester
+          .widget<EditableText>(
+            find.descendant(of: finder, matching: find.byType(EditableText)),
+          )
+          .focusNode
+          .hasFocus;
+      Future<void> put(Finder finder, String value) async {
+        await tester.ensureVisible(finder);
+        await tester.enterText(finder, value);
+        await tester.pumpAndSettle();
+      }
+
+      final name = field('Název léku');
+      expect(focused(name), isTrue);
+      await put(name, 'Isoprinosin');
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(Focus.of(tester.element(find.text('tbl'))).hasFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.tab);
+      final person = field('Pro koho (nepovinné)');
+      expect(focused(person), isTrue);
+      await put(person, 'Anička');
+      await _press(tester, LogicalKeyboardKey.tab);
+      final doctor = field('Jméno lékaře (nepovinné)');
+      expect(focused(doctor), isTrue);
+      await put(doctor, 'MUDr. Nováková');
+      await _press(tester, LogicalKeyboardKey.tab);
+      final phone = field('Telefon lékaře (nepovinné)');
+      expect(focused(phone), isTrue);
+      await put(phone, '603 123 456');
+      await tester.ensureVisible(find.byTooltip('Typ (Alt+T)'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'medication-form-$suffix');
+
+      final units = field('Jednotek na dávku');
+      await put(units, '2');
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyA,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      final quantities = field('Jednotek v balení');
+      expect(quantities, findsNWidgets(2));
+      expect(focused(quantities.last), isTrue);
+      expect(tester.widget<TextField>(units.last).controller!.text, '2');
+      await _press(
+        tester,
+        LogicalKeyboardKey.tab,
+        modifier: LogicalKeyboardKey.shiftLeft,
+      );
+      final remove = find.byTooltip('Odebrat balení 2 (Enter)');
+      expect(Focus.of(tester.element(remove)).hasFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(quantities, findsOneWidget);
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyA,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      await put(units.last, '1');
+      await _press(
+        tester,
+        LogicalKeyboardKey.keyS,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'Medication summary',
+      );
+      expect(find.textContaining('25 dávek • 2 tbl na dávku'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Zavolat o další balení: Isoprinosin (Anička), MUDr. Nováková, 603 123 456',
+        ),
+        findsOneWidget,
+      );
+      await _shot(tester, 'medication-summary-$suffix');
+      await control(tester, LogicalKeyboardKey.keyS);
+      expect(saved.single.state.plan.packs.map((pack) => pack.perDose), [2, 1]);
+      expect(saved.single.state.plan.person, 'Anička');
+      expect(saved.single.state.plan.doctor, 'MUDr. Nováková');
+      expect(saved.single.state.plan.phone, '603 123 456');
+      expect(saved.single.state.call, DateTime.utc(2026, 12, 17, 8));
+      expect(find.byType(MedicationForm), findsNothing);
+    });
+
+    testWidgets('reopens and ends a medication plan at $points pt', (
+      tester,
+    ) async {
+      final original = medicationChange(
+        isoprinosin(contacts: true),
+        czech: true,
+      );
+      final saved = <MedicationChange>[];
+      final key = GlobalKey<CalendarScreenState>();
+      await _size(tester, const Size(1440, 1020));
+      await _paint(
+        tester,
+        screen(
+          key: key,
+          now: medicationNow,
+          sample: CalendarSnapshot([
+            medicationCalendar,
+          ], medicationResources(original)),
+          editing: CalendarEditing(
+            create: (_) async {},
+            update: (_, _, _, _) async => fail('This is a plan operation'),
+            saveDefaults: (_, _) async {},
+            saveMedication: (change) async => saved.add(change),
+          ),
+        ),
+        desktop: DesktopAppearance(
+          family: _fontName,
+          points: points,
+          timeLocale: 'cs_CZ.UTF-8',
+          firstWeekday: DateTime.monday,
+        ),
+      );
+      final doses = chip('Isoprinosin 2 tbl (Anička)');
+      for (var wait = 0; wait < 30 && doses.evaluate().isEmpty; wait++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(doses, findsWidgets);
+      final dose = doses.first;
+      Future<void> showPlan({bool picture = false}) async {
+        await tester.tap(dose);
+        await tester.pumpAndSettle();
+        final details = find.byType(EventDetails);
+        expect(
+          find.descendant(
+            of: details,
+            matching: find.textContaining('Pro koho • Anička'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: details,
+            matching: find.textContaining('MUDr. Nováková, 603 123 456'),
+          ),
+          findsOneWidget,
+        );
+        if (picture) {
+          await _shot(tester, 'medication-popover-${points.toInt()}');
+        }
+        final edit = find.widgetWithText(OutlinedButton, 'Upravit plán léku');
+        await tester.ensureVisible(edit);
+        await tapText(tester, 'Upravit plán léku');
+        expect(find.byType(MedicationForm), findsOneWidget);
+        final from = find.widgetWithText(TextField, 'Změnit od tohoto času');
+        expect(tester.widget<TextField>(from).controller!.text, '19:00');
+      }
+
+      await showPlan(picture: true);
+      await tapText(tester, 'Ukončit léčbu');
+      expect(find.text('Ukončování léčby'), findsOneWidget);
+      expect(doses, findsNothing);
+      expect(saved, isEmpty);
+      await control(tester, LogicalKeyboardKey.keyZ);
+      expect(find.text('Ukončování léčby'), findsNothing);
+      expect(dose, findsOneWidget);
+      await showPlan();
+      await tapText(tester, 'Ukončit léčbu');
+      expect(await key.currentState!.flushPendingDeletes(), isTrue);
+      await tester.pumpAndSettle();
+      expect(saved.single.state.ended, isTrue);
+      expect(saved.single.cutoff, medicationNow);
+      expect(saved.single.drafts, isEmpty);
+    });
+  }
+
+  testWidgets('medication saves a localized unit and retries a partial save', (
+    tester,
+  ) async {
+    final attempts = <MedicationChange>[];
+    final retried = <String>[];
+    await _size(tester);
+    await _paint(
+      tester,
+      screen(
+        now: medicationNow,
+        sample: CalendarSnapshot([medicationCalendar], []),
+        editing: CalendarEditing(
+          create: (_) async {},
+          update: (_, _, _, _) async {},
+          saveDefaults: (_, _) async {},
+          saveMedication: (change) async {
+            attempts.add(change);
+            throw PartialCalendarWrite(
+              planId: change.state.id,
+              present: [medicationCalendar.href.resolve('dose.ics')],
+              unconfirmed: [medicationCalendar.href.resolve('call.ics')],
+            );
+          },
+          retryMedication: (id) async => retried.add(id),
+        ),
+      ),
+    );
+    await control(tester, LogicalKeyboardKey.keyN);
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyT,
+      modifier: LogicalKeyboardKey.altLeft,
+    );
+    await tapText(tester, 'Lék');
+    final name = find.widgetWithText(TextField, 'Název léku');
+    await tester.enterText(name, 'Isoprinosin');
+    await tester.ensureVisible(find.byTooltip('Jednotka'));
+    await tester.tap(find.byTooltip('Jednotka'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'tableta');
+    final dose = find.widgetWithText(TextField, 'Jednotek na dávku');
+    await tester.ensureVisible(dose);
+    await tester.enterText(dose, '2');
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(attempts.single.drafts.first.title, 'Isoprinosin 2 tablety');
+    expect(find.textContaining('/dose.ics'), findsOneWidget);
+    expect(find.textContaining('/call.ics'), findsOneWidget);
+    expect(find.text('Opakovat uložení'), findsOneWidget);
+    await control(tester, LogicalKeyboardKey.keyS);
+    expect(retried, [attempts.single.state.id]);
+    expect(find.byType(MedicationForm), findsNothing);
   });
 
   testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (

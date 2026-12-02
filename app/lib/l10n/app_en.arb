@@ -241,6 +241,259 @@
   "eventKind": "Type",
   "kindEvent": "Event",
   "kindBirthday": "Birthday",
+  "kindMedication": "Medication",
+  "medicationCustomUnit": "Custom unit",
+  "medicationTbl": "tbl",
+  "medicationMl": "ml",
+  "medicationTablet": "{count, plural, one{tablet} other{tablets}}",
+  "@medicationTablet": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationCapsule": "{count, plural, one{capsule} other{capsules}}",
+  "@medicationCapsule": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationVial": "{count, plural, one{vial} other{vials}}",
+  "@medicationVial": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationAmpoule": "{count, plural, one{ampoule} other{ampoules}}",
+  "@medicationAmpoule": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationSachet": "{count, plural, one{sachet} other{sachets}}",
+  "@medicationSachet": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationDrop": "{count, plural, one{drop} other{drops}}",
+  "@medicationDrop": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationPartial": "The medication plan could only be partly saved. Retry to finish saving it.",
+  "medicationWritePending": "Finish saving the earlier change to this plan from the calendar.",
+  "medicationPresent": "Confirmed on the server",
+  "medicationUnconfirmed": "Awaiting confirmation",
+  "medicationRetry": "Retry save",
+  "medicationRetryPlan": "Retry saving {plan}",
+  "@medicationRetryPlan": {
+    "placeholders": {
+      "plan": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationName": "Medicine name",
+  "medicationUnit": "Unit",
+  "medicationPerson": "For whom (optional)",
+  "medicationDoctor": "Doctor’s name (optional)",
+  "medicationPhone": "Doctor’s phone (optional)",
+  "medicationPhoneNote": "Phone {phone}",
+  "@medicationPhoneNote": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationFirstDate": "First dose date",
+  "medicationFirstTime": "First dose time",
+  "medicationAddPack": "Add a pack",
+  "medicationRemovePack": "Remove pack {number}",
+  "@medicationRemovePack": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationPack": "Pack {number}",
+  "@medicationPack": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "medicationPackUnits": "Units in the pack",
+  "medicationDoseUnits": "Units per dose",
+  "medicationFrequency": "Dose schedule",
+  "medicationDaily": "Every day",
+  "medicationWeekdays": "Selected weekdays",
+  "medicationDoseTimes": "Dose times, separated by commas",
+  "medicationDoseTime": "Dose time",
+  "medicationDoseNotes": "Pack notes",
+  "medicationDoseAlarm": "Remind at dose time",
+  "medicationCallAlarm": "Remind me to call for the next pack",
+  "medicationLead": "Working days before last dose",
+  "medicationCallTime": "Time to call",
+  "medicationSkips": "Dates to skip, one per line (optional)",
+  "medicationFromDate": "Change from this date",
+  "medicationFromTime": "Change from this time",
+  "medicationBadCutoff": "Enter a valid date and time for the change.",
+  "medicationSummary": "Schedule summary",
+  "medicationSummaryPack": "Pack {number} • {range} • {count, plural, one{1 dose} other{{count} doses}} of {units} {unit}",
+  "@medicationSummaryPack": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      },
+      "range": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "units": {
+        "type": "int"
+      },
+      "unit": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationPackEnd": "Pack {number} ends {when}",
+  "@medicationPackEnd": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      },
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationSplit": "This dose uses {units} {unit} from the next pack.",
+  "@medicationSplit": {
+    "placeholders": {
+      "units": {
+        "type": "int"
+      },
+      "unit": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationSummarySplit": "{when} • {split}",
+  "@medicationSummarySplit": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      },
+      "split": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationSupplyEnd": "Last dose {when}",
+  "@medicationSupplyEnd": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationRemainder": "{units} {unit} left in the final pack, below a full dose.",
+  "@medicationRemainder": {
+    "placeholders": {
+      "units": {
+        "type": "int"
+      },
+      "unit": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationCallTitle": "Call for the next pack: {subject}",
+  "medicationCallDate": "Call for the next pack • {when}",
+  "@medicationCallDate": {
+    "placeholders": {
+      "when": {"type": "String"}
+    }
+  },
+  "@medicationCallTitle": {
+    "placeholders": {
+      "subject": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationSummaryCall": "{title} • {when}",
+  "@medicationSummaryCall": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationPastCall": "The calculated call time falls before the change.",
+  "medicationNoFuture": "No remaining doses from this time.",
+  "medicationEnd": "End treatment",
+  "medicationEndPending": "Ending treatment",
+  "medicationEnded": "Treatment ended. Saving schedules the remaining doses from the selected time.",
+  "medicationEdit": "Edit medication plan",
+  "medicationNew": "New medication plan",
+  "medicationBadName": "Enter a medicine name and a unit.",
+  "medicationBadContact": "Shorten the person, doctor or phone field.",
+  "medicationBadStart": "Enter a valid first dose date and time.",
+  "medicationBadPack": "Enter 1–10,000 units per pack and per dose. Pack notes can have up to 1,000 characters.",
+  "medicationBadTimes": "Enter distinct dose times. For a weekday schedule, pick at least one day and enter one time.",
+  "medicationBadSkips": "Enter up to 366 valid dates to skip, one per line.",
+  "medicationBadCall": "Enter 1–365 working days and a valid time to call.",
+  "medicationBadConsumed": "Keep the packs already used at the selected time and cover the units already taken.",
+  "medicationBadSplit": "The next pack does not have enough units to complete a split dose.",
+  "medicationBadNoDose": "There are not enough units for a single dose.",
+  "medicationBadLength": "The schedule is too long. Use fewer packs or a shorter time range.",
+  "medicationBadClock": "A scheduled time does not exist when the clocks change. Choose another time or skip that date.",
+  "medicationForPerson": "For {person}",
+  "@medicationForPerson": {
+    "placeholders": {
+      "person": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationDoseDetail": "{pack} • {units} {unit}",
+  "@medicationDoseDetail": {
+    "placeholders": {
+      "pack": {
+        "type": "String"
+      },
+      "units": {
+        "type": "int"
+      },
+      "unit": {
+        "type": "String"
+      }
+    }
+  },
+  "medicationChooseType": "Choose the event type",
   "birthdayAge": "Age in {year}",
   "@birthdayAge": {"placeholders": {"year": {"type": "String"}}},
   "ageHint": "Age, or year of birth",
