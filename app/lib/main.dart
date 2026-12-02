@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dbus/dbus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show setEquals;
@@ -21,6 +23,7 @@ import 'data/cache.dart';
 import 'data/reply_mail.dart';
 import 'data/smtp_credentials.dart';
 import 'l10n/app_localizations.dart';
+import 'platform/calendar_control.dart';
 import 'platform/desktop.dart';
 import 'platform/desktop_window.dart';
 import 'ui/account_screen.dart';
@@ -253,10 +256,19 @@ class _Startup extends StatefulWidget {
 
 class _StartupState extends State<_Startup> {
   late Future<CalendarCache> _cache = _open();
+  RandomAccessFile? _cacheLease;
 
-  Future<CalendarCache> _open() async => CalendarCache.open(
-    path.join(await desktopCacheDirectory(), 'calendar.sqlite'),
-  );
+  Future<CalendarCache> _open() async {
+    final directory = await desktopCacheDirectory();
+    _cacheLease ??= await lockDesktopCache(directory, FileLock.blockingShared);
+    return CalendarCache.open(path.join(directory, 'calendar.sqlite'));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_cacheLease?.close());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
@@ -318,6 +330,8 @@ class _CalendarRootState extends State<_CalendarRoot> {
   bool _loading = true;
   bool _accountOpen = false;
   Future<void>? _runningSync;
+  DBusClient? _calendarBus;
+  bool _remoteSyncRequested = false;
   var _reloads = 0;
   var _installed = 0;
   SyncStatus _status = SyncStatus.idle;
@@ -335,6 +349,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
         unawaited(_screen.currentState?.importCalendar(file));
       },
     );
+    unawaited(_registerCalendarControl());
     unawaited(_load());
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _sync());
   }
@@ -344,9 +359,50 @@ class _CalendarRootState extends State<_CalendarRoot> {
     _timer?.cancel();
     widget.window?.flushPendingDeletes = null;
     setDesktopHandlers();
+    unawaited(_calendarBus?.close());
     _http.close();
     unawaited(widget.cache.close());
     super.dispose();
+  }
+
+  Future<void> _registerCalendarControl() async {
+    try {
+      final bus = await CalendarControl(() {
+        _remoteSyncRequested = true;
+        _sync();
+      }, _compareVisibility).register();
+      if (mounted) {
+        _calendarBus = bus;
+      } else {
+        await bus.close();
+      }
+    } on Exception {
+      return;
+    } on StateError {
+      return;
+    }
+  }
+
+  Future<bool> _compareVisibility(
+    String accountKey,
+    Uri href,
+    bool expected,
+    bool visible,
+  ) async {
+    final changed = await widget.cache.compareVisibility(
+      accountKey,
+      href,
+      expected,
+      visible,
+    );
+    if (changed) {
+      unawaited(
+        _reload().onError((_, _) {
+          if (mounted) setState(() => _error = CalendarError.storage);
+        }),
+      );
+    }
+    return changed;
   }
 
   Future<void> _receiveFiles() async {
@@ -477,10 +533,16 @@ class _CalendarRootState extends State<_CalendarRoot> {
     if (!mounted || account == null || _runningSync != null || _accountOpen) {
       return;
     }
+    _remoteSyncRequested = false;
     _addressLookup = _loadAddresses(account);
     final running = _performSync(account);
     _runningSync = running;
-    unawaited(running.whenComplete(() => _runningSync = null));
+    unawaited(
+      running.whenComplete(() {
+        _runningSync = null;
+        if (_remoteSyncRequested) _sync();
+      }),
+    );
   }
 
   Future<void> _performSync(Account account) async {
@@ -532,7 +594,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       ),
     );
     _accountOpen = false;
-    if (saved == true) _sync();
+    if (saved == true || _remoteSyncRequested) _sync();
   }
 
   Future<void> _setCalendarVisibility(Uri href, bool visible) async {

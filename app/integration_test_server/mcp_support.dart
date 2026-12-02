@@ -1,0 +1,398 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/icalendar.dart';
+import 'package:easycalendar/data/cache.dart';
+import 'package:easycalendar/platform/calendar_control.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as path;
+
+import 'fixtures.dart';
+
+const testSecretKey = 'mcp-test-profile';
+final testDav = Uri.parse(
+  Platform.environment['EASYCALENDAR_CADDY'] == 'true'
+      ? 'http://127.0.0.1:18143'
+      : endpoint.toString(),
+);
+
+class McpProfile {
+  McpProfile(this.directory, this.environment, this.uri);
+
+  final Directory directory;
+  final Map<String, String> environment;
+  final Uri uri;
+
+  String get data => environment['XDG_DATA_HOME']!;
+  String get appDirectory => path.join(data, calendarAppId);
+  String get database => path.join(appDirectory, 'calendar.sqlite');
+
+  static Future<McpProfile> create(Uri uri, {bool seedAccount = true}) async {
+    final directory = await Directory.systemTemp.createTemp(
+      'easycalendar-mcp-test-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final environment = {
+      'PATH': Platform.environment['PATH']!,
+      'TMPDIR': directory.path,
+      'HOME': directory.path,
+      'XDG_CACHE_HOME': path.join(directory.path, 'cache'),
+      'XDG_CONFIG_HOME': path.join(directory.path, 'config'),
+      'XDG_DATA_HOME': path.join(directory.path, 'data'),
+      'XDG_RUNTIME_DIR': path.join(directory.path, 'runtime'),
+      'TZ': 'Europe/Prague',
+      'LANG': 'en_US.UTF-8',
+      'GDK_BACKEND': 'x11',
+      'GTK_USE_PORTAL': '0',
+      'NO_AT_BRIDGE': '1',
+    };
+    final profile = McpProfile(directory, environment, uri);
+    for (final (name, value) in environment.entries.map(
+      (entry) => (entry.key, entry.value),
+    )) {
+      if (name.startsWith('XDG_')) await Directory(value).create();
+    }
+    await profile.run('chmod', ['700', environment['XDG_RUNTIME_DIR']!]);
+    final bus = await profile.start('dbus-daemon', [
+      '--session',
+      '--nofork',
+      '--print-address=1',
+    ]);
+    final address = await utf8.decoder
+        .bind(bus.stdout)
+        .transform(const LineSplitter())
+        .first
+        .timeout(const Duration(seconds: 5));
+    environment['DBUS_SESSION_BUS_ADDRESS'] = address;
+
+    final keyring = await profile.start('gnome-keyring-daemon', [
+      '--foreground',
+      '--components=secrets',
+    ]);
+    unawaited(keyring.stdout.drain<void>());
+    await profile.waitFor(() => profile.hasOwner('org.freedesktop.secrets'));
+    await profile.stdinCommand(
+      'python3',
+      [
+        '-I',
+        '-c',
+        '''
+import sys
+import gi
+gi.require_version("Secret", "1")
+from gi.repository import Secret
+
+name = "$calendarAppId/FlutterSecureStorage"
+schema = Secret.Schema.new(name, Secret.SchemaFlags.NONE,
+                           {"account": Secret.SchemaAttributeType.STRING})
+service = Secret.Service.get_sync(Secret.ServiceFlags.OPEN_SESSION)
+session = Secret.Collection.for_alias_sync(
+    service, Secret.COLLECTION_SESSION, Secret.CollectionFlags.NONE)
+assert service.set_alias_sync(Secret.COLLECTION_DEFAULT, session)
+credentials = sys.stdin.read()
+if credentials:
+    assert Secret.password_store_sync(
+        schema, {"account": "$calendarAppId.secureStorage"},
+        Secret.COLLECTION_SESSION, name, credentials
+    )
+''',
+      ],
+      seedAccount
+          ? jsonEncode({
+              '$calendarAppId.account.$testSecretKey': 'easycalendar-local',
+            })
+          : '',
+    );
+
+    if (!seedAccount) return profile;
+    await Directory(profile.appDirectory).create();
+    await profile.run('chmod', ['700', profile.appDirectory]);
+    final client = http.Client();
+    final cache = await CalendarCache.open(profile.database);
+    try {
+      final caldav = connect(client, url: uri);
+      await cache.setAccount(
+        Account(secretKey: testSecretKey, url: uri, username: 'easycalendar'),
+        await caldav.discover(),
+        replace: false,
+      );
+      await cache.setPreferences({
+        'timedReminders': '[900]',
+        'allDayReminders': '[-32400]',
+        'replyDelivery': 'thunderbird',
+      });
+    } finally {
+      client.close();
+      await cache.close();
+    }
+    return profile;
+  }
+
+  Future<bool> hasOwner(String name) async {
+    final result = await run('gdbus', [
+      'call',
+      '--session',
+      '--dest',
+      'org.freedesktop.DBus',
+      '--object-path',
+      '/org/freedesktop/DBus',
+      '--method',
+      'org.freedesktop.DBus.NameHasOwner',
+      name,
+    ]);
+    return (result.stdout as String).trim() == '(true,)';
+  }
+
+  Future<Process> start(
+    String program,
+    List<String> args, {
+    File? errorLog,
+  }) async {
+    final process = await Process.start(
+      program,
+      args,
+      environment: environment,
+      includeParentEnvironment: false,
+    );
+    if (errorLog == null) {
+      unawaited(process.stderr.drain<void>());
+    } else {
+      unawaited(process.stderr.pipe(errorLog.openWrite()));
+    }
+    addTearDown(() async {
+      process.kill();
+      await process.exitCode.timeout(const Duration(seconds: 5));
+    });
+    return process;
+  }
+
+  Future<ProcessResult> run(String program, List<String> args) async {
+    final result = await Process.run(
+      program,
+      args,
+      environment: environment,
+      includeParentEnvironment: false,
+    ).timeout(const Duration(seconds: 10));
+    expect(result.exitCode, 0, reason: '$program failed');
+    return result;
+  }
+
+  Future<void> stdinCommand(
+    String program,
+    List<String> args,
+    String input,
+  ) async {
+    final process = await Process.start(
+      program,
+      args,
+      environment: environment,
+      includeParentEnvironment: false,
+    );
+    addTearDown(process.kill);
+    final errors = utf8.decoder.bind(process.stderr).join();
+    unawaited(process.stdout.drain<void>());
+    process.stdin.write(input);
+    await process.stdin.close();
+    expect(
+      await process.exitCode.timeout(const Duration(seconds: 10)),
+      0,
+      reason: '$program failed: ${await errors}',
+    );
+  }
+
+  Future<void> waitFor(
+    Future<bool> Function() condition, {
+    Duration timeout = const Duration(seconds: 5),
+    String? reason,
+  }) async {
+    final timer = Stopwatch()..start();
+    do {
+      if (await condition()) return;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    } while (timer.elapsed < timeout);
+    fail('${reason ?? 'Condition did not become true'} after ${timer.elapsed}');
+  }
+
+  Future<String> createIcs(String filename, String text) async {
+    final file = File(path.join(directory.path, filename));
+    await file.writeAsBytes(encodeIcalendar(text));
+    return file.path;
+  }
+}
+
+class McpProcess {
+  McpProcess(this.process)
+    : _output = StreamIterator(
+        process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+
+  final Process process;
+  final StreamIterator<String> _output;
+  int _id = 0;
+
+  static Future<McpProcess> start(McpProfile profile) async {
+    final executable = Platform.environment['EASYCALENDAR_MCP_TEST_BIN'];
+    final child = await profile.start(
+      executable ?? 'dart',
+      executable == null ? ['run', 'bin/easycalendar_mcp.dart'] : [],
+    );
+    final mcp = McpProcess(child);
+    addTearDown(mcp.close);
+    return mcp;
+  }
+
+  Future<void> initialize() async {
+    final reply = await request('initialize', {
+      'protocolVersion': '2025-11-25',
+      'capabilities': <String, Object?>{},
+      'clientInfo': {'name': 'easycalendar-integration', 'version': '1'},
+    });
+    expect(reply['protocolVersion'], '2025-11-25');
+    expect(map(reply['capabilities']), contains('tools'));
+    process.stdin.writeln(
+      jsonEncode({'jsonrpc': '2.0', 'method': 'notifications/initialized'}),
+    );
+    expect(await request('ping'), isEmpty);
+  }
+
+  Future<Map<String, Object?>> request(
+    String method, [
+    Map<String, Object?>? params,
+  ]) async {
+    final id = ++_id;
+    process.stdin.writeln(
+      jsonEncode({
+        'jsonrpc': '2.0',
+        'id': id,
+        'method': method,
+        'params': ?params,
+      }),
+    );
+    await process.stdin.flush();
+    expect(
+      await _output.moveNext().timeout(const Duration(seconds: 35)),
+      isTrue,
+    );
+    final reply = map(jsonDecode(_output.current));
+    expect(reply['id'], id);
+    expect(reply['error'], isNull);
+    return map(reply['result']);
+  }
+
+  Future<Map<String, Object?>> call(
+    String name, [
+    Map<String, Object?> arguments = const {},
+    String? expectedError,
+  ]) async {
+    final result = await request('tools/call', {
+      'name': name,
+      'arguments': arguments,
+    });
+    expect(
+      result['isError'] == true,
+      expectedError != null,
+      reason: '$name returned $result',
+    );
+    final content = map(result['structuredContent']);
+    expect(content['code'], expectedError);
+    return content;
+  }
+
+  Future<void> close() async {
+    await process.stdin.close();
+    await _output.cancel();
+    expect(await process.exitCode.timeout(const Duration(seconds: 8)), 0);
+  }
+}
+
+Map<String, Object?> map(Object? value) =>
+    (value as Map).cast<String, Object?>();
+
+List<Map<String, Object?>> maps(Object? value) =>
+    (value as List).map(map).toList();
+
+class DavTestProxy {
+  DavTestProxy(this.server, this.client);
+
+  final HttpServer server;
+  final http.Client client;
+  FutureOr<void> Function(HttpRequest)? beforeForward;
+  FutureOr<void> Function(HttpRequest, http.Response)? afterForward;
+  int? Function(HttpRequest)? reject;
+  int? Function(HttpRequest, http.Response)? responseStatus;
+  Uri get uri => Uri.parse('http://127.0.0.1:${server.port}');
+
+  static Future<DavTestProxy> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 18149);
+    final client = http.Client();
+    final proxy = DavTestProxy(server, client);
+    server.listen(proxy._route);
+    addTearDown(() async {
+      await server.close(force: true);
+      client.close();
+    });
+    return proxy;
+  }
+
+  Future<void> _route(HttpRequest incoming) async {
+    try {
+      await beforeForward?.call(incoming);
+      if (reject?.call(incoming) case final status?) {
+        await incoming.drain<void>();
+        incoming.response.statusCode = status;
+        return;
+      }
+      final outgoing = http.Request(
+        incoming.method,
+        testDav.resolveUri(incoming.uri),
+      )..followRedirects = false;
+      incoming.headers.forEach((name, values) {
+        if (!const [
+          'host',
+          'content-length',
+          'transfer-encoding',
+          'connection',
+          'accept-encoding',
+        ].contains(name)) {
+          outgoing.headers[name] = values.join(', ');
+        }
+      });
+      outgoing.headers['Accept-Encoding'] = 'identity';
+      outgoing.bodyBytes = await incoming.fold<List<int>>(
+        [],
+        (bytes, next) => bytes..addAll(next),
+      );
+      final response = await http.Response.fromStream(
+        await client.send(outgoing),
+      );
+      await afterForward?.call(incoming, response);
+      incoming.response.statusCode =
+          responseStatus?.call(incoming, response) ?? response.statusCode;
+      for (final entry in response.headers.entries) {
+        if (!const [
+          'transfer-encoding',
+          'content-length',
+          'connection',
+        ].contains(entry.key)) {
+          incoming.response.headers.set(entry.key, entry.value);
+        }
+      }
+      incoming.response.add(response.bodyBytes);
+    } catch (_) {
+      incoming.response.statusCode = 502;
+    } finally {
+      await incoming.response.close();
+    }
+  }
+}
+
+String changedHref(Map<String, Object?> result) =>
+    maps(result['changes']).first['href']! as String;
+
+Future<Map<String, Object?>> undo(
+  McpProcess mcp,
+  Map<String, Object?> change,
+) => mcp.call('change_undo', {'changeId': change['changeId']});

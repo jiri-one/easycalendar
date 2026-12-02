@@ -26,8 +26,9 @@ class PartialCalendarWrite implements Exception {
 }
 
 class CalendarImportStopped implements Exception {
-  const CalendarImportStopped(this.completed);
+  const CalendarImportStopped(this.completed, {this.cause});
   final int completed;
+  final Object? cause;
 }
 
 class InvitationWrite {
@@ -66,6 +67,7 @@ class EventWriter {
     this.zone, {
     this.now = DateTime.now,
     this.addresses = const {},
+    this.strictEtags = false,
     WriteHistory? history,
   }) : history = history ?? WriteHistory();
 
@@ -75,6 +77,7 @@ class EventWriter {
   final Set<String> addresses;
   final DateTime Function() now;
   final WriteHistory history;
+  final bool strictEtags;
 
   Future<void> create(EventDraft draft) async {
     await _writable(draft.calendar);
@@ -104,11 +107,11 @@ class EventWriter {
     await _writable(calendar);
     var completed = 0;
     for (final input in objects) {
-      final object = prepareImportedCalendar(
-        input,
-        dropParticipants: dropParticipants,
-      );
       try {
+        final object = prepareImportedCalendar(
+          input,
+          dropParticipants: dropParticipants,
+        );
         final uid = eventUid(object)!;
         final existing = await client.findEvent(calendar, uid);
         if (existing == null) {
@@ -146,9 +149,9 @@ class EventWriter {
               );
           }
         }
-      } on Exception {
+      } on Exception catch (error) {
         if (completed == 0) rethrow;
-        throw CalendarImportStopped(completed);
+        throw CalendarImportStopped(completed, cause: error);
       }
       completed++;
     }
@@ -179,6 +182,9 @@ class EventWriter {
         existing.href,
       );
       if (fresh == null) throw const EventMissing();
+      if (strictEtags && fresh.etag != existing.etag) {
+        throw const ResourceConflict();
+      }
       final document = fresh.parseWellFormed(_invalidObject);
       final latest = document.calendars.single;
       final changed = change(latest);
@@ -188,7 +194,7 @@ class EventWriter {
       try {
         return await finish(await _replace(fresh, raw));
       } on ResourceConflict {
-        if (attempt == 1) rethrow;
+        if (strictEtags || attempt == 1) rethrow;
       } on Exception catch (error) {
         if (_uncertain(error)) throw const PartialCalendarWrite();
         rethrow;
@@ -373,6 +379,9 @@ class EventWriter {
     var fresh = await _fresh(source);
     for (var attempt = 0; attempt < 2; attempt++) {
       ResourcePrecondition.existing(fresh);
+      if (strictEtags && fresh.etag != source.resource.etag) {
+        throw const ResourceConflict();
+      }
       final latest = EventResource(fresh, source, zone, addresses: addresses);
       // This app's own writes since the source was read are not conflicts.
       if (!overwrite &&
@@ -416,7 +425,7 @@ class EventWriter {
         }
         rethrow;
       } on ResourceConflict {
-        if (attempt > 0) rethrow;
+        if (strictEtags || attempt > 0) rethrow;
         final previous = fresh;
         fresh = await _fresh(source);
         if (overwrite &&

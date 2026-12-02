@@ -1,0 +1,955 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as path;
+import 'package:timezone/timezone.dart' as tz;
+
+import '../core/calendar.dart';
+import '../core/calendar_file.dart';
+import '../core/calendar_preferences.dart';
+import '../core/calendar_time.dart';
+import '../core/event_edit.dart';
+import '../core/event_index.dart';
+import '../core/event_mutation.dart';
+import '../core/icalendar.dart';
+import '../core/invitation.dart';
+import '../data/cache.dart';
+import '../data/caldav.dart';
+import '../data/event_writer.dart';
+import '../data/reply_mail.dart';
+import '../data/smtp_credentials.dart';
+import '../data/sync.dart';
+import '../platform/calendar_files.dart';
+import 'errors.dart';
+import 'event_input.dart';
+import 'journal.dart';
+import 'journaled_dav.dart';
+import 'linux.dart';
+
+class CalendarTools {
+  CalendarTools(this.directory) : desktop = LinuxCalendarControl(directory);
+
+  final String directory;
+  final LinuxCalendarControl desktop;
+
+  Future<Json> call(String name, Json args) async {
+    final desktopPath = path.join(directory, 'calendar.sqlite');
+    if (!await File(desktopPath).exists()) {
+      throw const ToolFailure(
+        'no_account',
+        'Set up EasyCalendar with a CalDAV account first.',
+      );
+    }
+    final app = await CalendarCache.openReadOnly(desktopPath);
+    try {
+      final account = await app.account();
+      if (account == null) {
+        throw const ToolFailure(
+          'no_account',
+          'Set up EasyCalendar with a CalDAV account first.',
+        );
+      }
+      accountUri(account.url.toString());
+      final identity = sha256.convert(
+        utf8.encode(jsonEncode([account.url.toString(), account.username])),
+      );
+      final state = path.join(directory, 'mcp');
+      await _privateDirectory(state);
+      final lock = await File(path.join(state, 'session.lock'))
+          .open(mode: FileMode.append);
+      try {
+        try {
+          await lock.lock(FileLock.exclusive);
+        } on FileSystemException {
+          throw const ToolFailure(
+            'busy',
+            'Another EasyCalendar MCP process is running a tool. Try again shortly.',
+          );
+        }
+        final journal = ChangeJournal(
+          path.join(state, '$identity-journal.sqlite'),
+        );
+        final client = http.Client();
+        try {
+          final session = _Session(
+            app,
+            account,
+            client,
+            desktop,
+            journal.batch(name),
+            path.join(state, '$identity-cache.sqlite'),
+          );
+          Json? answer;
+          ToolFailure? failure;
+          List<String>? rollbackConflicts;
+          try {
+            answer = await session.run(name, args);
+          } catch (error) {
+            failure = describeError(error);
+            if (canCompensate(error) &&
+                session.batch.steps.every((step) => step.state != 'pending')) {
+              rollbackConflicts = await session.rollback();
+            }
+          }
+          final steps = session.batch.steps;
+          final delivery = session.batch.delivery;
+          if (failure == null && steps.any((step) => step.state == 'pending')) {
+            failure = const ToolFailure(
+              'partial_write',
+              'At least one write lacks a verified result. Check the journal and the listed resources.',
+            );
+          }
+          final changed = steps.isNotEmpty || delivery != null;
+          final desktopSync = steps.isNotEmpty || name == 'sync_now'
+              ? await session.notifyDesktop()
+              : null;
+          final effects = <String, Object?>{
+            if (changed) 'changeId': session.batch.id,
+            if (changed)
+              'changes': [
+                for (final step in steps)
+                  await session.reportStep(step, checkCurrent: failure != null),
+              ],
+            if (delivery != null) 'replyDelivery': delivery.summary(),
+            if (steps.any((step) => step.state == 'rolled_back'))
+              'rolledBack': steps.every((step) => step.state == 'rolled_back'),
+            if (rollbackConflicts?.isNotEmpty == true)
+              'rollbackConflicts': rollbackConflicts,
+            'desktopSync': ?desktopSync,
+          };
+          if (failure != null) {
+            throw ToolFailure(failure.code, failure.message, {
+              ...failure.details,
+              ...effects,
+            });
+          }
+          return {...answer!, ...effects};
+        } finally {
+          client.close();
+          journal.close();
+        }
+      } finally {
+        await lock.close();
+      }
+    } finally {
+      await app.close();
+    }
+  }
+
+  Future<void> _privateDirectory(String directory) async {
+    if (!await Directory(directory).exists()) {
+      await Process.run('mkdir', ['-m', '700', '--', directory]);
+    }
+    final stat = await FileStat.stat(directory);
+    if (stat.type != FileSystemEntityType.directory ||
+        stat.mode & 0x3f != 0 ||
+        await FileSystemEntity.isLink(directory)) {
+      throw const ToolFailure(
+        'storage',
+        'EasyCalendar MCP needs a private mcp directory with permissions 0700.',
+      );
+    }
+  }
+}
+
+class _Session {
+  _Session(
+    this.app,
+    this.account,
+    this.client,
+    this.desktop,
+    this.batch,
+    this.cachePath,
+  );
+
+  final CalendarCache app;
+  final Account account;
+  final http.Client client;
+  final LinuxCalendarControl desktop;
+  final ChangeBatch batch;
+  final String cachePath;
+  static const _passwords = LinuxPasswords();
+
+  static final _systemZone = linuxCalendarZone();
+  Future<tz.Location> get zone => _systemZone;
+  late final _prefs = app.preferences();
+  late final _desktopCalendars = app.calendars();
+  late final _dav = _openDav();
+  Future<String>? _desktopSync;
+
+  Future<String> notifyDesktop() => _desktopSync ??= desktop.notifySync();
+
+  Future<JournaledDav> _openDav() async {
+    final password = await _passwords.read(account.secretKey);
+    if (password == null || password.isEmpty) {
+      throw const ToolFailure(
+        'no_password',
+        'The CalDAV password is missing from EasyCalendar’s keyring item.',
+      );
+    }
+    return JournaledDav(client, account, password, batch);
+  }
+
+  Future<Json> run(String name, Json args) => switch (name) {
+    'calendar_list' => _calendarList(),
+    'calendar_create' => _calendarCreate(args),
+    'calendar_update' => _calendarUpdate(args),
+    'calendar_set_visibility' => _calendarVisibility(args),
+    'event_list' => _eventList(args),
+    'event_search' => _eventSearch(args),
+    'event_get' => _eventGet(args),
+    'event_create' => _eventCreate(args),
+    'event_update' => _eventChange(args, delete: false),
+    'event_delete' => _eventChange(args, delete: true),
+    'invitation_respond' => _invitationRespond(args),
+    'calendar_import' => _calendarImport(args),
+    'calendar_export' => _calendarExport(args),
+    'sync_now' => _syncNow(),
+    'changes_list' => Future.value({
+      'changes': batch.journal.recent(args['limit'] as int? ?? 20),
+    }),
+    'change_undo' => _undo(args),
+    _ => throw const ToolFailure('unknown_tool', 'Unknown EasyCalendar tool.'),
+  };
+
+  Future<T> _usingCache<T>(
+    Future<T> Function(CalendarCache, JournaledDav) operation,
+  ) async {
+    final dav = await _dav;
+    final cache = await CalendarCache.open(cachePath);
+    try {
+      return await operation(cache, dav);
+    } finally {
+      await cache.close();
+    }
+  }
+
+  Future<T> _withWriter<T>(
+    Future<T> Function(EventWriter, List<CalendarInfo>) action, {
+    bool lookupAddresses = false,
+  }) => _usingCache((cache, dav) async {
+    final calendars = await _discover(dav);
+    await cache.saveCalendars(calendars, authoritative: true);
+    final addresses = lookupAddresses
+        ? await _addresses(dav)
+        : const <String>{};
+    return action(
+      EventWriter(
+        cache,
+        dav,
+        await zone,
+        addresses: addresses,
+        strictEtags: true,
+      ),
+      calendars,
+    );
+  });
+
+  Future<Set<String>> _addresses(CalDavClient dav) async => {
+    ...await dav.calendarAddresses(),
+    for (final token in CalendarPreferences(await _prefs).aliasTokens)
+      if (mailbox(token) case final address?) address.toLowerCase(),
+  };
+
+  Future<bool> _visible(Uri href, {bool fresh = false}) async {
+    for (final calendar
+        in await (fresh ? app.calendars() : _desktopCalendars)) {
+      if (calendar.href == href) return calendar.visible;
+    }
+    final prefs = await (fresh ? app.preferences() : _prefs);
+    return prefs[CalendarCache.visibilityPreference(account.secretKey, href)] !=
+        '0';
+  }
+
+  CalendarInfo _withVisibility(CalendarInfo calendar, bool visible) =>
+      CalendarInfo(
+        href: calendar.href,
+        name: calendar.name,
+        color: calendar.color,
+        readOnly: calendar.readOnly,
+        available: calendar.available,
+        visible: visible,
+      );
+
+  Future<List<CalendarInfo>> _discover(CalDavClient dav) async => [
+    for (final calendar in await dav.discover())
+      _withVisibility(calendar, await _visible(calendar.href)),
+  ];
+
+  Uri _href(String value) {
+    final href = Uri.tryParse(value);
+    if (href == null ||
+        !href.hasAuthority ||
+        href.scheme != account.url.scheme ||
+        href.origin != account.url.origin ||
+        href.userInfo.isNotEmpty ||
+        href.hasFragment) {
+      invalid('Pass the full href returned by EasyCalendar for this account.');
+    }
+    return href;
+  }
+
+  CalendarInfo _calendar(List<CalendarInfo> calendars, String id) {
+    final href = _href(id);
+    return calendars.where((calendar) => calendar.href == href).singleOrNull ??
+        (throw const ToolFailure(
+          'not_found',
+          'The calendar does not exist in this account.',
+        ));
+  }
+
+  CalendarInfo _parent(List<CalendarInfo> calendars, Uri href) {
+    for (final calendar in calendars) {
+      final parent = calendar.href.path.endsWith('/')
+          ? calendar.href.path
+          : '${calendar.href.path}/';
+      if (href.path.startsWith(parent)) {
+        final suffix = href.path.substring(parent.length);
+        if (suffix.isNotEmpty && !suffix.contains('/')) return calendar;
+      }
+    }
+    throw const ToolFailure(
+      'not_found',
+      'The event is outside this account’s discovered calendars.',
+    );
+  }
+
+  String _name(String value) {
+    final name = value.trim();
+    if (name.isEmpty || RegExp(r'[\x00-\x1f\x7f]').hasMatch(name)) {
+      invalid('Enter a non-empty calendar name without control characters.');
+    }
+    return name;
+  }
+
+  Json _calendarJson(CalendarInfo calendar) => {
+    'href': calendar.href.toString(),
+    'name': calendar.name,
+    'color': calendar.color,
+    'visible': calendar.visible,
+    'writable': calendar.writable,
+  };
+
+  Future<Json> _calendarList() async => {
+    'calendars': (await _discover(await _dav)).map(_calendarJson).toList(),
+  };
+
+  Future<Json> _calendarCreate(Json args) async {
+    final name = _name(args['name'] as String);
+    final dav = await _dav;
+    return {'calendar': _calendarJson(await dav.addCalendar(name))};
+  }
+
+  Future<Json> _calendarUpdate(Json args) async {
+    if (!args.containsKey('name') && !args.containsKey('color')) {
+      invalid('Supply a calendar name or color.');
+    }
+    final dav = await _dav;
+    final current = _calendar(await _discover(dav), args['calendar'] as String);
+    final name = args['name'] == null
+        ? current.name
+        : _name(args['name'] as String);
+    final color = args.containsKey('color')
+        ? args['color'] as String?
+        : current.color;
+    if (color != null && color != current.color && !validCalendarColor(color)) {
+      invalid('Use a hex color such as #345678 or null to clear it.');
+    }
+    final updated = await dav.changeCalendar(current, name, color);
+    return {
+      'calendar': _calendarJson(_withVisibility(updated, current.visible)),
+    };
+  }
+
+  Future<Json> _calendarVisibility(Json args) async {
+    final current = _calendar(
+      await _discover(await _dav),
+      args['calendar'] as String,
+    );
+    final visible = args['visible'] as bool;
+    await _setVisibility(current.href, current.visible, visible);
+    return {'calendar': _calendarJson(_withVisibility(current, visible))};
+  }
+
+  Future<void> _setVisibility(Uri href, bool expected, bool visible) async {
+    if (expected == visible) return;
+    final step = batch.begin(
+      ChangeKind.visibility,
+      href,
+      href,
+      before: visibilityValue(expected),
+      after: visibilityValue(visible),
+    );
+    await batch.write(step, () async {
+      if (!await desktop.compareVisibility(account, href, expected, visible)) {
+        throw const ResourceConflict();
+      }
+    });
+    batch.applied(step);
+  }
+
+  Future<T> _withSnapshot<T>(Future<T> Function(CalendarSnapshot) action) =>
+      _usingCache((cache, dav) async {
+        await CalendarSync(cache, dav).run();
+        return action(await cache.snapshot());
+      });
+
+  Future<EventIndex> _index(Json args) => _withSnapshot((snapshot) async {
+    final target = args['calendar'] as String?;
+    final calendars = target == null
+        ? snapshot.calendars.where((calendar) => calendar.available)
+        : [
+            _calendar(
+              snapshot.calendars
+                  .where((calendar) => calendar.available)
+                  .toList(),
+              target,
+            ),
+          ];
+    final includeHidden = target != null || args['includeHidden'] == true;
+    return EventIndex(
+      CalendarSnapshot([
+        for (final calendar in calendars)
+          _withVisibility(
+            calendar,
+            includeHidden || await _visible(calendar.href),
+          ),
+      ], snapshot.resources),
+      await zone,
+    );
+  });
+
+  Future<Json> _eventList(Json args) async {
+    final start = parseDay(args['from'] as String);
+    final end = parseDay(args['until'] as String);
+    if (!end.isAfter(start) || end.difference(start).inDays > 366) {
+      invalid('Choose an exclusive end date within 366 days after the start.');
+    }
+    final index = await _index(args);
+    final results = index.window(start, end);
+    final offset = args['offset'] as int? ?? 0;
+    final limit = args['limit'] as int? ?? 100;
+    return {
+      'events': results.events.skip(offset).take(limit).map(eventJson).toList(),
+      'timeZone': index.zone.name,
+      if (results.events.length > offset + limit) 'nextOffset': offset + limit,
+      if (results.truncated) 'truncated': true,
+    };
+  }
+
+  Future<Json> _eventSearch(Json args) async {
+    final query = (args['query'] as String).trim();
+    if (query.isEmpty) invalid('Enter search text.');
+    final index = await _index(args);
+    return {
+      'events': index
+          .search(query, dayOf(tz.TZDateTime.now(index.zone)))
+          .take(args['limit'] as int? ?? 80)
+          .map(eventJson)
+          .toList(),
+      'timeZone': index.zone.name,
+    };
+  }
+
+  Future<CalendarResource> _resource(
+    CalDavClient dav,
+    List<CalendarInfo> calendars,
+    Json args, {
+    bool forWrite = false,
+  }) async {
+    final href = _href(args['href'] as String);
+    final parent = _parent(calendars, href).href;
+    final resource = forWrite
+        ? await dav.getResourceForWrite(parent, href)
+        : await dav.getResource(parent, href);
+    if (resource == null) {
+      if (args['etag'] != null) throw const ResourceConflict();
+      throw const EventMissing();
+    }
+    if (args['etag'] case final String expected
+        when expected != resource.etag) {
+      throw const ResourceConflict();
+    }
+    return resource;
+  }
+
+  Future<CalendarEvent> _occurrence(
+    CalendarResource resource,
+    List<CalendarInfo> calendars,
+    Json args,
+  ) async {
+    final calendar = _calendar(calendars, resource.calendar.toString());
+    final id = args['recurrenceId'] as String?;
+    final index = EventIndex(
+      CalendarSnapshot([_withVisibility(calendar, true)], [resource]),
+      await zone,
+    );
+    return index.resourceEvent(id == null ? null : recurrenceAnchor(id)) ??
+        (throw const EventMissing());
+  }
+
+  Future<Json> _eventGet(Json args) async {
+    final dav = await _dav;
+    final calendars = await _discover(dav);
+    final CalendarResource resource;
+    try {
+      resource = await _resource(dav, calendars, args, forWrite: true);
+    } on UnusableResourceEtag {
+      final readable = await _resource(dav, calendars, args);
+      return _describeResource(readable, calendars, args);
+    }
+    return _describeResource(resource, calendars, args);
+  }
+
+  Future<Json> _describeResource(
+    CalendarResource resource,
+    List<CalendarInfo> calendars,
+    Json args,
+  ) async {
+    final event = await _occurrence(resource, calendars, args);
+    final times = EventTimes.forEvent(event, await zone);
+    String wall(DateTime value) => value.toIso8601String().substring(0, 19);
+    return {
+      'event': {
+        ...eventJson(event),
+        if (!event.allDay) 'localStart': wall(times.start),
+        if (!event.allDay) 'localEnd': wall(times.end),
+      },
+      'timeZone': (await zone).name,
+      if (args['raw'] == true) 'icalendar': resource.raw,
+    };
+  }
+
+  Future<Json> _eventCreate(Json args) =>
+      _withWriter((writer, calendars) async {
+        final calendar = _calendar(calendars, args['calendar'] as String);
+        final draft = eventDraft(
+          args,
+          calendar.href,
+          writer.zone,
+          CalendarPreferences(await _prefs),
+        );
+        await writer.create(draft);
+        return {'created': true, 'timeZone': writer.zone.name};
+      });
+
+  Future<Json> _eventChange(Json args, {required bool delete}) => _withWriter((
+    writer,
+    calendars,
+  ) async {
+    final scope = EditScope.values.byName(args['scope'] as String);
+    final resource = await _resource(
+      writer.client,
+      calendars,
+      args,
+      forWrite: true,
+    );
+    final event = await _occurrence(resource, calendars, args);
+    final source = event.source!;
+    if (scope != EditScope.all &&
+        (!source.recurring || args['recurrenceId'] == null)) {
+      invalid(
+        'Use scope all for a single event. For only or following, pass the recurrenceId.',
+      );
+    }
+    EventPatch? patch;
+    if (!delete) {
+      final changes = (args['changes'] as Map).cast<String, Object?>();
+      final calendar = changes['calendar'] == null
+          ? event.calendar
+          : _calendar(calendars, changes['calendar'] as String);
+      final before = EventDraft.forEvent(event, writer.zone);
+      final after = eventDraft(
+        changes,
+        calendar.href,
+        writer.zone,
+        CalendarPreferences(await _prefs),
+        previous: before,
+      );
+      patch = EventPatch(
+        before,
+        after,
+        dropDetached: {...?((args['dropDetached'] as List?)?.cast<String>())},
+      );
+    }
+    await writer.edit(source, patch, scope);
+    return {'scope': scope.name, 'href': resource.href.toString()};
+  }, lookupAddresses: true);
+
+  Future<File> _icsFile(String value, {required bool read}) async {
+    final file = File(value);
+    if (!path.isAbsolute(value) || !value.toLowerCase().endsWith('.ics')) {
+      invalid('Supply an absolute path ending in .ics.');
+    }
+    if (read) {
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) {
+        throw const ToolFailure('filesystem', 'Supply a non-empty .ics file.');
+      }
+      if (stat.size > maxCalendarBytes) throw const CalendarInputLimit();
+    }
+    return file;
+  }
+
+  Future<List<int>> _readIcs(String filename) async {
+    final file = await _icsFile(filename, read: true);
+    return readCalendarBytes(
+      file.openRead(),
+      maxCalendarBytes,
+    ).timeout(const Duration(seconds: 10));
+  }
+
+  Future<Json> _calendarImport(Json args) async {
+    final bytes = await _readIcs(args['path'] as String);
+    return _withWriter((writer, calendars) async {
+      final target = _calendar(calendars, args['calendar'] as String);
+      final choice = ImportChoice.values.byName(
+        args['onCollision'] as String? ?? 'skip',
+      );
+      final objects = importCalendarObjects(bytes);
+      final count = await writer.importObjects(
+        target.href,
+        objects,
+        chooseCollision: (_) async => choice,
+        dropParticipants: args['dropParticipants'] == true,
+      );
+      return {'imported': count, 'skipped': objects.length - count};
+    });
+  }
+
+  Future<Json> _calendarExport(Json args) => _withSnapshot((snapshot) async {
+    final calendar = _calendar(
+      snapshot.calendars.where((calendar) => calendar.available).toList(),
+      args['calendar'] as String,
+    );
+    final items = snapshot.resources
+        .where((entry) => entry.calendar == calendar.href)
+        .toList();
+    final data = calendarExport(items);
+    final filename = args['path'] as String?;
+    if (filename == null) return {'ics': data, 'resources': items.length};
+    final file = await _icsFile(filename, read: false);
+    await writeCalendarFile(file.path, encodeIcalendar(data), replace: false);
+    return {'path': filename, 'resources': items.length};
+  });
+
+  Future<Json> _invitationRespond(Json args) async {
+    final href = args['href'] as String?;
+    final filename = args['path'] as String?;
+    if ((href == null) == (filename == null)) {
+      invalid('Supply either href or path.');
+    }
+    if (filename != null &&
+        (args['recurrenceId'] != null || args['etag'] != null)) {
+      invalid(
+        'Use invitationIndex for a file containing more than one invitation.',
+      );
+    }
+    final List<MeetingInvitation>? imported = filename == null
+        ? null
+        : fileInvitations(
+            IcalDocument.parse(decodeIcalendar(await _readIcs(filename))),
+          );
+    final action = InvitationAction.values.byName(args['response'] as String);
+    return _withWriter((writer, calendars) async {
+      MeetingInvitation message;
+      if (imported != null) {
+        final index = args['invitationIndex'] as int?;
+        if (index == null && imported.length != 1 ||
+            index != null && index >= imported.length) {
+          throw ToolFailure(
+            'invalid_input',
+            'Choose an invitationIndex from the file.',
+            {
+              'invitations': [
+                for (final (i, item) in imported.indexed)
+                  {
+                    'index': i,
+                    'uid': item.uid,
+                    'title': item.event.property('SUMMARY')?.text,
+                  },
+              ],
+            },
+          );
+        }
+        message = imported[index ?? 0];
+      } else {
+        if (args['etag'] == null) {
+          invalid('Supply the event etag when responding by href.');
+        }
+        final resource = await _resource(
+          writer.client,
+          calendars,
+          args,
+          forWrite: true,
+        );
+        final event = await _occurrence(resource, calendars, args);
+        message =
+            MeetingInvitation.fromEvent(
+              event,
+              writer.addresses,
+              local: writer.zone,
+              includeAnswered: true,
+            ) ??
+            (throw const ToolFailure(
+              'not_invited',
+              'The event is not an invitation for this account.',
+            ));
+        if (args['recurrenceId'] != null) {
+          message = message.atOccurrence(event, writer.zone);
+        }
+      }
+      if (message.cancellation) {
+        invalid('This tool responds to invitations with METHOD:REQUEST.');
+      }
+      final recipient = message.recipient;
+      if (recipient == null) {
+        invalid('The meeting organizer has no valid mailbox.');
+      }
+      final invitee = args['identity'] as String?;
+      final candidates = message.invitees(writer.addresses);
+      final identity = invitee == null
+          ? candidates.singleOrNull
+          : candidates
+                .where(
+                  (candidate) =>
+                      calendarAddress(candidate.rawValue)?.toLowerCase() ==
+                      invitee.toLowerCase(),
+                )
+                .singleOrNull;
+      if (identity == null) {
+        throw ToolFailure(
+          'identity_required',
+          'Choose an identity invited to this meeting.',
+          {
+            'identities': candidates
+                .map((candidate) => calendarAddress(candidate.rawValue))
+                .toList(),
+          },
+        );
+      }
+      final existing =
+          message.source?.resource ?? await writer.findInvitation(message);
+      final target = args['calendar'] as String?;
+      final calendar = target == null
+          ? null
+          : _calendar(calendars, target).href;
+      if (existing == null &&
+          calendar == null &&
+          action != InvitationAction.decline) {
+        invalid('Choose the destination calendar.');
+      }
+      if (existing != null &&
+          calendar != null &&
+          existing.calendar != calendar) {
+        invalid('This invitation already belongs to a different calendar.');
+      }
+      final preferences = CalendarPreferences(await _prefs);
+      final delivery = preferences.replyDelivery;
+      final tracksReply =
+          existing != null ||
+          action != InvitationAction.decline ||
+          delivery == ReplyDelivery.smtp;
+      if (tracksReply) {
+        batch.beginDelivery(recipient, {
+          'path': ?filename,
+          if (filename != null && args.containsKey('invitationIndex'))
+            'invitationIndex': args['invitationIndex'],
+          'href': ?href,
+          if (args.containsKey('recurrenceId'))
+            'recurrenceId': args['recurrenceId'],
+          if (calendar != null) 'calendar': calendar.toString(),
+          'identity': calendarAddress(identity.rawValue),
+        });
+      }
+      final InvitationWrite saved;
+      try {
+        saved = await writer.respond(
+          message,
+          action,
+          identity,
+          calendar,
+          existing,
+          preferences.defaultAlarms(
+            allDay: message.event.property('DTSTART')?.rawValue.length == 8,
+          ),
+        );
+      } catch (error) {
+        if (tracksReply && batch.steps.isEmpty && canCompensate(error)) {
+          batch.finishDelivery('draft');
+        }
+        rethrow;
+      }
+      if (saved.serverScheduled) {
+        batch.finishDelivery('server');
+        return {'delivery': 'server', 'response': action.name};
+      }
+      final reply = saved.reply!;
+      final subject =
+          '${action.partstat}: ${message.event.property('SUMMARY')?.text ?? 'Calendar invitation'}';
+      if (delivery == ReplyDelivery.smtp) {
+        if (batch.steps.isNotEmpty) unawaited(notifyDesktop());
+        try {
+          final (:settings, :password) = await SmtpCredentials(
+            app,
+            _passwords,
+          ).read(readOnly: true);
+          await sendReply(
+            settings,
+            password,
+            ReplyMail(
+              sender: settings.sender,
+              recipient: recipient,
+              subject: subject,
+              body: 'Calendar reply',
+              reply: reply,
+            ),
+          );
+          batch.finishDelivery('smtp');
+          return {'delivery': 'smtp', 'response': action.name};
+        } catch (error) {
+          final uncertain = error is SmtpFailure && error.uncertain;
+          batch.finishDelivery(uncertain ? 'uncertain' : 'draft');
+          return {
+            'delivery': uncertain ? 'uncertain' : 'failed',
+            'response': action.name,
+            'reply': reply,
+            'recipient': recipient,
+            'subject': subject,
+          };
+        }
+      }
+      if (tracksReply) batch.finishDelivery('draft');
+      return {
+        'delivery': 'draft',
+        'preference': delivery.name,
+        'response': action.name,
+        'recipient': recipient,
+        'subject': subject,
+        'reply': reply,
+        if (saved.serverFailure != null) 'serverFailure': saved.serverFailure,
+      };
+    }, lookupAddresses: true);
+  }
+
+  Future<Json> _syncNow() => _usingCache(
+    (cache, dav) async => {'changed': await CalendarSync(cache, dav).run()},
+  );
+
+  Future<Json> _undo(Json args) async {
+    final id = args['changeId'] as String;
+    final original = batch.journal.steps(id);
+    final delivery = batch.journal.delivery(id);
+    if (original.isEmpty && delivery == null) {
+      throw const ToolFailure(
+        'not_found',
+        'No journal entry with that ID exists for this account.',
+      );
+    }
+    final active = original.reversed
+        .where((step) => step.reversedBy == null && step.state != 'rolled_back')
+        .toList();
+    if (active.isEmpty && (delivery == null || delivery.acknowledged)) {
+      throw const ToolFailure(
+        'already_undone',
+        'That change has already been undone or rolled back.',
+      );
+    }
+    if (active.any((step) => step.state != 'applied')) {
+      throw const ToolFailure(
+        'uncertain',
+        'At least one write lacks a verified result. Sync and inspect the affected items before changing them.',
+      );
+    }
+    if (active.isNotEmpty) {
+      final dav = await _dav;
+      final calendars = await _discover(dav);
+      final inverses = [
+        for (final step in active) await _reverse(step, dav, calendars),
+      ];
+      for (final (index, inverse) in inverses.indexed) {
+        batch.reversing = active[index];
+        await inverse();
+      }
+    }
+    if (delivery != null) batch.acknowledgeDelivery(id);
+    return {
+      'undone': id,
+      'calendarRestored': active.isNotEmpty,
+      if (delivery != null) 'invitationReply': delivery.undoNotice(),
+    };
+  }
+
+  Future<Future<void> Function()> _reverse(
+    ChangeStep step,
+    JournaledDav dav,
+    List<CalendarInfo> calendars,
+  ) async {
+    switch (step.kind) {
+      case ChangeKind.event:
+        if (!_calendar(calendars, step.calendar.toString()).writable) {
+          throw const UnsupportedEventEdit();
+        }
+        final current = await dav.getResourceForWrite(step.calendar, step.href);
+        if (!isCurrentResource(current, step)) throw const ResourceConflict();
+        return () => dav.restoreResource(step, current);
+      case ChangeKind.calendar:
+        final current = await dav.verifyCalendar(step);
+        return () => dav.restoreCalendar(step, current);
+      case ChangeKind.visibility:
+        _calendar(calendars, step.calendar.toString());
+        final expected = decodeVisibility(step.after!);
+        if (await _visible(step.href, fresh: true) != expected) {
+          throw const ResourceConflict();
+        }
+        return () =>
+            _setVisibility(step.href, expected, decodeVisibility(step.before!));
+    }
+  }
+
+  Future<List<String>?> rollback() async {
+    final active = batch.steps.reversed
+        .where((step) => step.state == 'applied')
+        .toList();
+    if (active.isEmpty || batch.delivery != null) return null;
+    final conflicts = <String>[];
+    batch.rollingBack = true;
+    try {
+      final dav = await _dav;
+      final calendars = await _discover(dav);
+      for (final step in active) {
+        try {
+          final inverse = await _reverse(step, dav, calendars);
+          batch.reversing = step;
+          await inverse();
+        } catch (_) {
+          conflicts.add(step.href.toString());
+        }
+      }
+    } catch (_) {
+      conflicts.addAll(active.map((step) => step.href.toString()));
+    }
+    return conflicts;
+  }
+
+  Future<Json> reportStep(ChangeStep step, {required bool checkCurrent}) async {
+    if (!checkCurrent ||
+        step.kind != ChangeKind.event ||
+        step.state == 'rolled_back') {
+      return step.summary();
+    }
+    try {
+      final current = await (await _dav).getResource(step.calendar, step.href);
+      return {
+        ...step.summary(),
+        'present': current != null,
+        if (current != null) 'currentEtag': current.etag,
+      };
+    } catch (_) {
+      return {...step.summary(), 'present': null};
+    }
+  }
+}

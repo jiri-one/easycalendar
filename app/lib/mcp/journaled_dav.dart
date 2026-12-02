@@ -1,0 +1,255 @@
+import '../core/calendar.dart';
+import '../data/caldav.dart';
+import 'errors.dart';
+import 'journal.dart';
+
+class JournaledDav extends CalDavClient {
+  JournaledDav(super.http, super.account, super.password, this.batch);
+
+  final ChangeBatch batch;
+
+  @override
+  Future<String?> putResource(
+    Uri calendar,
+    Uri href,
+    List<int> bytes,
+    ResourcePrecondition condition,
+  ) async {
+    final expected = condition.headers['If-Match'];
+    final current = expected == null
+        ? null
+        : await getResourceForWrite(calendar, href);
+    if (expected != null && current?.etag != expected) {
+      throw const ResourceConflict();
+    }
+    final step = batch.begin(
+      ChangeKind.event,
+      calendar,
+      href,
+      before: current?.bytes,
+      after: bytes,
+      beforeEtag: expected,
+    );
+    final etag = await batch.write(
+      step,
+      () => super.putResource(calendar, href, bytes, condition),
+    );
+    if (ResourcePrecondition.usableEtag(etag)) {
+      batch.applied(step, etag: etag);
+      return etag;
+    }
+    final stored = await getResourceForWrite(calendar, href);
+    if (stored == null || !journalBytesEqual(stored.bytes, bytes)) {
+      throw const ToolFailure(
+        'partial_write',
+        'The write succeeded but the server did not provide a verifiable version. Check the journal.',
+      );
+    }
+    batch.applied(step, etag: stored.etag, stored: stored.bytes);
+    return stored.etag;
+  }
+
+  @override
+  Future<void> deleteResource(CalendarResource resource) async {
+    final step = batch.begin(
+      ChangeKind.event,
+      resource.calendar,
+      resource.href,
+      before: resource.bytes,
+      beforeEtag: resource.etag,
+    );
+    final compensation = batch.reversing == null
+        ? batch.steps
+              .where(
+                (previous) =>
+                    previous.kind == ChangeKind.event &&
+                    previous.href == resource.href &&
+                    previous.before == null &&
+                    previous.state == 'applied' &&
+                    previous.afterEtag == resource.etag,
+              )
+              .lastOrNull
+        : null;
+    await batch.write(step, () => super.deleteResource(resource));
+    batch.applied(step, compensates: compensation?.id);
+  }
+
+  Future<CalendarInfo> addCalendar(String name) async {
+    int? step;
+    final CalendarInfo saved;
+    try {
+      saved = await super.createCalendar(
+        name,
+        beforeCreate: (target) {
+          step = batch.begin(
+            ChangeKind.calendar,
+            target,
+            target,
+            after: calendarMetadata(name, null),
+          );
+        },
+      );
+    } catch (error) {
+      if (step != null && definitelyRejected(error)) batch.cancel(step!);
+      rethrow;
+    }
+    final (current, etag) = await calendarRevision(saved.href);
+    if (current.name != saved.name || current.color != saved.color) {
+      throw const ResourceConflict();
+    }
+    batch.applied(
+      step!,
+      etag: etag,
+      stored: calendarMetadata(saved.name, saved.color),
+    );
+    return saved;
+  }
+
+  Future<CalendarInfo> changeCalendar(
+    CalendarInfo shown,
+    String name,
+    String? color, {
+    String? expected,
+  }) async {
+    final (current, etag) = await calendarRevision(shown.href);
+    if (current.name != shown.name ||
+        current.color != shown.color ||
+        expected != null && expected != etag) {
+      throw const ResourceConflict();
+    }
+    if (!current.writable) {
+      throw const DavFailure('calendar properties', status: 403);
+    }
+    if (name == current.name && color == current.color) return current;
+    final step = batch.begin(
+      ChangeKind.calendar,
+      shown.href,
+      shown.href,
+      before: calendarMetadata(current.name, current.color),
+      after: calendarMetadata(name, color),
+      beforeEtag: etag,
+    );
+    var accepted = false;
+    final CalendarInfo saved;
+    try {
+      saved = await super.updateCalendar(
+        shown,
+        name,
+        color,
+        ifMatch: etag,
+        onAccepted: () => accepted = true,
+      );
+    } catch (error) {
+      if (!accepted && definitelyRejected(error)) batch.cancel(step);
+      rethrow;
+    }
+    final (verified, afterEtag) = await calendarRevision(shown.href);
+    if (verified.name != saved.name || verified.color != saved.color) {
+      throw const ResourceConflict();
+    }
+    batch.applied(step, etag: afterEtag);
+    return saved;
+  }
+
+  Future<void> restoreResource(
+    ChangeStep step,
+    CalendarResource? current,
+  ) async {
+    if (!isCurrentResource(current, step)) throw const ResourceConflict();
+    if (step.before case final bytes?) {
+      await putResource(
+        step.calendar,
+        step.href,
+        bytes,
+        current == null
+            ? const ResourcePrecondition.newResource()
+            : ResourcePrecondition.existing(current),
+      );
+    } else {
+      await deleteResource(current!);
+    }
+  }
+
+  Future<void> restoreCalendar(
+    ChangeStep original,
+    CalendarInfo? current,
+  ) async {
+    final href = original.href;
+    if (original.before == null) {
+      int? step;
+      try {
+        await deleteEmptyCalendar(
+          href,
+          original.afterEtag!,
+          beforeDelete: () {
+            step = batch.begin(
+              ChangeKind.calendar,
+              href,
+              href,
+              before: original.after,
+              beforeEtag: original.afterEtag,
+            );
+          },
+        );
+      } catch (error) {
+        if (step != null && definitelyRejected(error)) batch.cancel(step!);
+        rethrow;
+      }
+      batch.applied(step!);
+      return;
+    }
+    final (name, color) = decodeCalendarMetadata(original.before!);
+    if (current != null) {
+      await changeCalendar(current, name, color, expected: original.afterEtag);
+      return;
+    }
+    final step = batch.begin(
+      ChangeKind.calendar,
+      href,
+      href,
+      after: original.before,
+    );
+    await batch.write(
+      step,
+      () => createCalendarAt(href, name, color, retryAfterUncertain: false),
+    );
+    final (saved, etag) = await calendarRevision(href);
+    if (saved.name != name || saved.color != color) {
+      throw const ResourceConflict();
+    }
+    batch.applied(step, etag: etag);
+  }
+
+  Future<CalendarInfo?> verifyCalendar(ChangeStep step) async {
+    final (CalendarInfo, String?)? current;
+    try {
+      current = await calendarRevision(step.href);
+    } on DavFailure catch (error) {
+      if (step.after == null && (error.status == 404 || error.status == 410)) {
+        return null;
+      }
+      rethrow;
+    }
+    if (step.after == null) throw const ResourceConflict();
+    final (info, etag) = current;
+    if ((info.name, info.color) != decodeCalendarMetadata(step.after!) ||
+        step.afterEtag != null && etag != step.afterEtag) {
+      throw const ResourceConflict();
+    }
+    if (step.before == null) {
+      if (await calendarHasMembers(step.href)) {
+        throw const ToolFailure(
+          'calendar_not_empty',
+          'The created calendar contains items. It will be kept.',
+        );
+      }
+      if (step.afterEtag == null) {
+        throw const ToolFailure(
+          'unsupported_precondition',
+          'This CalDAV server has no collection ETag. EasyCalendar cannot conditionally remove the created calendar.',
+        );
+      }
+    }
+    return info;
+  }
+}
