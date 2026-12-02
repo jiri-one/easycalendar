@@ -29,6 +29,7 @@ It also plans medication. A doctor's instructions become dose reminders, pack by
 ### Medication plans
 
 - Set an event's Type to Medication to turn a prescription into a plan for yourself or someone else. Each pack has its own units per dose, dose times and days. "2 tablets three times a day from the first pack, then 1 tablet from the second" is one plan, and so is "one vial on Mondays and Thursdays".
+- The dose can also change partway through one pack. Choose Add a pack, select Use the same pack as above and divide the pack's units between the two entries. A box of 100 taken 2 tablets at a time for the first 50 and 1 tablet after that is then a single pack. Doses before the change say when and to what the dose changes, and the units left are counted for the whole box.
 - Choose tablets, capsules, vials, ampoules, sachets, drops or millilitres, or enter your own unit.
 - Before you save, the editor shows the schedule: each pack's dates and number of doses, any dose that has to be finished from the next pack, and the call.
 - A reminder to call for the next pack comes a chosen number of Czech working days before the last dose, five by default, skipping weekends and public holidays. Each plan has its own call, with the doctor's name and phone if you add them.
@@ -121,7 +122,7 @@ The server uses the account configured in EasyCalendar and the unlocked desktop 
 
 Event lists and searches include hidden calendars by default and report whether each calendar is visible. Both tools accept a date range and a calendar filter, and return a page at a time.
 
-Read medication plans with `medication_plan_get` by plan ID or any event href. The result includes the revision, the remaining schedule from `at` (defaults to now), stock, and `saveInput` for `medication_plan_save`. Use `dryRun: true` to preview a new plan or change one from `effectiveAt`. Use `medication_plan_end` to keep earlier doses, or `deleteWhole: true` to remove the whole plan. Edits and ending use the current `expectedRevision`. The desktop opens the dose and call events as one plan.
+Read medication plans with `medication_plan_get` by plan ID or any event href. The result includes the revision, the remaining schedule from `at` (defaults to now), stock, and `saveInput` for `medication_plan_save`. Use `dryRun: true` to preview a new plan or change one from `effectiveAt`. Use `medication_plan_end` to keep earlier doses, or `deleteWhole: true` to remove the whole plan. Edits and ending use the current `expectedRevision`. The desktop opens the dose and call events as one plan. To change the dose within one box, mark the later entry in `packs` with `continuesPreviousPack: true`. The entries' `units` then add up to the box, and `remainingUnits` and `stock` count the whole box.
 
 `event_get`, `event_list`, and `event_search` identify plan events by `planId` and `planRole`. To move a dose, send only its new `start`. To move or delete one dose, use scope `only` for a recurring series or `all` for a dose that occurs once. The call reminder can be deleted with scope `all`. Use the planner tools to change the plan. `calendar_import` skips plan events.
 

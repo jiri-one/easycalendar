@@ -29,6 +29,7 @@ Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balen
 ### Plány léků
 
 - Typ Lék udělá z předpisu plán pro vás nebo pro někoho dalšího. Každé balení má vlastní počet jednotek na dávku, časy i dny. Jedním plánem je „z prvního balení 2 tablety třikrát denně, z druhého 1 tableta“ stejně jako „jedna lahvička v pondělí a ve čtvrtek“.
+- Dávka se může změnit i uprostřed jednoho balení. Zvolte Přidat balení, zaškrtněte Pokračovat ze stejného balení a rozdělte jednotky balení mezi obě dávkování. Krabička 100 tablet, ze které se prvních 50 bere po dvou a zbytek po jedné, je pak jedno balení. Dávky před změnou uvádějí, kdy a na kolik se dávka mění, a zbývající jednotky se počítají za celou krabičku.
 - Jednotku vyberete z nabídky (tablety, kapsle, lahvičky, ampule, sáčky, kapky, mililitry), nebo napíšete vlastní.
 - Editor před uložením ukáže rozpis: termíny a počet dávek každého balení, dávku, kterou je potřeba dobrat z dalšího balení, a zavolání.
 - Připomenutí, že je čas zavolat o další balení, přijde zvolený počet českých pracovních dní před poslední dávkou, ve výchozím nastavení pět, mimo víkendy a svátky. Každý plán má vlastní zavolání, se jménem a telefonem lékaře, pokud je zadáte.
@@ -121,7 +122,7 @@ Server používá účet nastavený v EasyCalendaru a odemčenou systémovou kl�
 
 Výpis i hledání ve výchozím nastavení zahrnují skryté kalendáře a uvádějí, zda je kalendář viditelný. U obou lze vymezit období i kalendář a procházet výsledky po stránkách.
 
-Plán léku načtete přes `medication_plan_get` pomocí ID plánu nebo adresy libovolné jeho události. Výsledek obsahuje revizi, zbývající dávky od času `at` (výchozí je aktuální čas), zásobu a vstup `saveInput` pro `medication_plan_save`. Pro náhled nového plánu nebo změny od času `effectiveAt` použijte `dryRun: true`. Nástroj `medication_plan_end` ponechá dřívější dávky. Volbou `deleteWhole: true` smažete celý plán. Pro změnu nebo ukončení předejte aktuální `expectedRevision`. Aplikace dávky i připomenutí zavolání otevírá jako jeden plán.
+Plán léku načtete přes `medication_plan_get` pomocí ID plánu nebo adresy libovolné jeho události. Výsledek obsahuje revizi, zbývající dávky od času `at` (výchozí je aktuální čas), zásobu a vstup `saveInput` pro `medication_plan_save`. Pro náhled nového plánu nebo změny od času `effectiveAt` použijte `dryRun: true`. Nástroj `medication_plan_end` ponechá dřívější dávky. Volbou `deleteWhole: true` smažete celý plán. Pro změnu nebo ukončení předejte aktuální `expectedRevision`. Aplikace dávky i připomenutí zavolání otevírá jako jeden plán. Změnu dávky v rámci jedné krabičky zapíšete jako další položku `packs` s `continuesPreviousPack: true`. Jednotky `units` položek jedné krabičky pak dávají dohromady její obsah a `remainingUnits` i `stock` počítají celou krabičku.
 
 Nástroje `event_get`, `event_list` a `event_search` uvádějí u událostí plánu `planId` a `planRole`. Při přesunu dávky předejte jen nový `start`. Pro přesun nebo smazání jedné dávky použijte rozsah `only` u série nebo `all` u jednorázové dávky. Připomenutí zavolání lze smazat s rozsahem `all`. Ke změně plánu použijte plánovací nástroje. `calendar_import` události plánu přeskakuje.
 
