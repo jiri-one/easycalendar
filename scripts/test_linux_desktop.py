@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
-        tests = ROOT / '.ai/linux-desktop-tests'
+        tests = Path(os.environ.get('EASYCALENDAR_TEST_TMP', ROOT / '.ai/linux-desktop-tests'))
         tests.mkdir(parents=True, exist_ok=True)
         temporary = tempfile.TemporaryDirectory(dir=tests)
         self.addCleanup(temporary.cleanup)
@@ -27,9 +27,13 @@ class DesktopTests(unittest.TestCase):
         self.home.mkdir()
         mocks = contextlib.ExitStack()
         self.addCleanup(mocks.close)
-        mocks.enter_context(patch.dict(os.environ, HOME=str(self.home)))
+        mocks.enter_context(patch.dict(
+            os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / 'config'),
+        ))
         mocks.enter_context(patch.object(desktop, 'ROOT', self.root))
         self.notify = mocks.enter_context(patch.object(desktop, 'notify'))
+        self.restart_reminders = desktop.restart_reminders
+        self.restart = mocks.enter_context(patch.object(desktop, 'restart_reminders'))
         self.state = self.root / '.ai/desktop'
         self.sdk = {'frameworkVersion': 'test', 'engineRevision': 'a'}
         self.flutter = self.root / 'flutter'
@@ -234,28 +238,161 @@ class DesktopTests(unittest.TestCase):
 
     def test_pruning_keeps_a_release_that_an_open_window_holds(self):
         first = self.current()
-        with (
-            patch.object(desktop, 'find_sdk', return_value=(self.flutter, self.sdk)),
-            patch.object(desktop.os, 'execv'),
-        ):
-            self.assertEqual(desktop.main([]), 0)
+        lease = desktop.hold(first.parent)
+        self.addCleanup(lambda: self.close_descriptor(lease))
         os.utime(first.parent, (1, 1))
         for value in ('second', 'third', 'fourth'):
             self.change_main(value)
             self.current()
         self.assertTrue(first.exists())
-        for descriptor in os.listdir('/proc/self/fd'):
-            with contextlib.suppress(OSError):
-                if Path(f'/proc/self/fd/{descriptor}').resolve() == first.parent / 'lease':
-                    os.close(int(descriptor))
+        os.close(lease)
         self.change_main('fifth')
         self.current()
         self.assertFalse(first.exists())
+
+    @staticmethod
+    def close_descriptor(descriptor):
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
+
+    def test_reminders_runs_last_good_release_without_sdk_git_or_build(self):
+        first = self.current()
+        self.change_main('unbuilt')
+        self.restart.reset_mock()
+
+        def execute(binary, arguments):
+            self.assertEqual(binary, first)
+            self.assertEqual(arguments, [str(first), '--reminders'])
+            self.assertEqual(os.environ['EASYCALENDAR_LAUNCHER'], str(self.root / desktop.LAUNCHER))
+            lease = int(os.environ[desktop.RELEASE_FD])
+            self.assertEqual(Path(f'/proc/self/fd/{lease}').resolve(), first.parent / 'lease')
+            self.assertTrue(os.get_inheritable(lease))
+            self.assertTrue(desktop.in_use(first.parent))
+
+        with (
+            patch.object(desktop, 'find_sdk') as sdk,
+            patch.object(desktop, 'source_snapshot') as snapshot,
+            patch.object(desktop, 'build_environment') as environment,
+            patch.object(desktop, 'ensure_current') as build,
+            patch.object(desktop.os, 'execv', side_effect=execute) as execv,
+        ):
+            self.assertEqual(desktop.main(['--reminders']), 0)
+        execv.assert_called_once()
+        for operation in (sdk, snapshot, environment, build, self.restart):
+            operation.assert_not_called()
+        self.assertFalse(desktop.in_use(first.parent))
+
+    def test_reminders_without_release_does_not_build_or_notify(self):
+        with (
+            patch.object(desktop, 'find_sdk') as sdk,
+            patch.object(desktop, 'ensure_current') as build,
+            patch.object(desktop.os, 'execv') as execv,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(desktop.main(['--reminders']), 1)
+        for operation in (sdk, build, execv, self.notify):
+            operation.assert_not_called()
+        self.assertIn('Open EasyCalendar first', error.getvalue())
+
+    def test_reminders_recovers_an_older_release_when_current_is_incomplete(self):
+        first = self.current()
+        self.change_main('incomplete')
+        second = self.current()
+        (second.parent / desktop.ICON).unlink()
+        with (
+            patch.object(desktop, 'find_sdk') as sdk,
+            patch.object(desktop.os, 'execv') as execv,
+        ):
+            self.assertEqual(desktop.main(['--reminders']), 0)
+        sdk.assert_not_called()
+        execv.assert_called_once_with(first, [str(first), '--reminders'])
+
+    def test_regular_launch_sets_launcher_and_lease(self):
+        first = self.current()
+
+        def execute(_binary, _arguments):
+            self.assertEqual(os.environ['EASYCALENDAR_LAUNCHER'], str(self.root / desktop.LAUNCHER))
+            lease = int(os.environ[desktop.RELEASE_FD])
+            self.assertEqual(Path(f'/proc/self/fd/{lease}').resolve(), first.parent / 'lease')
+
+        with (
+            patch.object(desktop, 'find_sdk', return_value=(self.flutter, self.sdk)),
+            patch.object(desktop.os, 'execv', side_effect=execute),
+        ):
+            self.assertEqual(desktop.main([]), 0)
+
+    def test_reminder_child_drops_inherited_window_lease(self):
+        first = self.current()
+        inherited = desktop.hold(first.parent)
+        self.addCleanup(lambda: self.close_descriptor(inherited))
+        self.change_main('second')
+        second = self.current()
+
+        def execute(binary, _arguments):
+            self.assertEqual(binary, second)
+            self.assertFalse(desktop.in_use(first.parent))
+            self.assertTrue(desktop.in_use(second.parent))
+
+        with (
+            patch.dict(os.environ, {desktop.RELEASE_FD: str(inherited)}),
+            patch.object(desktop.os, 'execv', side_effect=execute),
+        ):
+            self.assertEqual(desktop.main(['--reminders']), 0)
+
+    def test_new_release_requests_restart_once_after_activation(self):
+        first = self.current()
+        self.restart.assert_called_once_with()
+        self.current()
+        self.restart.assert_called_once_with()
+        self.restart.reset_mock()
+
+        def restart():
+            self.assertNotEqual(desktop.last_good_binary(self.state), first)
+            self.assertTrue(first.exists())
+
+        self.restart.side_effect = restart
+        self.change_main('new release')
+        self.current()
+        self.restart.assert_called_once_with()
+
+    def test_restart_uses_unique_owner_without_autostart(self):
+        owner = subprocess.CompletedProcess([], 0, "(':1.42',)\n")
+        with (
+            patch.object(desktop.shutil, 'which', return_value='/usr/bin/gdbus'),
+            patch.object(desktop.subprocess, 'run', side_effect=[owner, owner]) as run,
+        ):
+            self.restart_reminders()
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('org.freedesktop.DBus.GetNameOwner', run.call_args_list[0].args[0])
+        invocation = run.call_args_list[1].args[0]
+        self.assertEqual(invocation[invocation.index('--dest') + 1], ':1.42')
+        self.assertIn(f'{desktop.REMINDER_ID}.Control.RestartWhenIdle', invocation)
+
+    def test_absent_service_or_bus_does_not_break_release_installation(self):
+        for result in (subprocess.CompletedProcess([], 1, ''), OSError('No bus'),
+                       subprocess.TimeoutExpired('gdbus', 3)):
+            with (
+                self.subTest(result=result),
+                patch.object(desktop.shutil, 'which', return_value='/usr/bin/gdbus'),
+                patch.object(desktop.subprocess, 'run', side_effect=[result]) as run,
+            ):
+                self.restart_reminders()
+                run.assert_called_once()
+
+    def test_incomplete_running_release_is_not_removed(self):
+        first = self.current()
+        lease = desktop.hold(first.parent)
+        self.addCleanup(lambda: self.close_descriptor(lease))
+        (first.parent / desktop.ICON).unlink()
+        with self.assertRaisesRegex(RuntimeError, 'still running'):
+            self.current()
+        self.assertTrue(first.is_file())
 
     def test_install_writes_desktop_entry_and_icon_in_temporary_prefix(self):
         release = self.current().parent
         prefix = self.home / 'local install'
         launcher = prefix / 'bin/easycalendar'
+        autostart = self.home / 'config/autostart' / f'{desktop.REMINDER_ID}.desktop'
         with patch.object(desktop.shutil, 'which', side_effect=lambda cmd: cmd), patch.object(
             desktop.subprocess, 'run',
         ) as run:
@@ -265,7 +402,13 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((prefix / desktop.ICON).read_bytes(), (release / desktop.ICON).read_bytes())
         self.assertFalse((prefix / 'share/mime').exists())
         self.assertEqual([call.args[0] for call in run.call_args_list], [
-            ['desktop-file-validate', str(entry)], ['update-desktop-database', str(entry.parent)],
+            ['desktop-file-validate', str(entry)], ['desktop-file-validate', str(autostart)],
+            ['update-desktop-database', str(entry.parent)],
+        ])
+        self.assertEqual(autostart.read_text(encoding='utf-8').splitlines(), [
+            '[Desktop Entry]', 'Type=Application', 'Name=EasyCalendar Reminders',
+            f'Exec="{launcher}" --reminders', f'TryExec={launcher}', 'Terminal=false',
+            'NoDisplay=true', 'StartupNotify=false',
         ])
         self.assertEqual(entry.read_text(encoding='utf-8').splitlines(), [
             '[Desktop Entry]', 'Type=Application', 'Name=EasyCalendar',
@@ -278,6 +421,7 @@ class DesktopTests(unittest.TestCase):
         ])
         if executable := shutil.which('desktop-file-validate'):
             subprocess.run([executable, str(entry)], check=True)
+            subprocess.run([executable, str(autostart)], check=True)
         launcher.unlink()
         launcher.write_text('other app', encoding='utf-8')
         with self.assertRaisesRegex(RuntimeError, 'another installation'):

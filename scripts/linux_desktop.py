@@ -17,6 +17,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = 'one.jiri.easycalendar'
+REMINDER_ID = f'{APP_ID}.Reminders'
+RELEASE_FD = 'EASYCALENDAR_RELEASE_FD'
 BINARY = 'easycalendar'
 LAUNCHER = 'scripts/linux_desktop.py'
 BRANDING = 'branding/icon.svg'
@@ -215,33 +217,108 @@ def last_good_binary(state, binary=BINARY, ready=release_ready):
         directory = state / current.readlink()
         if directory.parent == state / 'releases' and ready(directory):
             return directory / binary
-    return None
-
-
-def activate(state, release, ready=release_ready):
-    current = state / 'current'
-    target = release.relative_to(state)
-    if not current.is_symlink() or current.readlink() != target:
-        pending = state / 'current.new'
-        pending.unlink(missing_ok=True)
-        pending.symlink_to(target, target_is_directory=True)
-        pending.replace(current)
     releases = sorted(
-        (path for path in release.parent.iterdir()
+        (path for path in (state / 'releases').glob('*')
          if re.fullmatch(r'[0-9a-f]{64}', path.name) and ready(path)),
         key=lambda path: path.stat().st_mtime_ns,
         reverse=True,
     )
-    for old in releases[3:]:
-        if old != release and not in_use(old):
-            shutil.rmtree(old)
+    if releases:
+        return releases[0] / binary
+    return None
+
+
+def activate(state, release, ready=release_ready):
+    with (state / 'releases.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = state / 'current'
+        target = release.relative_to(state)
+        changed = not current.is_symlink() or current.readlink() != target
+        if changed:
+            pending = state / 'current.new'
+            pending.unlink(missing_ok=True)
+            pending.symlink_to(target, target_is_directory=True)
+            pending.replace(current)
+        releases = sorted(
+            (path for path in release.parent.iterdir()
+             if re.fullmatch(r'[0-9a-f]{64}', path.name) and ready(path)),
+            key=lambda path: path.stat().st_mtime_ns,
+            reverse=True,
+        )
+        for old in releases[3:]:
+            if old != release and not in_use(old):
+                shutil.rmtree(old)
+        return changed
 
 
 def hold(release):
-    # The lock stays open across execv, so the window keeps it until it exits.
+    # The lease survives exec so pruning cannot remove a running bundle.
     lease = os.open(release / 'lease', os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(lease, fcntl.LOCK_SH)
-    os.set_inheritable(lease, True)
+    try:
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        os.set_inheritable(lease, True)
+    except OSError:
+        os.close(lease)
+        raise
+    return lease
+
+
+def close_inherited_leases():
+    for path in Path('/proc/self/fd').iterdir():
+        try:
+            target = str(path.readlink())
+            if (int(path.name) >= 3 and '/.ai/desktop/releases/' in target
+                    and target.endswith('/lease')):
+                os.close(int(path.name))
+        except FileNotFoundError:
+            pass
+    os.environ.pop(RELEASE_FD, None)
+
+
+def launch(state, binary=None, arguments=()):
+    close_inherited_leases()
+    if not state.is_dir():
+        raise RuntimeError('No installed EasyCalendar release. Open EasyCalendar first.')
+    # Activation may prune old releases while another process is starting.
+    with (state / 'releases.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        if binary is None or not release_ready(binary.parent):
+            binary = last_good_binary(state)
+        if binary is None:
+            raise RuntimeError('No installed EasyCalendar release. Open EasyCalendar first.')
+        lease = hold(binary.parent)
+    os.environ[RELEASE_FD] = str(lease)
+    os.environ['EASYCALENDAR_LAUNCHER'] = str(ROOT / LAUNCHER)
+    try:
+        os.execv(binary, [str(binary), *arguments])
+    finally:
+        os.close(lease)
+        os.environ.pop(RELEASE_FD, None)
+
+
+def restart_reminders():
+    command = shutil.which('gdbus')
+    if command is None:
+        return
+    try:
+        owner = subprocess.run(
+            [command, 'call', '--session', '--dest', 'org.freedesktop.DBus',
+             '--object-path', '/org/freedesktop/DBus', '--method',
+             'org.freedesktop.DBus.GetNameOwner', REMINDER_ID, '--timeout', '2'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3,
+        )
+        match = re.fullmatch(r"\('(:[0-9]+\.[0-9]+)',\)\s*", owner.stdout)
+        if owner.returncode != 0 or match is None:
+            return
+        # A unique name cannot autostart a service that has already exited.
+        subprocess.run(
+            [command, 'call', '--session', '--dest', match[1], '--object-path',
+             '/one/jiri/easycalendar/Reminders/Control', '--method',
+             f'{REMINDER_ID}.Control.RestartWhenIdle', '--timeout', '2'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def in_use(release):
@@ -267,7 +344,8 @@ def ensure_current(root, state, flutter, sdk, env):
             key = fingerprint(files, sdk)
             release = state / 'releases' / key
             if release_ready(release):
-                activate(state, release)
+                if activate(state, release):
+                    restart_reminders()
                 return release / BINARY
             if attempt == 0:
                 notify('Building the current version of EasyCalendar.')
@@ -283,9 +361,12 @@ def ensure_current(root, state, flutter, sdk, env):
                     'inputs': sorted(files),
                 }, indent=2) + '\n', encoding='utf-8')
                 if release.is_dir() and not release.is_symlink():
+                    if in_use(release):
+                        raise RuntimeError('The incomplete release is still running. Close it first.')
                     shutil.rmtree(release)
                 pending.replace(release)
             activate(state, release)
+            restart_reminders()
             return release / BINARY
     raise RuntimeError('Committed inputs kept changing during the build. Launch EasyCalendar again.')
 
@@ -320,8 +401,19 @@ def install(root, prefix, release):
         key, _, _ = line.partition('=')
         lines.append(f'{key}={values[key]}' if key in values else line)
     desktop.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    config = os.environ.get('XDG_CONFIG_HOME')
+    config_home = Path(config) if config and Path(config).is_absolute() else Path.home() / '.config'
+    autostart = config_home / 'autostart' / f'{REMINDER_ID}.desktop'
+    autostart.parent.mkdir(parents=True, exist_ok=True)
+    autostart.write_text('\n'.join((
+        '[Desktop Entry]', 'Type=Application', 'Name=EasyCalendar Reminders',
+        f'Exec={desktop_quote(str(launcher))} --reminders',
+        f'TryExec={values["TryExec"]}', 'Terminal=false', 'NoDisplay=true',
+        'StartupNotify=false', '',
+    )), encoding='utf-8')
     for command, path in (
         ('desktop-file-validate', desktop),
+        ('desktop-file-validate', autostart),
         ('update-desktop-database', desktop.parent),
     ):
         if executable := shutil.which(command):
@@ -340,11 +432,17 @@ def main(argv=None):
     mode.add_argument('--install', action='store_true', help='Install for the current user')
     mode.add_argument('--build-only', action='store_true', help='Build without opening a window')
     mode.add_argument('--status', action='store_true', help='Check for a build of the committed inputs')
+    mode.add_argument('--reminders', action='store_true', help='Run reminders from the last good release')
     parser.add_argument('--prefix', type=Path, default=Path.home() / '.local')
     parser.add_argument('files', type=Path, nargs='*')
     args = parser.parse_args(argv)
+    if args.reminders and args.files:
+        parser.error('--reminders does not accept calendar files')
     state = ROOT / '.ai/desktop'
     try:
+        if args.reminders:
+            launch(state, arguments=('--reminders',))
+            return 0
         try:
             env = build_environment(state)
             flutter, sdk = find_sdk(ROOT, env)
@@ -367,11 +465,13 @@ def main(argv=None):
             print(binary)
         else:
             files = [str(path.expanduser().absolute()) for path in args.files]
-            hold(binary.parent)
-            os.execv(binary, [str(binary), *files])
+            launch(state, binary, files)
         return 0
     except LAUNCH_ERRORS as error:
-        report_error(str(error))
+        if args.reminders:
+            print(f'EasyCalendar: {error}', file=sys.stderr)
+        else:
+            report_error(str(error))
         return 1
 
 
