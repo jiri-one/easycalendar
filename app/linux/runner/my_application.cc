@@ -7,16 +7,79 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "reminder_surface.h"
+
+#define REMINDER_APPLICATION_ID APPLICATION_ID ".Reminders"
+
+enum ReminderCommand {
+  kSync = 1,
+  kFocus = 2,
+  kQuit = 4,
+  kRestartWhenIdle = 8,
+};
 
 struct _MyApplication {
   GtkApplication parent_instance;
   guint control_id;
   bool pending_sync;
+  bool reminders;
+  bool reminder_ready;
+  bool restart;
+  bool quitting;
+  guint reminder_commands;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static void flush_reminder_commands(MyApplication* self) {
+  if (!self->reminder_ready || self->quitting) return;
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(self));
+  if (windows == nullptr) return;
+  auto* channel = FL_METHOD_CHANNEL(
+      g_object_get_data(G_OBJECT(windows->data), "reminder-channel"));
+  if (channel == nullptr) return;
+  const guint pending = self->reminder_commands;
+  self->reminder_commands = 0;
+  if (pending & kQuit) {
+    fl_method_channel_invoke_method(channel, "quit", nullptr, nullptr, nullptr,
+                                    nullptr);
+    return;
+  }
+  for (const auto& command : {
+           std::pair<guint, const gchar*>{kSync, "sync"}, {kFocus, "focus"},
+           {kRestartWhenIdle, "restartWhenIdle"}}) {
+    if (pending & command.first) {
+      fl_method_channel_invoke_method(channel, command.second, nullptr, nullptr,
+                                      nullptr, nullptr);
+    }
+  }
+}
+
+static void reminder_control_method(GDBusConnection*, const gchar*,
+                                    const gchar*, const gchar*,
+                                    const gchar* method, GVariant*,
+                                    GDBusMethodInvocation* invocation,
+                                    gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  if (g_str_equal(method, "Sync")) {
+    self->reminder_commands |= kSync;
+  } else if (g_str_equal(method, "Focus")) {
+    self->reminder_commands |= kFocus;
+  } else if (g_str_equal(method, "Quit")) {
+    self->reminder_commands |= kQuit;
+  } else if (g_str_equal(method, "RestartWhenIdle")) {
+    self->reminder_commands |= kRestartWhenIdle;
+  } else {
+    g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR,
+        G_DBUS_ERROR_UNKNOWN_METHOD, "Unknown reminder command.");
+    return;
+  }
+  flush_reminder_commands(self);
+  g_dbus_method_invocation_return_value(invocation, nullptr);
+}
 
 static FlMethodChannel* control_channel(MyApplication* self) {
   GList* windows = gtk_application_get_windows(GTK_APPLICATION(self));
@@ -89,7 +152,12 @@ static gboolean my_application_dbus_register(GApplication* app,
     GDBusConnection* connection, const gchar* object_path, GError** error) {
   if (!G_APPLICATION_CLASS(my_application_parent_class)->dbus_register(
           app, connection, object_path, error)) return FALSE;
-  const gchar* xml = "<node><interface name='" APPLICATION_ID ".Control'>"
+  auto* self = MY_APPLICATION(app);
+  const gchar* xml = self->reminders
+      ? "<node><interface name='" REMINDER_APPLICATION_ID ".Control'>"
+        "<method name='Sync'/><method name='Focus'/><method name='Quit'/>"
+        "<method name='RestartWhenIdle'/></interface></node>"
+      : "<node><interface name='" APPLICATION_ID ".Control'>"
       "<method name='Sync'/>"
       "<method name='CompareVisibility'><arg type='s' direction='in'/>"
       "<arg type='s' direction='in'/><arg type='b' direction='in'/>"
@@ -99,9 +167,12 @@ static gboolean my_application_dbus_register(GApplication* app,
   if (node == nullptr) return FALSE;
   static const GDBusInterfaceVTable control = {
       calendar_control_method, nullptr, nullptr, {nullptr}};
-  auto* self = MY_APPLICATION(app);
+  static const GDBusInterfaceVTable reminders = {
+      reminder_control_method, nullptr, nullptr, {nullptr}};
   self->control_id = g_dbus_connection_register_object(connection,
-      "/one/jiri/easycalendar/Control", node->interfaces[0], &control,
+      self->reminders ? "/one/jiri/easycalendar/Reminders/Control"
+                      : "/one/jiri/easycalendar/Control",
+      node->interfaces[0], self->reminders ? &reminders : &control,
       app, nullptr, error);
   return self->control_id != 0;
 }
@@ -296,9 +367,86 @@ static void first_frame_cb(FlView* view, GtkWindow* window) {
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
+static gboolean quit_reminders(gpointer data) {
+  g_application_quit(G_APPLICATION(data));
+  return G_SOURCE_REMOVE;
+}
+
+static void reminder_method_call(FlMethodChannel*, FlMethodCall* call,
+                                 gpointer data) {
+  auto* window = GTK_WINDOW(data);
+  auto* self = MY_APPLICATION(gtk_window_get_application(window));
+  const gchar* method = fl_method_call_get_name(call);
+  FlValue* args = fl_method_call_get_args(call);
+  if (g_str_equal(method, "ready")) {
+    self->reminder_ready = true;
+    flush_reminder_commands(self);
+  } else if (g_str_equal(method, "setSurface")) {
+    FlValue* visible = fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+        ? fl_value_lookup_string(args, "visible") : nullptr;
+    FlValue* height = fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+        ? fl_value_lookup_string(args, "height") : nullptr;
+    if (visible == nullptr || height == nullptr ||
+        fl_value_get_type(visible) != FL_VALUE_TYPE_BOOL ||
+        fl_value_get_type(height) != FL_VALUE_TYPE_INT) {
+      fl_method_call_respond_error(call, "arguments", "Expected visible and height.",
+                                   nullptr, nullptr);
+      return;
+    }
+    reminder_surface_update(window, fl_value_get_bool(visible),
+                             fl_value_get_int(height));
+  } else if (g_str_equal(method, "focusSurface")) {
+    reminder_surface_focus(window);
+  } else if (g_str_equal(method, "quit")) {
+    if (fl_value_get_type(args) != FL_VALUE_TYPE_BOOL) {
+      fl_method_call_respond_error(call, "arguments", "Expected restart boolean.",
+                                   nullptr, nullptr);
+      return;
+    }
+    if (fl_value_get_bool(args) && gtk_widget_get_visible(GTK_WIDGET(window))) {
+      fl_method_call_respond_error(call, "busy", "The reminder card is visible.",
+                                   nullptr, nullptr);
+      return;
+    }
+    if (!self->quitting) {
+      self->quitting = true;
+      self->restart = fl_value_get_bool(args);
+      reminder_surface_update(window, false, 1);
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, quit_reminders, g_object_ref(self),
+                       g_object_unref);
+    }
+  } else {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  fl_method_call_respond_success(call, nullptr, nullptr);
+}
+
+static gboolean reminder_delete(GtkWidget*, GdkEvent*, gpointer) {
+  return TRUE;
+}
+
+static gboolean reminder_focus_event(GtkWidget* widget, GdkEventFocus* event,
+                                     gpointer) {
+  auto* channel = FL_METHOD_CHANNEL(
+      g_object_get_data(G_OBJECT(widget), "reminder-channel"));
+  if (channel != nullptr) {
+    g_autoptr(FlValue) focused = fl_value_new_bool(event->in);
+    fl_method_channel_invoke_method(channel, "viewFocus", focused, nullptr,
+                                    nullptr, nullptr);
+  }
+  return FALSE;
+}
+
 static void my_application_activate(GApplication* application) {
+  auto* self = MY_APPLICATION(application);
   auto* gtk_application = GTK_APPLICATION(application);
   if (GList* windows = gtk_application_get_windows(gtk_application)) {
+    if (self->reminders) {
+      self->reminder_commands |= kFocus;
+      flush_reminder_commands(self);
+      return;
+    }
     auto* existing = GTK_WINDOW(windows->data);
     if (gtk_widget_get_visible(GTK_WIDGET(existing))) {
       gtk_window_present(existing);
@@ -307,22 +455,33 @@ static void my_application_activate(GApplication* application) {
   }
 
   auto* window = GTK_WINDOW(gtk_application_window_new(gtk_application));
-  g_object_set_data_full(G_OBJECT(window), "pending-calendar-files",
-                         g_ptr_array_new_with_free_func(g_free),
-                         reinterpret_cast<GDestroyNotify>(g_ptr_array_unref));
   gtk_window_set_title(window, "EasyCalendar");
   gtk_window_set_icon_name(window, APPLICATION_ID);
-  gtk_window_set_default_size(window, 1280, 860);
-  gtk_widget_set_size_request(GTK_WIDGET(window), 640, 480);
+  if (self->reminders) {
+    reminder_surface_initialize(window);
+    g_signal_connect(window, "delete-event", G_CALLBACK(reminder_delete), nullptr);
+  } else {
+    g_object_set_data_full(G_OBJECT(window), "pending-calendar-files",
+                           g_ptr_array_new_with_free_func(g_free),
+                           reinterpret_cast<GDestroyNotify>(g_ptr_array_unref));
+    gtk_window_set_default_size(window, 1280, 860);
+    gtk_widget_set_size_request(GTK_WIDGET(window), 640, 480);
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  gchar* reminder_args[] = {const_cast<gchar*>("--reminders"), nullptr};
+  if (self->reminders) {
+    fl_dart_project_set_dart_entrypoint_arguments(project, reminder_args);
+  }
   FlView* view = fl_view_new(project);
   const GdkRGBA background{1, 1, 1, 1};
   fl_view_set_background_color(view, &background);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
-  g_signal_connect(view, "first-frame", G_CALLBACK(first_frame_cb), window);
+  if (!self->reminders) {
+    g_signal_connect(view, "first-frame", G_CALLBACK(first_frame_cb), window);
+  }
   gtk_widget_realize(GTK_WIDGET(view));
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
@@ -334,6 +493,20 @@ static void my_application_activate(GApplication* application) {
                                             nullptr);
   g_object_set_data_full(G_OBJECT(window), "desktop-channel", g_object_ref(channel),
                          g_object_unref);
+  if (self->reminders) {
+    g_autoptr(FlMethodChannel) reminders = fl_method_channel_new(
+        fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+        "easycalendar/reminders", FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(reminders, reminder_method_call,
+                                              window, nullptr);
+    g_object_set_data_full(G_OBJECT(window), "reminder-channel",
+                           g_object_ref(reminders), g_object_unref);
+    g_signal_connect(window, "focus-in-event", G_CALLBACK(reminder_focus_event),
+                     nullptr);
+    g_signal_connect(window, "focus-out-event", G_CALLBACK(reminder_focus_event),
+                     nullptr);
+    return;
+  }
   gtk_drag_dest_set(GTK_WIDGET(window), GTK_DEST_DEFAULT_ALL, nullptr, 0,
                     GDK_ACTION_COPY);
   gtk_drag_dest_add_uri_targets(GTK_WIDGET(window));
@@ -364,7 +537,38 @@ static void my_application_open(GApplication* application, GFile** files,
                                   nullptr, nullptr, nullptr);
 }
 
+static void my_application_startup(GApplication* application) {
+  G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
+  if (MY_APPLICATION(application)->reminders) g_application_hold(application);
+}
+
+static void my_application_shutdown(GApplication* application) {
+  auto* self = MY_APPLICATION(application);
+  if (self->reminders) {
+    while (GList* windows = gtk_application_get_windows(GTK_APPLICATION(self))) {
+      gtk_widget_destroy(GTK_WIDGET(windows->data));
+    }
+    auto* connection = g_application_get_dbus_connection(application);
+    if (self->restart && connection != nullptr &&
+        !g_dbus_connection_is_closed(connection)) {
+      g_autoptr(GError) error = nullptr;
+      g_autoptr(GVariant) result = g_dbus_connection_call_sync(connection,
+          "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+          "ReleaseName", g_variant_new("(s)", REMINDER_APPLICATION_ID),
+          G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &error);
+      if (result == nullptr && !g_dbus_connection_is_closed(connection)) {
+        g_warning("Could not release reminder bus name: %s", error->message);
+        self->restart = false;
+      }
+    }
+    g_application_release(application);
+  }
+  G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
+}
+
 static void my_application_class_init(MyApplicationClass* klass) {
+  G_APPLICATION_CLASS(klass)->startup = my_application_startup;
+  G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
   G_APPLICATION_CLASS(klass)->open = my_application_open;
   G_APPLICATION_CLASS(klass)->dbus_register = my_application_dbus_register;
@@ -373,9 +577,17 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication*) {}
 
-MyApplication* my_application_new() {
-  g_set_prgname(APPLICATION_ID);
-  return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID,
-                                     "flags", G_APPLICATION_HANDLES_OPEN, nullptr));
+MyApplication* my_application_new(bool reminders) {
+  const gchar* id = reminders ? REMINDER_APPLICATION_ID : APPLICATION_ID;
+  g_set_prgname(id);
+  auto* app = MY_APPLICATION(g_object_new(my_application_get_type(),
+      "application-id", id, "flags",
+      reminders ? G_APPLICATION_DEFAULT_FLAGS : G_APPLICATION_HANDLES_OPEN,
+      nullptr));
+  app->reminders = reminders;
+  return app;
+}
+
+bool my_application_restart_requested(MyApplication* self) {
+  return self->restart;
 }

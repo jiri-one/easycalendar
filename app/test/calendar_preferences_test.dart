@@ -49,6 +49,16 @@ void main() {
     expect(empty.lastCalendar, Uri());
     expect(empty.defaultAlarms(allDay: true), isEmpty);
     expect(empty.view, CalendarView.month);
+    expect(empty.remindersEnabled, isTrue);
+    expect(empty.reminderSound, isTrue);
+    expect(
+      const CalendarPreferences({'remindersEnabled': 'false'}).remindersEnabled,
+      isFalse,
+    );
+    expect(
+      const CalendarPreferences({'reminderSound': 'false'}).reminderSound,
+      isFalse,
+    );
     expect(const CalendarPreferences({'view': 'day'}).view, CalendarView.month);
     final stored = CalendarPreferences({
       'view': 'agenda',

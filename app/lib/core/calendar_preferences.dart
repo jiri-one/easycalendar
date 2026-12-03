@@ -66,6 +66,8 @@ class CalendarPreferences {
   bool get weekNumbers => values['weekNumbers'] == 'true';
   bool get agendaCollapsed => values['agendaCollapsed'] == 'true';
   bool get sidebar => values['sidebar'] != 'false';
+  bool get remindersEnabled => values['remindersEnabled'] != 'false';
+  bool get reminderSound => values['reminderSound'] != 'false';
   CalendarView get view =>
       CalendarView.values.asNameMap()[values['view']] ?? CalendarView.month;
   int zoom(GridZoom grid) =>

@@ -141,8 +141,32 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen>
                   enabled ? (i) => _save({'fontPoints': '${sizes[i]}'}) : null,
                 ),
               ],
+              const Divider(height: 32),
+              Text(
+                l.reminders,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              CalendarToggleTile(
+                key: const Key('reminders-enabled'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(l.showReminders),
+                value: preferences.remindersEnabled,
+                onChanged: enabled
+                    ? (value) => _save({'remindersEnabled': '$value'})
+                    : null,
+              ),
+              CalendarToggleTile(
+                key: const Key('reminder-sound'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(l.reminderSound),
+                value: preferences.reminderSound,
+                onChanged: enabled
+                    ? (value) => _save({'reminderSound': '$value'})
+                    : null,
+              ),
               if (widget.openReminders case final open?) ...[
-                const Divider(height: 32),
+                const SizedBox(height: 8),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: OutlinedButton.icon(

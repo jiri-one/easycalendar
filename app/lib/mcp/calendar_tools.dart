@@ -20,6 +20,8 @@ import '../core/medication_edit.dart';
 import '../core/medication_metadata.dart';
 import '../core/medication_plan.dart';
 import '../core/medication_text.dart';
+import '../platform/calendar_control.dart';
+import '../platform/linux_passwords.dart';
 import '../data/cache.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
@@ -206,7 +208,12 @@ class _Session {
   Future<String>? _desktopSync;
   Json? plannerFailureDetails;
 
-  Future<String> notifyDesktop() => _desktopSync ??= desktop.notifySync();
+  Future<String> notifyDesktop() => _desktopSync ??= _notifyClients();
+
+  Future<String> _notifyClients() async {
+    final (window, _) = await (notifyCalendarWindow(), notifyReminders()).wait;
+    return window.name;
+  }
 
   Future<JournaledDav> _openDav() async {
     final password = await _passwords.read(account.secretKey);

@@ -3887,6 +3887,61 @@ void main() {
     }
   }
 
+  testWidgets('reminder settings save from the keyboard with a focus ring', (
+    tester,
+  ) async {
+    await _size(tester, const Size(800, 1000));
+    final prefs = ValueNotifier(const CalendarPreferences());
+    final saved = <Map<String, String>>[];
+    addTearDown(prefs.dispose);
+    await _paint(
+      tester,
+      const CalendarSettingsScreen(),
+      locale: const Locale('en'),
+      desktop: const DesktopAppearance(family: _fontName, points: 18),
+      preferences: prefs,
+      savePreferences: _storeIn(prefs, saved),
+    );
+    final reminders = find.byKey(const Key('reminders-enabled'));
+    final sound = find.byKey(const Key('reminder-sound'));
+    bool focused(Finder finder) {
+      final target = tester.element(finder);
+      var found = false;
+      FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+        element,
+      ) {
+        if (element == target) found = true;
+        return !found;
+      });
+      return found;
+    }
+
+    for (var i = 0; i < 20 && !focused(reminders); i++) {
+      await _press(tester, LogicalKeyboardKey.tab);
+    }
+    expect(focused(reminders), isTrue);
+    expect(tester.widget<CalendarToggleTile>(reminders).value, isTrue);
+    expect(tester.widget<CalendarToggleTile>(sound).value, isTrue);
+    expect(
+      find.descendant(of: reminders, matching: find.byType(FocusOutline)),
+      findsOneWidget,
+    );
+    await _shot(tester, 'reminder-settings-18pt');
+    await _press(tester, LogicalKeyboardKey.space);
+    expect(prefs.value.remindersEnabled, isFalse);
+    await _press(tester, LogicalKeyboardKey.tab);
+    expect(focused(sound), isTrue);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(prefs.value.reminderSound, isFalse);
+    expect(saved, [
+      {'remindersEnabled': 'false'},
+      {'reminderSound': 'false'},
+    ]);
+    await _press(tester, LogicalKeyboardKey.space);
+    expect(prefs.value.reminderSound, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('settings and agenda update immediately and retain choices', (
     tester,
   ) async {
@@ -3940,8 +3995,8 @@ void main() {
     await tester.pumpAndSettle();
     await tapText(tester, 'Čeština');
     expect(find.text('Nastavení'), findsOneWidget);
-    await tester.scrollUntilVisible(find.byType(Switch), 100);
-    await tester.tap(find.byType(Switch));
+    await tester.scrollUntilVisible(find.byType(Switch).first, 100);
+    await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(prefs.value.weekNumbers, isTrue);
     final font = find.byTooltip('Písmo');
@@ -6429,7 +6484,9 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 54);
+      expect(count, 68);
+      expect(find.text('Snooze for 5 / 15 / 30 / 60 minutes'), findsOneWidget);
+      expect(find.text('Close a dose without recording it'), findsOneWidget);
       expect(find.text('Record or clear a dose'), findsOneWidget);
       expect(find.text('Alt+V'), findsOneWidget);
       expect(
@@ -6448,7 +6505,14 @@ void main() {
         expect(key.left, closeTo(keyLeft, 0.01));
         expect(key.right, lessThanOrEqualTo(tableRight + 0.01));
         expect(label.right, lessThanOrEqualTo(key.left));
-        expect(key.top, closeTo(label.top, 1));
+        if (tester.widget<Text>(texts.at(i + 1)).data!.isNotEmpty) {
+          expect(key.top, closeTo(label.top, 1));
+        } else {
+          expect(
+            tester.widget<Text>(texts.at(i)).style?.fontWeight,
+            FontWeight.w700,
+          );
+        }
       }
       expect(tester.widget<Text>(texts.at(0)).data, 'Settings');
       expect(tester.widget<Text>(texts.at(1)).data, 'Ctrl+,');

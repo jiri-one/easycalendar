@@ -1822,6 +1822,13 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.leaveEvent, 'Esc'),
       (l.zoomCalendar, 'Ctrl+Scroll / Ctrl++ / Ctrl+−'),
       (l.resetCalendarZoom, 'Ctrl+0'),
+      (l.reminders, ''),
+      (l.reminderPrimaryShortcut, 'Enter'),
+      (l.reminderSnoozeShortcut, '1 / 2 / 3 / 4'),
+      (l.reminderDismissDose, 'Delete'),
+      (l.reminderChoose, '↑ / ↓'),
+      (l.reminderEscapeShortcut, 'Esc'),
+      (l.reminderUndoShortcut, 'Ctrl+Z'),
     ];
     _dialog(
       l.shortcuts,
@@ -1838,8 +1845,13 @@ class CalendarScreenState extends State<CalendarScreen> {
             TableRow(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 5, 20, 5),
-                  child: Text(label),
+                  padding: EdgeInsets.fromLTRB(0, key.isEmpty ? 20 : 5, 20, 5),
+                  child: Text(
+                    label,
+                    style: key.isEmpty
+                        ? const TextStyle(fontWeight: FontWeight.w700)
+                        : null,
+                  ),
                 ),
                 Text(key, style: const TextStyle(fontWeight: FontWeight.w700)),
               ],

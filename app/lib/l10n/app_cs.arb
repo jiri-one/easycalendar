@@ -370,5 +370,19 @@
         "type": "int"
       }
     }
-  }
+  },
+  "showReminders": "Zobrazovat připomínky EasyCalendar",
+  "reminderSound": "Zvuk",
+  "reminderPreview": "Příští připomínka",
+  "reminderDismissDose": "Zavřít dávku bez záznamu",
+  "reminderSnooze": "Odložit",
+  "reminderHide": "Odložit vše o 5 min",
+  "reminderChoose": "Vybrat připomínku",
+  "reminderPrimaryShortcut": "Hotovo / Vzato",
+  "reminderSnoozeShortcut": "Odložit o 5 / 15 / 30 / 60 minut",
+  "reminderEscapeShortcut": "Odložit vše o 5 minut / zavřít náhled",
+  "reminderUndoShortcut": "Vrátit poslední akci připomínky",
+  "reminderSaving": "Ukládání…",
+  "reminderActionError": "Změnu se nepodařilo uložit. Zkuste to znovu.",
+  "reminderUndoAvailable": "Poslední akce"
 }

@@ -1,0 +1,496 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:easycalendar/core/calendar.dart';
+import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/reminders.dart';
+import 'package:easycalendar/platform/desktop.dart';
+import 'package:easycalendar/ui/presentation.dart';
+import 'package:easycalendar/ui/reminder_card.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:timezone/data/latest_all.dart' as zones;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'support/ical_fixtures.dart';
+import 'support/medication.dart';
+
+const _shots = String.fromEnvironment('EASYCALENDAR_SCREENSHOTS');
+const _font = 'Liberation Sans';
+const _fontDir = String.fromEnvironment(
+  'EASYCALENDAR_FONT_DIR',
+  defaultValue: '/usr/share/fonts/liberation',
+);
+late tz.Location _zone;
+final _now = DateTime.utc(2026, 12, 3, 6);
+final _calendar = CalendarInfo(
+  href: Uri.parse('https://fixture.invalid/reminders/'),
+  name: 'Osobní',
+  marker: 'OS',
+  readOnly: false,
+);
+
+Reminder _reminder(CalendarEvent event) =>
+    Reminder(event: event, trigger: _now, alarmIdentity: 'test-alarm');
+
+Reminder _event({
+  String title = 'Porada o novém projektu',
+  bool birthday = false,
+}) {
+  final resource = CalendarResource(
+    calendar: _calendar.href,
+    href: _calendar.href.resolve(
+      '${birthday ? 'birthday' : title.hashCode}.ics',
+    ),
+    etag: '"fixture"',
+    raw: vcalendar(
+      vevent('event-$title', [
+        'SUMMARY:$title',
+        if (birthday) ...[
+          'DTSTART;VALUE=DATE:20261203',
+          'CATEGORIES:Birthday',
+          'X-EASYCALENDAR-BIRTH-YEAR:1986',
+        ] else ...[
+          'DTSTART:20261203T071500',
+          'DURATION:PT45M',
+          'LOCATION:Zasedací místnost 2',
+          r'DESCRIPTION:Přineste návrh programu.\nProjdeme další kroky.\nTřetí řádek poznámek.\nČtvrtý řádek zůstane ve zdroji.',
+        ],
+      ]),
+    ),
+  );
+  return _reminder(
+    EventIndex(
+      CalendarSnapshot([_calendar], [resource]),
+      _zone,
+    ).between(DateTime.utc(2026, 12, 3), DateTime.utc(2026, 12, 4)).single,
+  );
+}
+
+List<Reminder> _medication() {
+  final change = medicationChange(isoprinosin(contacts: true), czech: true);
+  final events = EventIndex(
+    CalendarSnapshot([medicationCalendar], medicationResources(change)),
+    _zone,
+  ).between(DateTime.utc(2026, 12, 3), DateTime.utc(2026, 12, 28));
+  final reminders = events.map(_reminder).toList();
+  return [
+    reminders.firstWhere((reminder) => reminder.isDose),
+    reminders.firstWhere((reminder) => !reminder.isDose),
+  ];
+}
+
+class _Card {
+  _Card({
+    List<Reminder> due = const [],
+    Reminder? preview,
+    Reminder? undo,
+    String language = 'cs',
+    bool busy = false,
+    bool error = false,
+  }) : state = ValueNotifier(
+         ReminderCardState(
+           now: _now,
+           zone: _zone,
+           preferences: CalendarPreferences({'language': language}),
+           due: due,
+           preview: preview,
+           undo: undo,
+           busy: busy,
+           error: error,
+         ),
+       );
+
+  final ValueNotifier<ReminderCardState> state;
+  final primary = <Reminder>[];
+  final dismissed = <Reminder>[];
+  final snoozed = <(Reminder, Duration)>[];
+  final surfaces = <(bool, int)>[];
+  var escaped = 0;
+  var undone = 0;
+
+  Future<void> paint(WidgetTester tester, {double points = 12}) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(440, 1152);
+    tester.view.display.size = const Size(1600, 1200);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.display.resetSize);
+    addTearDown(tester.platformDispatcher.resetFocusedViewTestValues);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(
+      ReminderApp(
+        desktop: DesktopAppearance(
+          family: _font,
+          points: points,
+          timeLocale: state.value.preferences.language == CalendarLanguage.cs
+              ? 'cs_CZ.UTF-8'
+              : 'en_GB.UTF-8',
+        ),
+        state: state,
+        onSurfaceChanged: (visible, height) => surfaces.add((visible, height)),
+        onPrimary: primary.add,
+        onDismiss: dismissed.add,
+        onSnooze: (reminder, duration) => snoozed.add((reminder, duration)),
+        onEscape: () => escaped++,
+        onUndo: () => undone++,
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _nativeFocus(WidgetTester tester, bool focused) async {
+  tester.platformDispatcher.onViewFocusChange!(
+    ui.ViewFocusEvent(
+      viewId: tester.view.viewId,
+      state: focused ? ui.ViewFocusState.focused : ui.ViewFocusState.unfocused,
+      direction: ui.ViewFocusDirection.undefined,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _press(
+  WidgetTester tester,
+  LogicalKeyboardKey key, {
+  bool control = false,
+}) async {
+  if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(key);
+  if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _shot(WidgetTester tester, String name) async {
+  if (_shots.isEmpty) return;
+  await tester.runAsync(() async {
+    final render = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const Key('reminder-surface')),
+    );
+    final image = await render.toImage();
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    final file = File('$_shots/$name.png');
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(
+      bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+    );
+    image.dispose();
+  });
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    zones.initializeTimeZones();
+    _zone = tz.getLocation('Europe/Prague');
+    await initializeDateFormatting();
+    final font = FontLoader(_font);
+    for (final weight in ['Regular', 'Bold']) {
+      font.addFont(
+        File('$_fontDir/LiberationSans-$weight.ttf')
+            .readAsBytes()
+            .then(ByteData.sublistView),
+      );
+    }
+    await font.load();
+  });
+
+  testWidgets('appearing does not request native focus or accept stray Enter', (
+    tester,
+  ) async {
+    final dose = _medication().first;
+    final card = _Card(due: [dose]);
+    await card.paint(tester);
+    expect(tester.platformDispatcher.testFocusEvents, isEmpty);
+    await _press(tester, LogicalKeyboardKey.enter);
+    await _press(tester, LogicalKeyboardKey.digit1);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(card.primary, isEmpty);
+    expect(card.snoozed, isEmpty);
+    expect(card.dismissed, isEmpty);
+    expect(tester.platformDispatcher.testFocusEvents, isEmpty);
+
+    await _nativeFocus(tester, true);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(card.primary, [dose]);
+    await _nativeFocus(tester, false);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(card.primary, [dose]);
+    expect(tester.platformDispatcher.testFocusEvents, isEmpty);
+  });
+
+  testWidgets('keyboard selects reminders and routes each action once', (
+    tester,
+  ) async {
+    final event = _event();
+    final dose = _medication().first;
+    final card = _Card(due: [event, dose], undo: event);
+    await card.paint(tester);
+    await _nativeFocus(tester, true);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(card.dismissed, isEmpty);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(tester, LogicalKeyboardKey.enter);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(card.primary, [dose]);
+    expect(card.dismissed, [dose]);
+    for (final key in [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+    ]) {
+      await _press(tester, key);
+    }
+    expect(card.snoozed.map((entry) => entry.$1), everyElement(dose));
+    expect(card.snoozed.map((entry) => entry.$2.inMinutes), [5, 15, 30, 60]);
+    await _press(tester, LogicalKeyboardKey.numpad3);
+    expect(card.snoozed.last, (dose, const Duration(minutes: 30)));
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    await _press(tester, LogicalKeyboardKey.numpadEnter);
+    expect(card.primary, [dose, event]);
+    await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(card.undone, 1);
+    expect(card.escaped, 1);
+  });
+
+  testWidgets('preview is read only and due reminders take precedence', (
+    tester,
+  ) async {
+    final event = _event();
+    final dose = _medication().first;
+    final card = _Card(preview: dose, undo: event);
+    await card.paint(tester);
+    expect(find.text('Příští připomínka'), findsOneWidget);
+    expect(find.byKey(const Key('reminder-primary')), findsNothing);
+    expect(find.byKey(const Key('reminder-undo')), findsNothing);
+    await _nativeFocus(tester, true);
+    for (final key in [
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.delete,
+    ]) {
+      await _press(tester, key);
+    }
+    await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+    expect(card.primary, isEmpty);
+    expect(card.dismissed, isEmpty);
+    expect(card.snoozed, isEmpty);
+    expect(card.undone, 0);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(card.escaped, 1);
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      due: [event],
+      preview: dose,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Příští připomínka'), findsNothing);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(card.primary, [event]);
+  });
+
+  testWidgets('held Enter cannot activate the next reminder', (tester) async {
+    final dose = _medication().first;
+    final card = _Card(due: [dose]);
+    await card.paint(tester);
+    await _nativeFocus(tester, true);
+    await _press(tester, LogicalKeyboardKey.tab);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(card.primary, [dose]);
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      due: [_event()],
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(card.primary, [dose]);
+  });
+
+  testWidgets('a short monitor caps height and keeps actions usable', (
+    tester,
+  ) async {
+    final reminders = List.generate(
+      8,
+      (index) => _event(title: 'Porada $index'),
+    );
+    final card = _Card(due: reminders);
+    await card.paint(tester, points: 18);
+    tester.view.display.size = const Size(1000, 720);
+    tester.view.physicalSize = const Size(440, 672);
+    await tester.pumpAndSettle();
+    await _nativeFocus(tester, true);
+    for (var index = 0; index < reminders.length; index++) {
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+    }
+    expect(card.primary, reminders);
+    expect(card.surfaces.last, (true, 672));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('busy prevents duplicate actions and shows a static error', (
+    tester,
+  ) async {
+    final card = _Card(due: [_medication().first], busy: true, error: true);
+    await card.paint(tester);
+    await _nativeFocus(tester, true);
+    await _press(tester, LogicalKeyboardKey.enter);
+    await _press(tester, LogicalKeyboardKey.delete);
+    await _press(tester, LogicalKeyboardKey.digit1);
+    await _press(tester, LogicalKeyboardKey.escape);
+    await tester.tap(find.byKey(const Key('reminder-primary')));
+    await tester.pumpAndSettle();
+    expect(card.primary, isEmpty);
+    expect(card.dismissed, isEmpty);
+    expect(card.snoozed, isEmpty);
+    expect(card.escaped, 0);
+    expect(find.text('Ukládání…'), findsOneWidget);
+    expect(
+      find.text('Změnu se nepodařilo uložit. Zkuste to znovu.'),
+      findsOneWidget,
+    );
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets(
+    'natural height shrinks and grows independently of native window height',
+    (tester) async {
+      final event = _event();
+      final card = _Card(
+        due: [
+          event,
+          _event(title: 'Druhá porada'),
+        ],
+      );
+      await card.paint(tester);
+      final tall = card.surfaces.last.$2;
+      tester.view.physicalSize = Size(440, tall.toDouble());
+      await tester.pumpAndSettle();
+      card.state.value = ReminderCardState(
+        now: _now,
+        zone: _zone,
+        due: [event],
+      );
+      await tester.pumpAndSettle();
+      final single = card.surfaces.last.$2;
+      expect(single, lessThan(tall));
+      tester.view.physicalSize = Size(440, single.toDouble());
+      await tester.pumpAndSettle();
+      expect(card.surfaces.last.$2, single);
+
+      card.state.value = ReminderCardState(now: _now, zone: _zone, undo: event);
+      await tester.pumpAndSettle();
+      final strip = card.surfaces.last.$2;
+      expect(strip, lessThan(single));
+      tester.view.physicalSize = Size(440, strip.toDouble());
+      await tester.pumpAndSettle();
+      card.state.value = ReminderCardState(
+        now: _now,
+        zone: _zone,
+        due: [event],
+      );
+      await tester.pumpAndSettle();
+      expect(card.surfaces.last.$2, single);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('undo strip remains until service clears it and can be closed', (
+    tester,
+  ) async {
+    final card = _Card(undo: _event());
+    await card.paint(tester);
+    await _nativeFocus(tester, true);
+    await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(card.undone, 1);
+    expect(card.escaped, 1);
+    expect(find.byKey(const Key('reminder-primary')), findsNothing);
+    card.state.value = ReminderCardState(now: _now, zone: _zone);
+    await tester.pumpAndSettle();
+    expect(card.surfaces.last, (false, 1));
+    expect(find.byKey(const Key('reminder-surface')), findsNothing);
+    await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+    expect(card.undone, 1);
+  });
+
+  for (final language in ['cs', 'en']) {
+    for (final points in [12.0, 18.0]) {
+      for (final kind in [
+        'event',
+        'several',
+        'dose',
+        'birthday',
+        'call',
+        'preview',
+        'undo',
+        'focus',
+      ]) {
+        testWidgets('$kind card $language at ${points.toInt()} pt', (
+          tester,
+        ) async {
+          final event = _event();
+          final medication = _medication();
+          final card = _Card(
+            language: language,
+            due: switch (kind) {
+              'event' || 'focus' => [event],
+              'several' => [
+                event,
+                medication.first,
+                _event(title: 'Petr', birthday: true),
+              ],
+              'dose' => [medication.first],
+              'birthday' => [_event(title: 'Petr', birthday: true)],
+              'call' => [medication.last],
+              _ => [],
+            },
+            preview: kind == 'preview' ? event : null,
+            undo: kind == 'undo' ? event : null,
+          );
+          await card.paint(tester, points: points);
+          if (kind == 'focus') {
+            await _nativeFocus(tester, true);
+            await _press(tester, LogicalKeyboardKey.tab);
+            expect(
+              find.descendant(
+                of: find.byKey(const Key('reminder-primary')),
+                matching: find.byType(FocusOutline),
+              ),
+              findsOneWidget,
+            );
+          }
+          expect(tester.takeException(), isNull);
+          expect(
+            tester.getSize(find.byKey(const Key('reminder-surface'))).width,
+            440,
+          );
+          expect(card.surfaces.last.$1, isTrue);
+          if (kind == 'dose') {
+            expect(
+              find.text(language == 'cs' ? 'Vzato (Enter)' : 'Taken (Enter)'),
+              findsOneWidget,
+            );
+          }
+          if (kind == 'birthday') {
+            expect(find.text('Petr'), findsOneWidget);
+            expect(find.textContaining('40'), findsOneWidget);
+          }
+          await _shot(tester, 'reminder-$kind-$language-${points.toInt()}pt');
+        });
+      }
+    }
+  }
+}

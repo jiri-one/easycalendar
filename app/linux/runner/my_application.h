@@ -9,6 +9,7 @@ G_DECLARE_FINAL_TYPE(MyApplication,
                      APPLICATION,
                      GtkApplication)
 
-MyApplication* my_application_new();
+MyApplication* my_application_new(bool reminders);
+bool my_application_restart_requested(MyApplication* self);
 
-#endif  // FLUTTER_MY_APPLICATION_H_
+#endif

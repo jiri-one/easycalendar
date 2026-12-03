@@ -221,13 +221,14 @@ Future<void> markCalendarControlReady() async {
   }
 }
 
-Future<tz.Location?> systemZone() async {
-  zones.initializeTimeZones();
+Future<tz.Location?> systemZone({tz.Location? previous}) async {
+  if (tz.timeZoneDatabase.locations.isEmpty) zones.initializeTimeZones();
   try {
     final packagedZone = resolveCalendarZone(
       (await _channel.invokeMethod<String>('getTimeZone')) ?? '',
     );
     if (packagedZone == null) return null;
+    if (packagedZone.name == previous?.name) return previous;
     final zone = await extendLinuxZone(packagedZone);
     tz.timeZoneDatabase.locations[zone.name] = zone;
     return zone;

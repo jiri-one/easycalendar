@@ -516,5 +516,19 @@
         "type": "int"
       }
     }
-  }
+  },
+  "showReminders": "Show EasyCalendar reminders",
+  "reminderSound": "Sound",
+  "reminderPreview": "Next reminder",
+  "reminderDismissDose": "Close a dose without recording it",
+  "reminderSnooze": "Snooze",
+  "reminderHide": "Snooze all for 5 min",
+  "reminderChoose": "Choose a reminder",
+  "reminderPrimaryShortcut": "Done / Taken",
+  "reminderSnoozeShortcut": "Snooze for 5 / 15 / 30 / 60 minutes",
+  "reminderEscapeShortcut": "Snooze all for 5 minutes / close preview",
+  "reminderUndoShortcut": "Undo the last reminder action",
+  "reminderSaving": "Saving…",
+  "reminderActionError": "The change could not be saved. Try again.",
+  "reminderUndoAvailable": "Last action"
 }

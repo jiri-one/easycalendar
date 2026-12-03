@@ -9,6 +9,8 @@ import '../core/event_edit.dart';
 import '../core/icalendar.dart';
 import '../data/caldav.dart';
 import '../data/event_writer.dart';
+import '../platform/calendar_control.dart';
+import '../platform/linux_passwords.dart';
 
 class ToolFailure implements Exception {
   const ToolFailure(this.code, this.message, [this.details = const {}]);
@@ -47,6 +49,18 @@ bool canCompensate(Object error) {
 
 ToolFailure describeError(Object error) => switch (error) {
   ToolFailure() => error,
+  KeyringUnavailable() => const ToolFailure(
+    'keyring',
+    'The EasyCalendar keyring item could not be read. Check the user session and unlock the keyring.',
+  ),
+  DesktopControlFailure.starting => const ToolFailure(
+    'desktop_unavailable',
+    'EasyCalendar is starting. Retry the visibility change shortly.',
+  ),
+  DesktopControlFailure.unavailable => const ToolFailure(
+    'desktop_unavailable',
+    'Could not change visibility through EasyCalendar or lock its database.',
+  ),
   MedicationWritePending() => const ToolFailure(
     'medication_write_pending',
     'Finish the pending plan save in the desktop calendar first.',

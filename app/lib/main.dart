@@ -26,6 +26,8 @@ import 'l10n/app_localizations.dart';
 import 'platform/calendar_control.dart';
 import 'platform/desktop.dart';
 import 'platform/desktop_window.dart';
+import 'platform/reminder_desktop.dart';
+import 'reminder_service.dart';
 import 'ui/account_screen.dart';
 import 'ui/calendar_screen.dart';
 import 'ui/calendar_display.dart';
@@ -33,8 +35,12 @@ import 'ui/presentation.dart';
 import 'ui/invitation_dialog.dart';
 import 'ui/window_header.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (args.contains('--reminders')) {
+    await runReminderService();
+    return;
+  }
   setDesktopHandlers();
   unawaited(cleanDesktopReplyDrafts());
   final (desktop, zone, _, window) = await (
@@ -200,7 +206,15 @@ class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
         return;
       }
       await cache!.setPreferences(changes);
-      value = CalendarPreferences({...value.values, ...changes});
+      final previous = value;
+      value = CalendarPreferences({...previous.values, ...changes});
+      if (value.remindersEnabled == previous.remindersEnabled) {
+        unawaited(notifyReminders());
+      } else if (value.remindersEnabled) {
+        await startReminders();
+      } else {
+        await stopReminders();
+      }
     });
     _saving = saved.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return saved;
@@ -378,6 +392,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       visible,
     );
     if (changed) {
+      unawaited(notifyReminders());
       unawaited(
         _reload().onError((_, _) {
           if (mounted) setState(() => _error = CalendarError.storage);
@@ -519,6 +534,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       password: password,
       previous: _account,
     );
+    unawaited(notifyReminders());
     if (!mounted) return;
     setState(() {
       _account = account;
@@ -605,6 +621,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
   Future<void> _setCalendarVisibility(Uri href, bool visible) async {
     try {
       await widget.cache.setVisible(href, visible);
+      unawaited(notifyReminders());
       await _reload();
     } on Exception {
       throw CalendarError.storage;
@@ -639,6 +656,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
       }
       return result;
     } finally {
+      unawaited(notifyReminders());
       if (mounted) {
         try {
           await _reload();
@@ -694,6 +712,7 @@ class _CalendarRootState extends State<_CalendarRoot> {
         mailPreferences: (values, password) async {
           await _smtp.save(values, password);
           await widget.preferences.load();
+          unawaited(notifyReminders());
           if (mounted) setState(() {});
         },
       ),
