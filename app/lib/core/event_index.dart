@@ -60,6 +60,8 @@ class EventIndex {
   CalendarSnapshot get snapshot => _snapshot;
   late final List<_Series> _series;
 
+  Iterable<EventSeries> get series => _series.map(EventSeries._);
+
   CalendarEvent? resourceEvent(DateTime? anchor) {
     final series = _series.singleOrNull;
     if (series == null) return null;
@@ -234,6 +236,24 @@ class EventIndex {
     });
     return hits.take(80).toList();
   }
+}
+
+class EventSeries {
+  EventSeries._(this._series);
+
+  final _Series _series;
+
+  Iterable<IcalComponent> get components => [
+    ?_series._master,
+    ..._series._exceptions,
+  ];
+
+  Iterable<CalendarEvent> get originals => _series.standaloneEvents();
+
+  CalendarEvent? occurrence(DateTime anchor) => _series.at(anchor);
+
+  Iterable<CalendarEvent> between(DateTime first, DateTime last) =>
+      _series.events(_Query(first, last, _series.zone));
 }
 
 List<String> _searchTerms(String input) =>
@@ -612,6 +632,10 @@ class _Series {
     final budget = ExpansionBudget(remaining: timing.budget.remaining)
       ..truncated = timing.budget.truncated;
     for (final rule in timing.rules) {
+      if (anchor != null &&
+          (anchor == start.instant()! || timing.exact.containsKey(anchor))) {
+        break;
+      }
       // A nominal day lasts 25 hours across a clock change.
       final from = query
           .start(start.allDay)
