@@ -2979,9 +2979,15 @@ void main() {
         expect(find.byType(EventEditor), findsOneWidget);
 
         await openPicker(tester, 'Choose end date');
+        await tapText(tester, 'December 2026');
+        expect(find.text('2026').hitTestable(), findsOneWidget);
+        await tapText(tester, '2027');
+        await tapText(tester, 'December 2027');
+        expect(find.text('2027').hitTestable(), findsOneWidget);
+        await tapText(tester, 'December 2027');
         await tester.tap(pickerDay('5'), kind: PointerDeviceKind.mouse);
         await tapText(tester, 'Done');
-        expect(input('End date').text, '5. 12. 2026');
+        expect(input('End date').text, '5. 12. 2027');
         expect(focused('End date'), isTrue);
 
         await tester.ensureVisible(field('Start time'));
@@ -3016,7 +3022,7 @@ void main() {
 
         await control(tester, LogicalKeyboardKey.keyS);
         expect(saved.single.times.start, DateTime.utc(2026, 12, 3, 18, 45));
-        expect(saved.single.times.end, DateTime.utc(2026, 12, 5, 10, 30));
+        expect(saved.single.times.end, DateTime.utc(2027, 12, 5, 10, 30));
       },
     );
   }
