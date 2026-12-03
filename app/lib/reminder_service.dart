@@ -49,7 +49,6 @@ Future<void> runReminderService() async {
 
 const _refreshInterval = Duration(minutes: 5);
 const _horizon = Duration(days: 2);
-const _maximumSnooze = Duration(hours: 1);
 const _previewDuration = Duration(seconds: 8);
 const _undoDuration = Duration(seconds: 6);
 
@@ -71,7 +70,7 @@ Future<List<Reminder>> _expand(
 });
 
 typedef _ReminderUndo = ({
-  List<Reminder> reminders,
+  Map<String, ReminderMark> marks,
   MedicationDoseUndo? dose,
   bool showStrip,
 });
@@ -224,7 +223,7 @@ class _ReminderService {
           profile.calendars.map(_marker).toList(),
         ) ||
         !setEquals(previous?.preferences.aliasTokens, _preferences.aliasTokens);
-    if (metadataChanged && _snapshot != null) await _reloadSchedule(profile);
+    if (metadataChanged) await _reloadSchedule(profile);
     _publish();
     if (_closing) return;
     var changed = true;
@@ -236,7 +235,7 @@ class _ReminderService {
     } on CalendarError {
       // The keyring may not be ready immediately after login.
     }
-    if (!_closing && (changed || _snapshot == null)) {
+    if (!_closing && changed) {
       await _reloadSchedule(profile);
     }
     if (_focusPending && !_surfaceVisible) unawaited(_findPreview());
@@ -264,14 +263,14 @@ class _ReminderService {
     _clearPreview();
   }
 
-  Future<void> _rebuild(DateTime now, {bool catchUp = false}) async {
+  Future<void> _rebuild(DateTime now) async {
     final snapshot = _snapshot;
     if (snapshot == null || _closing) return;
     final revision = ++_revision;
     final expanded = await _expand(
       snapshot,
       _zone,
-      now.subtract(reminderCatchUp + _maximumSnooze),
+      reminderSearchStart(now, _marks),
       now.add(_horizon),
     );
     if (_closing || _revision != revision) return;
@@ -282,7 +281,7 @@ class _ReminderService {
           .where((entry) => entry.key == preview.key)
           .firstOrNull;
     }
-    _evaluate(DateTime.now(), catchUp: catchUp);
+    _evaluate(DateTime.now());
   }
 
   Future<void> _tick() async {
@@ -291,24 +290,24 @@ class _ReminderService {
     try {
       final now = DateTime.now();
       final jumped = _clock.sample(now, _stopwatch.elapsed);
+      if (jumped) _lastChecked = null;
       final zone = await systemZone(previous: _zone) ?? tz.UTC;
       if (_closing) return;
       final changedZone = zone.name != _zone.name;
       _zone = zone;
-      if (_profile?.account == null) sync();
       if (jumped) {
         _cancelResumeRetries();
         for (final delay in [15, 30, 60]) {
           _resumeRetries.add(Timer(Duration(seconds: delay), sync));
         }
-        sync();
       }
+      if (jumped || _profile?.account == null) sync();
       final expandedAt = _expandedAt;
       if (jumped ||
           changedZone ||
           expandedAt == null ||
           now.difference(expandedAt).abs() >= const Duration(hours: 12)) {
-        await _rebuild(now, catchUp: jumped);
+        await _rebuild(now);
       } else {
         _evaluate(DateTime.now());
       }
@@ -326,25 +325,26 @@ class _ReminderService {
     _resumeRetries.clear();
   }
 
-  void _evaluate(
-    DateTime now, {
-    bool catchUp = false,
-    Set<String> restore = const {},
-  }) {
+  void _evaluate(DateTime now, {Set<String> restore = const {}}) {
     if (_snapshot == null || _closing) return;
     final next = dueReminders(
       _candidates,
       _marks,
       zone: _zone,
       now: now,
-      checkedAt: catchUp ? null : _lastChecked,
+      checkedAt: _lastChecked,
       visible: {..._due.map((entry) => entry.key), ...restore},
     );
-    final newMarks = {
-      for (final reminder in next)
-        if (_marks[reminder.key]?.disposition != ReminderDisposition.shown)
-          reminder.key: ReminderMark.shown,
-    };
+    final newMarks = <String, ReminderMark>{};
+    for (final reminder in next) {
+      final mark = _marks[reminder.key];
+      if (mark?.disposition != ReminderDisposition.shown) {
+        newMarks[reminder.key] = ReminderMark(
+          ReminderDisposition.shown,
+          until: mark?.until,
+        );
+      }
+    }
     final checkpoint = _lastCheckpoint;
     final saveCheckpoint =
         newMarks.isNotEmpty ||
@@ -360,7 +360,7 @@ class _ReminderService {
       }
     }
     _lastChecked = now;
-    final appearing = next.isNotEmpty && !_hasCard(state.value);
+    final appearing = next.isNotEmpty && !state.value.visible;
     _due = next;
     if (next.isNotEmpty) _clearPreview();
     _publish(now);
@@ -393,21 +393,22 @@ class _ReminderService {
       preferences: _preferences,
       due: _due,
       preview: _preview,
-      undo: _undo?.showStrip == true ? _undo!.reminders.first : null,
+      canUndo: _undo?.showStrip == true,
       busy: _busy,
       error: _error,
       focused: _nativeFocus,
     );
-    state.value = next;
-    if (!_hasCard(previous) && _hasCard(next) && !_surfaceVisible) {
+    if (previous.visible ||
+        next.visible ||
+        previous.preferences != next.preferences) {
+      state.value = next;
+    }
+    if (!previous.visible && next.visible && !_surfaceVisible) {
       // GTK suspends normal frames while the card is unmapped.
       WidgetsBinding.instance.scheduleWarmUpFrame();
     }
     _maybeStop();
   }
-
-  bool _hasCard(ReminderCardState card) =>
-      card.due.isNotEmpty || card.preview != null || card.undo != null;
 
   void surface(bool visible, int height) {
     if (_closing) return;
@@ -441,12 +442,8 @@ class _ReminderService {
       return;
     }
     _focusUntil = _stopwatch.elapsed + _previewDuration;
-    if (_undo case (
-      reminders: final reminders,
-      dose: final dose,
-      showStrip: false,
-    )) {
-      _undo = (reminders: reminders, dose: dose, showStrip: true);
+    if (_undo case (marks: final marks, dose: final dose, showStrip: false)) {
+      _undo = (marks: marks, dose: dose, showStrip: true);
       _publish();
       return;
     }
@@ -481,9 +478,9 @@ class _ReminderService {
     final snapshot = _snapshot;
     if (snapshot == null) return;
     _lookingForPreview = true;
+    final revision = _revision;
     try {
       final now = DateTime.now();
-      final revision = _revision;
       var upcoming = _next(_candidates, now);
       var from = _expandedAt?.add(_horizon) ?? now;
       for (final span in const [Duration(days: 366), Duration(days: 3660)]) {
@@ -514,6 +511,7 @@ class _ReminderService {
       _focusUntil = null;
     } finally {
       _lookingForPreview = false;
+      if (_revision != revision && _focusPending) unawaited(_findPreview());
     }
   }
 
@@ -530,12 +528,16 @@ class _ReminderService {
   }
 
   void _offerUndo(
-    List<Reminder> reminders, {
+    Map<String, ReminderMark> marks, {
     MedicationDoseUndo? dose,
     bool showStrip = true,
   }) {
     _clearUndo();
-    _undo = (reminders: reminders, dose: dose, showStrip: showStrip);
+    _undo = (marks: marks, dose: dose, showStrip: showStrip);
+    if (!_busy) _armUndoTimer();
+  }
+
+  void _armUndoTimer() {
     _undoTimer = Timer(_undoDuration, () {
       _clearUndo();
       _publish();
@@ -547,16 +549,19 @@ class _ReminderService {
       dismiss(reminder);
       return;
     }
-    final source = reminder.event.source;
-    if (source == null || !_isActive(reminder)) return;
+    if (!_isActive(reminder)) return;
     _doseAction((account) async {
-      if (!_due.any((entry) => entry.key == reminder.key)) return;
+      final current = _due
+          .where((entry) => entry.key == reminder.key)
+          .firstOrNull;
+      final source = current?.event.source;
+      if (source == null) return;
       final dose = await _calendar.write(
         account,
         _zone,
         (writer) => writer.setMedicationDoseTaken(source, true),
       );
-      if (dose != null) _offerUndo([reminder], dose: dose);
+      if (dose != null) _offerUndo({}, dose: dose);
     });
   }
 
@@ -602,9 +607,13 @@ class _ReminderService {
   }) {
     final now = DateTime.now();
     try {
-      _saveMarks({for (final reminder in reminders) reminder.key: mark}, now);
+      final previous = {
+        for (final reminder in reminders)
+          reminder.key: _marks[reminder.key] ?? ReminderMark.shown,
+      };
+      _saveMarks({for (final key in previous.keys) key: mark}, now);
       _error = false;
-      _offerUndo(reminders, showStrip: showStrip);
+      _offerUndo(previous, showStrip: showStrip);
       _evaluate(now);
     } on Exception {
       _error = true;
@@ -616,6 +625,8 @@ class _ReminderService {
     final undo = _undo;
     if (undo == null || _busy || _closing || _quitRequested) return;
     if (undo.dose case final dose?) {
+      _undoTimer?.cancel();
+      _undoTimer = null;
       _doseAction((account) async {
         await _calendar.write(
           account,
@@ -627,13 +638,11 @@ class _ReminderService {
       return;
     }
     try {
-      final keys = {for (final reminder in undo.reminders) reminder.key};
-      _saveMarks({
-        for (final key in keys) key: ReminderMark.shown,
-      }, DateTime.now());
+      final now = DateTime.now();
+      _saveMarks(undo.marks, now);
       _clearUndo();
       _error = false;
-      _evaluate(DateTime.now(), restore: keys);
+      _evaluate(now, restore: undo.marks.keys.toSet());
     } on Exception {
       _error = true;
       _publish();
@@ -671,6 +680,7 @@ class _ReminderService {
             if (_error) sync();
           }
           _busy = false;
+          if (_undo != null && _undoTimer == null) _armUndoTimer();
           _publish();
         }
       }),

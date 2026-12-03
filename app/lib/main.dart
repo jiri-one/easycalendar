@@ -21,6 +21,7 @@ import 'core/medication_metadata.dart';
 import 'data/account_service.dart';
 import 'data/cache.dart';
 import 'data/reply_mail.dart';
+import 'data/serial_queue.dart';
 import 'data/smtp_credentials.dart';
 import 'l10n/app_localizations.dart';
 import 'platform/calendar_control.dart';
@@ -122,19 +123,8 @@ class EasyCalendarApp extends StatelessWidget {
   }
 
   Widget _app(CalendarPreferences preferences) {
-    final language = switch (preferences.language) {
-      CalendarLanguage.cs => const Locale('cs'),
-      CalendarLanguage.en => const Locale('en'),
-      CalendarLanguage.system =>
-        locale ??
-            (switch (calendarMessageLanguage(desktop.messages)) {
-              final name? => Locale(name),
-              null => null,
-            }),
-    };
     final family = preferences.fontFamily;
-    final points = family == null ? desktop.points : preferences.fontPoints;
-    final factor = points * (96 / 72) / 14 * desktop.textScale;
+    final factor = desktop.textScaleFor(preferences);
     final app = MaterialApp(
       navigatorKey: _navigator,
       debugShowCheckedModeBanner: false,
@@ -144,7 +134,7 @@ class EasyCalendarApp extends StatelessWidget {
         ...GlobalMaterialLocalizations.delegates,
       ],
       supportedLocales: AppLocalizations.supportedLocales,
-      locale: language,
+      locale: desktop.localeFor(preferences.language, systemOverride: locale),
       theme: calendarTheme(
         family ?? font ?? desktop.family,
         controlScale: factor < 1 ? 1 : factor,
@@ -192,33 +182,37 @@ class _StoredPreferences extends ValueNotifier<CalendarPreferences> {
   _StoredPreferences() : super(const CalendarPreferences());
 
   CalendarCache? cache;
-  Future<void> _saving = Future.value();
+  final _saving = SerialQueue();
+
+  static const _reminderPreferences = {
+    'calendarAliases',
+    'customFont',
+    'dateFormats',
+    'fontFamily',
+    'fontPoints',
+    'language',
+    'reminderSound',
+  };
 
   Future<void> load() async =>
       value = CalendarPreferences(await cache!.preferences());
 
   // One save at a time, so an unchanged value is never skipped while an older save is pending.
-  Future<void> save(Map<String, String> changes) {
-    final saved = _saving.then((_) async {
-      if (changes.entries.every(
-        (change) => value.values[change.key] == change.value,
-      )) {
-        return;
-      }
-      await cache!.setPreferences(changes);
-      final previous = value;
-      value = CalendarPreferences({...previous.values, ...changes});
-      if (value.remindersEnabled == previous.remindersEnabled) {
-        unawaited(notifyReminders());
-      } else if (value.remindersEnabled) {
-        await startReminders();
-      } else {
-        await stopReminders();
-      }
-    });
-    _saving = saved.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return saved;
-  }
+  Future<void> save(Map<String, String> changes) => _saving.run(() async {
+    if (changes.entries.every(
+      (change) => value.values[change.key] == change.value,
+    )) {
+      return;
+    }
+    await cache!.setPreferences(changes);
+    final previous = value;
+    value = CalendarPreferences({...previous.values, ...changes});
+    if (value.remindersEnabled != previous.remindersEnabled) {
+      await (value.remindersEnabled ? startReminders() : stopReminders());
+    } else if (changes.keys.any(_reminderPreferences.contains)) {
+      unawaited(notifyReminders());
+    }
+  });
 }
 
 class _StartupScreen extends StatelessWidget {
@@ -392,7 +386,6 @@ class _CalendarRootState extends State<_CalendarRoot> {
       visible,
     );
     if (changed) {
-      unawaited(notifyReminders());
       unawaited(
         _reload().onError((_, _) {
           if (mounted) setState(() => _error = CalendarError.storage);

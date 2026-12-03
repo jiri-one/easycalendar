@@ -19,6 +19,15 @@ final testDav = Uri.parse(
       : endpoint.toString(),
 );
 
+typedef DesktopTestWindow = ({
+  int id,
+  int x,
+  int y,
+  int width,
+  int height,
+  bool focused,
+});
+
 class McpProfile {
   McpProfile(this.directory, this.environment, this.uri);
 
@@ -161,6 +170,45 @@ if credentials:
     return (result.stdout as String).trim() == '(true,)';
   }
 
+  Future<void> startDisplay() async {
+    final xvfb = await start('Xvfb', [
+      '-displayfd',
+      '1',
+      '-screen',
+      '0',
+      '1280x900x24',
+      '-nolisten',
+      'tcp',
+    ]);
+    final display = await utf8.decoder
+        .bind(xvfb.stdout)
+        .transform(const LineSplitter())
+        .first
+        .timeout(const Duration(seconds: 5));
+    environment['DISPLAY'] = ':$display';
+  }
+
+  Future<void> signInDesktop() => stdinCommand('python3', [
+    '-I',
+    '-c',
+    _desktopInput,
+    'sign-in',
+  ], jsonEncode([uri.toString(), 'easycalendar', 'easycalendar-local']));
+
+  Future<List<DesktopTestWindow>> windows() async {
+    final result = await run('python3', ['-I', '-c', _desktopInput, 'windows']);
+    return [
+      for (final [int id, int x, int y, int width, int height, bool focused]
+          in jsonDecode(result.stdout as String) as List)
+        (id: id, x: x, y: y, width: width, height: height, focused: focused),
+    ];
+  }
+
+  Future<void> sendKeys(List<String> chords, {int? focus}) async => run(
+    'python3',
+    ['-I', '-c', _desktopInput, 'keys', focus?.toString() ?? '', ...chords],
+  );
+
   Future<Process> start(
     String program,
     List<String> args, {
@@ -238,13 +286,7 @@ if credentials:
   }
 }
 
-Future<void> signInDesktop(McpProfile profile) => profile.stdinCommand(
-  'python3',
-  ['-I', '-c', _signIn],
-  jsonEncode([profile.uri.toString(), 'easycalendar', 'easycalendar-local']),
-);
-
-const _signIn = '''
+const _desktopInput = '''
 import ctypes as c
 import json
 import sys
@@ -252,102 +294,114 @@ import time
 
 x11 = c.CDLL("libX11.so.6")
 xtest = c.CDLL("libXtst.so.6")
-display_type = c.c_void_p
-window_type = c.c_ulong
-x11.XOpenDisplay.argtypes = [c.c_char_p]
-x11.XOpenDisplay.restype = display_type
-x11.XDefaultRootWindow.argtypes = [display_type]
-x11.XDefaultRootWindow.restype = window_type
-x11.XQueryTree.argtypes = [
-    display_type, window_type, c.POINTER(window_type), c.POINTER(window_type),
-    c.POINTER(c.POINTER(window_type)), c.POINTER(c.c_uint),
-]
+pt, window = c.c_void_p, c.c_ulong
+
+
+def api(module, name, result, *args):
+    func = getattr(module, name)
+    func.restype = result
+    func.argtypes = args
+    return func
+
+
 class Attributes(c.Structure):
     _fields_ = [
-        ("x", c.c_int), ("y", c.c_int), ("width", c.c_int), ("height", c.c_int),
-        ("border_width", c.c_int), ("depth", c.c_int), ("visual", c.c_void_p),
-        ("root", window_type), ("class", c.c_int), ("bit_gravity", c.c_int),
-        ("win_gravity", c.c_int), ("backing_store", c.c_int),
-        ("backing_planes", c.c_ulong), ("backing_pixel", c.c_ulong),
-        ("save_under", c.c_int), ("colormap", c.c_ulong),
-        ("map_installed", c.c_int), ("map_state", c.c_int),
-        ("all_event_masks", c.c_long), ("your_event_mask", c.c_long),
-        ("do_not_propagate_mask", c.c_long), ("override_redirect", c.c_int),
-        ("screen", c.c_void_p),
-    ]
+        (name, c.c_int) for name in ("x", "y", "width", "height", "border", "depth")
+    ] + [("visual", pt), ("root", window)] + [
+        (name, c.c_int) for name in ("window_class", "bit_gravity", "win_gravity", "backing_store")
+    ] + [("backing_planes", c.c_ulong), ("backing_pixel", c.c_ulong),
+         ("save_under", c.c_int), ("colormap", c.c_ulong), ("map_installed", c.c_int),
+         ("map_state", c.c_int), ("all_event_masks", c.c_long),
+         ("your_event_mask", c.c_long), ("do_not_propagate_mask", c.c_long),
+         ("override_redirect", c.c_int), ("screen", pt)]
 
-x11.XGetWindowAttributes.argtypes = [display_type, window_type, c.POINTER(Attributes)]
-x11.XFree.argtypes = [c.c_void_p]
-x11.XFetchName.argtypes = [display_type, window_type, c.POINTER(c.c_char_p)]
-x11.XSetInputFocus.argtypes = [display_type, window_type, c.c_int, c.c_ulong]
-x11.XStringToKeysym.argtypes = [c.c_char_p]
-x11.XStringToKeysym.restype = c.c_ulong
-x11.XKeysymToKeycode.argtypes = [display_type, c.c_ulong]
-x11.XKeysymToKeycode.restype = c.c_ubyte
-x11.XFlush.argtypes = [display_type]
-xtest.XTestFakeKeyEvent.argtypes = [display_type, c.c_uint, c.c_int, c.c_ulong]
 
-display = x11.XOpenDisplay(None)
+display = api(x11, "XOpenDisplay", pt, c.c_char_p)(None)
 assert display
-root = x11.XDefaultRootWindow(display)
-def find_window():
-    root_return, parent = window_type(), window_type()
-    children, length = c.POINTER(window_type)(), c.c_uint()
-    assert x11.XQueryTree(display, root, c.byref(root_return), c.byref(parent),
-                          c.byref(children), c.byref(length))
+root = api(x11, "XDefaultRootWindow", window, pt)(display)
+flush = api(x11, "XFlush", c.c_int, pt)
+free = api(x11, "XFree", c.c_int, pt)
+
+
+def calendar_windows():
+    query = api(x11, "XQueryTree", c.c_int, pt, window, c.POINTER(window),
+                c.POINTER(window), c.POINTER(c.POINTER(window)), c.POINTER(c.c_uint))
+    attributes = api(x11, "XGetWindowAttributes", c.c_int, pt, window, c.POINTER(Attributes))
+    fetch_name = api(x11, "XFetchName", c.c_int, pt, window, c.POINTER(c.c_char_p))
+    children, length = c.POINTER(window)(), c.c_uint()
+    assert query(display, root, c.byref(window()), c.byref(window()),
+                 c.byref(children), c.byref(length))
     try:
-        for window in children[:length.value]:
-            attributes = Attributes()
-            if not x11.XGetWindowAttributes(display, window, c.byref(attributes)):
-                continue
-            if attributes.map_state != 2:
+        for child in children[:length.value]:
+            geometry = Attributes()
+            if not attributes(display, child, c.byref(geometry)) or geometry.map_state != 2:
                 continue
             title = c.c_char_p()
-            if x11.XFetchName(display, window, c.byref(title)):
+            if fetch_name(display, child, c.byref(title)):
                 try:
                     if title.value == b"EasyCalendar":
-                        return window
+                        yield child, geometry
                 finally:
-                    x11.XFree(title)
-        return None
+                    free(title)
     finally:
         if children:
-            x11.XFree(children)
+            free(children)
 
-deadline = time.monotonic() + 8
-while not (window := find_window()):
-    if time.monotonic() > deadline:
-        raise SystemExit("EasyCalendar window is not visible on the test display")
-    time.sleep(0.06)
-x11.XSetInputFocus(display, window, 2, 0)
-x11.XFlush(display)
-time.sleep(0.25)
 
-def send(name, pressed):
-    code = x11.XKeysymToKeycode(display, x11.XStringToKeysym(name.encode()))
-    assert code
-    xtest.XTestFakeKeyEvent(display, code, pressed, 0)
+def focus(child):
+    api(x11, "XSetInputFocus", c.c_int, pt, window, c.c_int, c.c_ulong)(display, child, 2, 0)
+    flush(display)
+    time.sleep(0.25)
 
-def key(name, shifted=False):
-    if shifted:
-        send("Shift_L", 1)
-    send(name, 1)
-    send(name, 0)
-    if shifted:
-        send("Shift_L", 0)
-    x11.XFlush(display)
-    time.sleep(0.012)
 
-for index, value in enumerate(json.load(sys.stdin)):
-    if index:
-        key("Tab")
-        time.sleep(0.18)
-    for character in value:
-        lookup = {":": ("semicolon", True), "/": ("slash", False),
-                  ".": ("period", False), "-": ("minus", False)}
-        key(*lookup.get(character, (character, False)))
-    time.sleep(0.22)
-key("Return")
+symbol = api(x11, "XStringToKeysym", c.c_ulong, c.c_char_p)
+keycode = api(x11, "XKeysymToKeycode", c.c_ubyte, pt, c.c_ulong)
+key = api(xtest, "XTestFakeKeyEvent", c.c_int, pt, c.c_uint, c.c_int, c.c_ulong)
+
+
+def press(chord, delay=0.025):
+    codes = [keycode(display, symbol(name.encode())) for name in chord.split("+")]
+    assert all(codes), chord
+    for code in codes:
+        key(display, code, 1, 0)
+    for code in reversed(codes):
+        key(display, code, 0, 0)
+    flush(display)
+    time.sleep(delay)
+
+
+mode, *args = sys.argv[1:]
+if mode == "windows":
+    focused = window()
+    api(x11, "XGetInputFocus", c.c_int, pt, c.POINTER(window), c.POINTER(c.c_int))(
+        display, c.byref(focused), c.byref(c.c_int()))
+    print(json.dumps([
+        [child, geometry.x, geometry.y, geometry.width, geometry.height, focused.value == child]
+        for child, geometry in calendar_windows()
+    ]))
+elif mode == "keys":
+    if args[0]:
+        focus(int(args[0]))
+    for chord in args[1:]:
+        press(chord)
+    time.sleep(0.3)
+else:
+    assert mode == "sign-in"
+    deadline = time.monotonic() + 8
+    while not (child := next((child for child, area in calendar_windows() if area.width >= 640), None)):
+        if time.monotonic() > deadline:
+            raise SystemExit("EasyCalendar window is not visible on the test display")
+        time.sleep(0.06)
+    focus(child)
+    lookup = {":": "Shift_L+semicolon", "/": "slash", ".": "period", "-": "minus"}
+    for index, value in enumerate(json.load(sys.stdin)):
+        if index:
+            press("Tab")
+            time.sleep(0.18)
+        for character in value:
+            press(lookup.get(character, character), delay=0.012)
+        time.sleep(0.22)
+    press("Return")
 ''';
 
 class McpProcess {

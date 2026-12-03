@@ -87,17 +87,13 @@ class ReminderCalendar {
       path.join(folder, 'cache.sqlite'),
     );
     final previous = await cache.account();
-    if (previous?.secretKey == account.secretKey) {
-      _principalAddresses = _decodeAddresses(
-        (await cache.preferences())[_addressPreference],
-      );
-      return folder;
+    if (previous?.secretKey != account.secretKey) {
+      final replace =
+          previous == null ||
+          reminderAccountId(previous) != reminderAccountId(account);
+      if (replace) await cache.setPreferences({_addressPreference: '[]'});
+      await cache.setAccount(account, [], replace: replace);
     }
-    final replace =
-        previous == null ||
-        reminderAccountId(previous) != reminderAccountId(account);
-    if (replace) await cache.setPreferences({_addressPreference: '[]'});
-    await cache.setAccount(account, [], replace: replace);
     _principalAddresses = _decodeAddresses(
       (await cache.preferences())[_addressPreference],
     );

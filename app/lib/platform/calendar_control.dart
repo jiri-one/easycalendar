@@ -36,13 +36,12 @@ DBusRemoteObject calendarControlRemote(DBusClient bus, String owner) =>
 enum CalendarControlStatus { requested, closed, unavailable }
 
 Future<CalendarControlStatus> notifyCalendarWindow() =>
-    _notify(calendarAppId, _controlPath, calendarControlName, 'Sync');
+    _notifySync(calendarAppId, _controlPath, calendarControlName);
 
-Future<CalendarControlStatus> notifyReminders() => _notify(
+Future<CalendarControlStatus> notifyReminders() => _notifySync(
   reminderAppId,
   DBusObjectPath(reminderControlPath),
   reminderControlName,
-  'Sync',
 );
 
 Future<void> stopReminders() async {
@@ -79,18 +78,17 @@ Future<void> stopReminders() async {
   }
 }
 
-Future<CalendarControlStatus> _notify(
+Future<CalendarControlStatus> _notifySync(
   String name,
   DBusObjectPath path,
   String interface,
-  String method,
 ) async {
   final bus = DBusClient.session();
   try {
     final owner = await bus.getNameOwner(name).timeout(calendarControlTimeout);
     if (owner == null) return CalendarControlStatus.closed;
     await DBusRemoteObject(bus, name: owner, path: path)
-        .callMethod(interface, method, [], noAutoStart: true)
+        .callMethod(interface, 'Sync', [], noAutoStart: true)
         .timeout(calendarControlTimeout);
     return CalendarControlStatus.requested;
   } catch (_) {

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:ui' show Locale;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -40,6 +41,25 @@ class DesktopAppearance {
   final int? firstWeekday;
   final int? minimumDays;
   final List<String> families;
+
+  Locale? localeFor(CalendarLanguage language, {Locale? systemOverride}) =>
+      switch (language) {
+        CalendarLanguage.cs => const Locale('cs'),
+        CalendarLanguage.en => const Locale('en'),
+        CalendarLanguage.system =>
+          systemOverride ??
+              switch (calendarMessageLanguage(messages)) {
+                final name? => Locale(name),
+                null => null,
+              },
+      };
+
+  double textScaleFor(CalendarPreferences preferences) {
+    final size = preferences.fontFamily == null
+        ? points
+        : preferences.fontPoints;
+    return size * (96 / 72) / 14 * textScale;
+  }
 
   static Future<DesktopAppearance> read() async {
     try {

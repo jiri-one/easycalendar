@@ -13,7 +13,7 @@ import 'medication_metadata.dart';
 export 'reminder_text.dart' show reminderText;
 
 class Reminder {
-  const Reminder({
+  Reminder({
     required this.event,
     required this.trigger,
     required this.alarmIdentity,
@@ -23,7 +23,7 @@ class Reminder {
   final DateTime trigger;
   final String alarmIdentity;
 
-  String get key => jsonEncode([
+  late final String key = jsonEncode([
     event.calendar.href.toString(),
     event.source?.resource.href.toString(),
     event.source?.uid,
@@ -32,7 +32,18 @@ class Reminder {
     trigger.toUtc().toIso8601String(),
   ]);
 
-  bool get isDose =>
+  static DateTime? triggerInKey(String key) {
+    try {
+      final fields = jsonDecode(key);
+      return fields is List && fields.lastOrNull is String
+          ? DateTime.tryParse(fields.last as String)
+          : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  late final bool isDose =
       event.source != null && isMedicationDose(event.source!.master);
 
   DateTime eventEnd(tz.Location zone) => event.allDay
@@ -43,6 +54,7 @@ class Reminder {
 const _maxOffset = Duration(days: 3660);
 const _maxFirings = 1000;
 const _maxSeriesOccurrences = 10000;
+const _maxSeriesFirings = 10000;
 const _maxWindowSpan = Duration(days: 32);
 const _maxComponentAlarms = 256;
 
@@ -56,18 +68,12 @@ List<Reminder> scheduleReminders(
   if (!from.isBefore(until)) return [];
   final ownAddresses = addresses.map(_address).toSet();
   final reminders = <String, Reminder>{};
-  bool due(DateTime at) => !at.isBefore(from) && at.isBefore(until);
+  final localFrom = tz.TZDateTime.from(from, zone);
+  final localUntil = tz.TZDateTime.from(until, zone);
+  final wallFrom = wallIn(from, zone).subtract(const Duration(days: 1));
+  final wallUntil = wallIn(until, zone).add(const Duration(days: 1));
 
-  void add(CalendarEvent event, _Alarm alarm, DateTime trigger) {
-    if (!due(trigger)) return;
-    final reminder = Reminder(
-      event: event,
-      trigger: trigger.toUtc(),
-      alarmIdentity: alarm.identity,
-    );
-    reminders[reminder.key] = reminder;
-  }
-
+  collectSeries:
   for (final series in EventIndex(snapshot, zone, includeHidden: true).series) {
     final alarms = <IcalComponent, List<_Alarm>>{
       for (final node in series.components)
@@ -77,40 +83,68 @@ List<Reminder> scheduleReminders(
             ?_Alarm.read(alarm),
         ],
     };
-    if (alarms.values.every((items) => items.isEmpty)) continue;
-
-    // An absolute alarm fires once, even on an indefinitely recurring event.
-    for (final original in series.originals) {
-      final absoluteAlarms = alarms[original.source!.component]!.where(
-        (alarm) => alarm.absolute != null,
+    var firings = _maxSeriesFirings;
+    void add(CalendarEvent event, _Alarm alarm, DateTime trigger) {
+      if (trigger.isBefore(from) || !trigger.isBefore(until)) return;
+      final reminder = Reminder(
+        event: event,
+        trigger: trigger.toUtc(),
+        alarmIdentity: alarm.identity,
       );
-      if (absoluteAlarms.isEmpty) continue;
-      final event = series.occurrence(original.source!.anchor);
-      if (event == null ||
-          event.source!.component != original.source!.component) {
-        continue;
-      }
-      if (!_eligible(event, ownAddresses)) continue;
-      for (final alarm in absoluteAlarms) {
-        for (final offset in alarm.offsets) {
-          add(event, alarm, alarm.absolute!.add(offset));
+      reminders[reminder.key] = reminder;
+      firings--;
+    }
+
+    final absolute = <IcalComponent, List<_Alarm>>{};
+    final offsets = <Duration>{};
+    for (final entry in alarms.entries) {
+      for (final alarm in entry.value) {
+        if (alarm.absolute case final anchor?) {
+          if (alarm
+              .offsetsIn(from.difference(anchor), until.difference(anchor))
+              .isNotEmpty) {
+            absolute.putIfAbsent(entry.key, () => []).add(alarm);
+          }
+        } else {
+          offsets.addAll(alarm.offsets);
         }
       }
     }
 
-    final windows = <(DateTime, DateTime)>{};
-    for (final alarm in alarms.values.expand((items) => items)) {
-      if (alarm.absolute != null) continue;
-      for (final offset in alarm.offsets) {
-        // The extra civil day covers UTC offsets and local DST arithmetic.
-        windows.add((
-          shiftDays(dayOf(tz.TZDateTime.from(from, zone).subtract(offset)), -1),
-          shiftDays(dayOf(tz.TZDateTime.from(until, zone).subtract(offset)), 2),
-        ));
+    // An absolute alarm fires once, even on an indefinitely recurring event.
+    if (absolute.isNotEmpty) {
+      for (final original in series.originals) {
+        final source = original.source!;
+        final absoluteAlarms = absolute[source.component];
+        if (absoluteAlarms == null) continue;
+        final event = series.occurrence(source.anchor);
+        if (event == null ||
+            event.source!.component != source.component ||
+            !_eligible(event, ownAddresses)) {
+          continue;
+        }
+        for (final alarm in absoluteAlarms) {
+          final anchor = alarm.absolute!;
+          for (final offset in alarm.offsetsIn(
+            from.difference(anchor),
+            until.difference(anchor),
+          )) {
+            add(event, alarm, anchor.add(offset));
+            if (firings == 0) continue collectSeries;
+          }
+        }
       }
     }
-    final ranges = _mergeWindows(windows);
-    final today = dayOf(tz.TZDateTime.from(from, zone));
+
+    // The extra civil day covers changes between elapsed and local wall time.
+    final ranges = _mergeWindows({
+      for (final offset in offsets)
+        (
+          shiftDays(dayOf(localFrom.subtract(offset)), -1),
+          shiftDays(dayOf(localUntil.subtract(offset)), 2),
+        ),
+    });
+    final today = dayOf(localFrom);
     ranges.sort((a, b) => _distance(a, today).compareTo(_distance(b, today)));
     var remaining = _maxSeriesOccurrences;
     for (final (first, last) in ranges) {
@@ -121,25 +155,21 @@ List<Reminder> scheduleReminders(
         for (final alarm in alarms[event.source!.component] ?? <_Alarm>[]) {
           if (alarm.absolute != null) continue;
           final base = alarm.relatedEnd ? event.end : event.start;
-          final earliest = event.allDay
-              ? wallIn(from, zone).subtract(const Duration(days: 1))
-              : from;
-          final latest = event.allDay
-              ? wallIn(until, zone).add(const Duration(days: 1))
-              : until;
-          for (final offset in alarm.offsets) {
-            final shifted = base.toUtc().add(offset);
-            if (shifted.isBefore(earliest) || !shifted.isBefore(latest)) {
-              continue;
-            }
+          final earliest = event.allDay ? wallFrom : from;
+          final latest = event.allDay ? wallUntil : until;
+          for (final offset in alarm.offsetsIn(
+            earliest.difference(base),
+            latest.difference(base),
+          )) {
             final trigger = event.allDay
                 ? IcalDate(
                     dayOf(base).add(offset),
                     zone,
                     allDay: false,
                   ).instant()!
-                : shifted;
+                : base.toUtc().add(offset);
             add(event, alarm, trigger);
+            if (firings == 0) continue collectSeries;
           }
         }
       }
@@ -198,6 +228,26 @@ class _Alarm {
   final DateTime? absolute;
   final bool relatedEnd;
   final List<Duration> offsets;
+
+  Iterable<Duration> offsetsIn(Duration from, Duration until) sync* {
+    var low = 0;
+    var high = offsets.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (offsets[middle] < from) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    for (
+      var index = low;
+      index < offsets.length && offsets[index] < until;
+      index++
+    ) {
+      yield offsets[index];
+    }
+  }
 
   static _Alarm? read(IcalComponent node) {
     final action = node.property('ACTION')?.rawValue.toUpperCase();

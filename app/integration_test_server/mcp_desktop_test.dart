@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar_time.dart';
@@ -29,21 +28,7 @@ void main() {
             profile.directory.path,
       );
       await evidence.create(recursive: true);
-      final xvfb = await profile.start('Xvfb', [
-        '-displayfd',
-        '1',
-        '-screen',
-        '0',
-        '1280x900x24',
-        '-nolisten',
-        'tcp',
-      ]);
-      final screen = await xvfb.stdout
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .first
-          .timeout(const Duration(seconds: 5));
-      profile.environment['DISPLAY'] = ':$screen';
+      await profile.startDisplay();
       final window = await profile.start(
         binary!,
         [],
@@ -55,7 +40,7 @@ void main() {
         reason: 'The running desktop did not register its sync service',
       );
       await _requestSync(profile);
-      await signInDesktop(profile);
+      await profile.signInDesktop();
       try {
         await profile.waitFor(
           () async {

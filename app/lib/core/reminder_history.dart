@@ -34,6 +34,18 @@ class ReminderClock {
   }
 }
 
+DateTime reminderSearchStart(DateTime now, Map<String, ReminderMark> marks) {
+  final recent = now.subtract(reminderCatchUp);
+  var start = recent.subtract(const Duration(hours: 1));
+  for (final entry in marks.entries) {
+    final until = entry.value.until;
+    if (until == null || until.isBefore(recent)) continue;
+    final trigger = Reminder.triggerInKey(entry.key);
+    if (trigger != null && trigger.isBefore(start)) start = trigger;
+  }
+  return start;
+}
+
 List<Reminder> dueReminders(
   List<Reminder> reminders,
   Map<String, ReminderMark> marks, {

@@ -100,6 +100,44 @@ void main() {
     },
   );
 
+  test('a snoozed reminder keeps its delivery time across later ticks', () {
+    final event = alarm(
+      'snoozed',
+      const Duration(hours: 26),
+      const Duration(hours: 1),
+    );
+    final delivery = now.subtract(const Duration(minutes: 5));
+    final marks = {
+      event.key: ReminderMark(ReminderDisposition.snoozed, until: delivery),
+    };
+    expect(reminderSearchStart(now, marks), event.trigger);
+    expect(
+      dueReminders(
+        [event],
+        marks,
+        zone: tz.UTC,
+        now: now,
+        checkedAt: null,
+        visible: {},
+      ),
+      [event],
+    );
+    marks[event.key] = ReminderMark(ReminderDisposition.shown, until: delivery);
+    final later = now.add(reminderTick);
+    expect(reminderSearchStart(later, marks), event.trigger);
+    expect(
+      dueReminders(
+        [event],
+        marks,
+        zone: tz.UTC,
+        now: later,
+        checkedAt: now,
+        visible: {event.key},
+      ),
+      [event],
+    );
+  });
+
   test('the wall clock detects suspend, a rewind and an overdue timer', () {
     final clock = ReminderClock();
     expect(clock.sample(now, Duration.zero), isFalse);

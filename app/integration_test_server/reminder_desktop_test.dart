@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
@@ -50,21 +49,7 @@ void main() {
         'language': 'en',
       });
       await cache.close();
-      final xvfb = await profile.start('Xvfb', [
-        '-displayfd',
-        '1',
-        '-screen',
-        '0',
-        '1280x900x24',
-        '-nolisten',
-        'tcp',
-      ]);
-      final display = await utf8.decoder
-          .bind(xvfb.stdout)
-          .transform(const LineSplitter())
-          .first
-          .timeout(const Duration(seconds: 5));
-      profile.environment['DISPLAY'] = ':$display';
+      await profile.startDisplay();
       final sound = File(path.join(profile.directory.path, 'reminder-sound'));
       final soundLog = File(path.join(profile.data, 'reminder-sound.log'));
       await sound.writeAsString(
@@ -85,7 +70,7 @@ void main() {
       final reminderDatabase = path.join(private, 'cache.sqlite');
       final markDatabase = path.join(private, 'state.sqlite');
       await profile.waitFor(() => profile.hasOwner(reminderAppId));
-      expect(await _screen(profile), isEmpty);
+      expect(await profile.windows(), isEmpty);
       expect(await soundLog.exists(), isFalse);
       final desktop = await profile.start(
         binary,
@@ -93,10 +78,10 @@ void main() {
         errorLog: File(path.join(evidence.path, 'calendar.log')),
       );
       unawaited(desktop.stdout.drain<void>());
-      await signInDesktop(profile);
+      await profile.signInDesktop();
       await profile.waitFor(
         () async =>
-            (await _screen(profile)).isNotEmpty &&
+            (await profile.windows()).isNotEmpty &&
             _rows(
               reminderDatabase,
               'SELECT href FROM calendar WHERE href = ?',
@@ -105,9 +90,9 @@ void main() {
         timeout: const Duration(seconds: 15),
         reason: 'The service did not sync after desktop account setup',
       );
-      final window = (await _screen(profile)).single;
-      await _keys(profile, ['focus', '${window.id}', 'Control_L+n']);
-      await _keys(profile, [...'windowwrite'.split(''), 'Return']);
+      final window = (await profile.windows()).single;
+      await profile.sendKeys(['Control_L+n'], focus: window.id);
+      await profile.sendKeys([...'windowwrite'.split(''), 'Return']);
       bool containsWindowWrite(String database) => _rows(
         database,
         'SELECT href FROM resource WHERE calendar = ? AND instr(CAST(raw AS TEXT), ?) > 0',
@@ -153,7 +138,7 @@ void main() {
         reason: 'The service did not see the MCP write over Sync',
       );
       expect(
-        (await _screen(profile)).where((entry) => entry.width == 440),
+        (await profile.windows()).where((entry) => entry.width == 440),
         isEmpty,
       );
       final idleBefore = await _footprint(service.pid);
@@ -173,7 +158,7 @@ void main() {
       expect(firstCard.y, 16);
       expect(firstCard.focused, isFalse);
       expect(
-        (await _screen(profile))
+        (await profile.windows())
             .singleWhere((entry) => entry.id == window.id)
             .focused,
         isTrue,
@@ -191,7 +176,7 @@ void main() {
         reason: 'The D-Bus Focus command did not focus the card',
       );
       expect(await _owner(profile), owner);
-      await _keys(profile, ['1']);
+      await profile.sendKeys(['1']);
       await profile.waitFor(
         () async =>
             _rows(
@@ -238,7 +223,7 @@ void main() {
         reason: 'A second start did not focus the preview',
       );
       await _capture(profile, evidence, 'upcoming-preview');
-      await _keys(profile, ['Escape']);
+      await profile.sendKeys(['Escape']);
       await profile.waitFor(
         () async => await _card(profile) == null,
         reason: 'Escape did not close the preview',
@@ -315,7 +300,7 @@ void main() {
         () async => (await _card(profile))?.focused == true,
         reason: 'The D-Bus Focus command did not focus the dose',
       );
-      await _keys(profile, ['Return']);
+      await profile.sendKeys(['Return']);
       bool taken(String value) => value.contains('SUMMARY:✓ Sample dose');
       await profile.waitFor(
         () async => taken(
@@ -336,23 +321,74 @@ void main() {
         reason:
             'The calendar window did not see the service dose write over Sync',
       );
-      await _keys(profile, ['Control_L+z']);
-      await profile.waitFor(
-        () async => !taken(
-          (await dav.getResourceForWrite(otherCalendar, doseHref))!.raw,
-        ),
-        reason: 'Undo did not reverse the dose record',
-      );
-      await _keys(profile, ['focus', '${window.id}', 'Control_L+q']);
+      final undoStarted = Completer<void>();
+      final rejectUndo = Completer<void>();
+      addTearDown(() {
+        if (!rejectUndo.isCompleted) rejectUndo.complete();
+      });
+      bool doseWrite(HttpRequest request) =>
+          request.method == 'PUT' && request.uri.path == dosePath;
+      proxy.beforeForward = (request) async {
+        if (doseWrite(request) && !undoStarted.isCompleted) {
+          undoStarted.complete();
+          await rejectUndo.future;
+        }
+      };
+      final undoRejected = Completer<void>();
+      proxy.reject = (request) {
+        if (!doseWrite(request) || undoRejected.isCompleted) return null;
+        undoRejected.complete();
+        return 503;
+      };
+      await profile.sendKeys(['Control_L+z']);
+      await undoStarted.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(seconds: 7));
+      expect(await _card(profile), isNotNull);
+      rejectUndo.complete();
+      await undoRejected.future.timeout(const Duration(seconds: 5));
+      await profile.waitFor(() async {
+        final stored = (await dav.getResourceForWrite(
+          otherCalendar,
+          doseHref,
+        ))!;
+        if (!taken(stored.raw)) return true;
+        if ((await _card(profile))?.focused != true) return false;
+        await profile.sendKeys(['Control_L+z']);
+        return false;
+      }, reason: 'Undo did not remain available after a slow failure');
+      proxy.beforeForward = null;
+      proxy.reject = null;
+      await profile.sendKeys(['Control_L+q'], focus: window.id);
       expect(await desktop.exitCode.timeout(const Duration(seconds: 5)), 0);
       expect(await profile.hasOwner(reminderAppId), isTrue);
       expect(await _card(profile), isNotNull);
+      await _control(profile, 'Quit');
+      expect(await service.exitCode.timeout(const Duration(seconds: 5)), 0);
+
+      final syncStarted = Completer<void>();
+      final releaseSync = Completer<void>();
+      addTearDown(() {
+        if (!releaseSync.isCompleted) releaseSync.complete();
+      });
+      proxy.beforeForward = (request) async {
+        if (!syncStarted.isCompleted) syncStarted.complete();
+        await releaseSync.future;
+      };
+      final cached = await profile.start(binary, ['--reminders']);
+      unawaited(cached.stdout.drain<void>());
+      await syncStarted.future.timeout(const Duration(seconds: 5));
+      await profile.waitFor(
+        () async => await _card(profile) != null,
+        reason: 'Startup waited for CalDAV before showing a cached reminder',
+      );
+      releaseSync.complete();
+      proxy.beforeForward = null;
 
       final settings = await CalendarCache.open(profile.database);
       await settings.setPreferences({'remindersEnabled': 'false'});
       await settings.close();
       await _control(profile, 'Quit');
-      expect(await service.exitCode.timeout(const Duration(seconds: 5)), 0);
+      expect(await cached.exitCode.timeout(const Duration(seconds: 5)), 0);
       final disabled = await profile.start(binary, ['--reminders']);
       unawaited(disabled.stdout.drain<void>());
       expect(await disabled.exitCode.timeout(const Duration(seconds: 5)), 0);
@@ -418,23 +454,8 @@ Future<String?> _owner(McpProfile profile) async {
   return (response.stdout as String).trim();
 }
 
-Future<({int id, int x, int y, int width, int height, bool focused})?> _card(
-  McpProfile profile,
-) async =>
-    (await _screen(profile)).where((entry) => entry.width == 440).singleOrNull;
-
-Future<List<({int id, int x, int y, int width, int height, bool focused})>>
-_screen(McpProfile profile) async {
-  final result = await profile.run('python3', ['-I', '-c', _x11]);
-  return [
-    for (final [int id, int x, int y, int width, int height, bool focused]
-        in jsonDecode(result.stdout as String) as List)
-      (id: id, x: x, y: y, width: width, height: height, focused: focused),
-  ];
-}
-
-Future<void> _keys(McpProfile profile, List<String> keys) async =>
-    profile.run('python3', ['-I', '-c', _x11, ...keys]);
+Future<DesktopTestWindow?> _card(McpProfile profile) async =>
+    (await profile.windows()).where((entry) => entry.width == 440).singleOrNull;
 
 Future<void> _capture(
   McpProfile profile,
@@ -461,75 +482,3 @@ Future<({String memory, int ticks})> _footprint(int pid) async {
     ticks: ticks,
   );
 }
-
-const _x11 = '''
-import ctypes as c
-import json
-import sys
-import time
-
-x11 = c.CDLL("libX11.so.6")
-xtest = c.CDLL("libXtst.so.6")
-pt, window = c.c_void_p, c.c_ulong
-def api(module, name, result, *args):
-    func = getattr(module, name)
-    func.restype = result
-    func.argtypes = args
-    return func
-
-display = api(x11, "XOpenDisplay", pt, c.c_char_p)(None)
-assert display
-root = api(x11, "XDefaultRootWindow", window, pt)(display)
-flush = api(x11, "XFlush", c.c_int, pt)
-args = sys.argv[1:]
-if args[:1] == ["focus"]:
-    api(x11, "XSetInputFocus", c.c_int, pt, window, c.c_int, c.c_ulong)(
-        display, int(args[1]), 2, 0)
-    flush(display)
-    time.sleep(0.25)
-    args = args[2:]
-if args:
-    symbol = api(x11, "XStringToKeysym", c.c_ulong, c.c_char_p)
-    keycode = api(x11, "XKeysymToKeycode", c.c_uint, pt, c.c_ulong)
-    key = api(xtest, "XTestFakeKeyEvent", c.c_int, pt, c.c_uint, c.c_int, c.c_ulong)
-    for chord in args:
-        codes = [keycode(display, symbol(name.encode())) for name in chord.split("+")]
-        assert all(codes), chord
-        for code in codes:
-            key(display, code, 1, 0)
-        for code in reversed(codes):
-            key(display, code, 0, 0)
-        flush(display)
-        time.sleep(0.025)
-    time.sleep(0.3)
-    sys.exit(0)
-
-class Attributes(c.Structure):
-    _fields_ = [
-        (name, c.c_int) for name in ("x", "y", "width", "height", "border", "depth")
-    ] + [("visual", pt), ("root", window)] + [
-        (name, c.c_int) for name in ("window_class", "bit_gravity", "win_gravity", "backing_store")
-    ] + [("backing_planes", c.c_ulong), ("backing_pixel", c.c_ulong),
-         ("save_under", c.c_int), ("colormap", c.c_ulong), ("map_installed", c.c_int),
-         ("map_state", c.c_int), ("all_event_masks", c.c_long),
-         ("your_event_mask", c.c_long), ("do_not_propagate_mask", c.c_long),
-         ("override_redirect", c.c_int), ("screen", pt)]
-
-query = api(x11, "XQueryTree", c.c_int, pt, window, c.POINTER(window),
-            c.POINTER(window), c.POINTER(c.POINTER(window)), c.POINTER(c.c_uint))
-attributes = api(x11, "XGetWindowAttributes", c.c_int, pt, window, c.POINTER(Attributes))
-focused = window()
-api(x11, "XGetInputFocus", c.c_int, pt, c.POINTER(window), c.POINTER(c.c_int))(
-    display, c.byref(focused), c.byref(c.c_int()))
-children, length = c.POINTER(window)(), c.c_uint()
-assert query(display, root, c.byref(window()), c.byref(window()),
-             c.byref(children), c.byref(length))
-result = []
-for child in children[:length.value]:
-    geometry = Attributes()
-    if (attributes(display, child, c.byref(geometry)) and geometry.map_state == 2
-            and geometry.width >= 440):
-        result.append([child, geometry.x, geometry.y, geometry.width, geometry.height,
-                       focused.value == child])
-print(json.dumps(result))
-''';

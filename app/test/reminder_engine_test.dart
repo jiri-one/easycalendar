@@ -98,6 +98,34 @@ void main() {
     prague = tz.getLocation('Europe/Prague');
   });
 
+  test('a dense repeated alarm cannot exhaust the budget for other events', () {
+    final reminders = _schedule(
+      [
+        ...vevent('dense-repeats', [
+          'SUMMARY:Dense',
+          'DTSTART:20261202T000000Z',
+          'RRULE:FREQ=MINUTELY;COUNT=4380',
+          ..._alarm('PT0S', extra: ['REPEAT:999', 'DURATION:PT1S']),
+        ]),
+        ...vevent('other-series', [
+          'SUMMARY:Ordinary',
+          'DTSTART:20261203T100000Z',
+          ..._alarm('PT0S'),
+        ]),
+      ],
+      from: DateTime.utc(2026, 12, 2),
+      until: DateTime.utc(2026, 12, 5, 1),
+    );
+    expect(
+      reminders.where((entry) => entry.event.title == 'Dense'),
+      hasLength(10000),
+    );
+    expect(
+      reminders.singleWhere((entry) => entry.event.title == 'Ordinary').trigger,
+      DateTime.utc(2026, 12, 3, 10),
+    );
+  });
+
   test('signed durations, both actions and half-open trigger boundaries', () {
     final reminders = _schedule(
       vevent('signed', [

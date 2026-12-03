@@ -88,7 +88,7 @@ class _Card {
   _Card({
     List<Reminder> due = const [],
     Reminder? preview,
-    Reminder? undo,
+    bool canUndo = false,
     String language = 'cs',
     bool busy = false,
     bool error = false,
@@ -99,7 +99,7 @@ class _Card {
            preferences: CalendarPreferences({'language': language}),
            due: due,
            preview: preview,
-           undo: undo,
+           canUndo: canUndo,
            busy: busy,
            error: error,
          ),
@@ -144,13 +144,25 @@ class _Card {
   }
 }
 
-Future<void> _nativeFocus(WidgetTester tester, bool focused) async {
+Future<void> _nativeFocus(WidgetTester tester, _Card card, bool focused) async {
   tester.platformDispatcher.onViewFocusChange!(
     ui.ViewFocusEvent(
       viewId: tester.view.viewId,
       state: focused ? ui.ViewFocusState.focused : ui.ViewFocusState.unfocused,
       direction: ui.ViewFocusDirection.undefined,
     ),
+  );
+  final current = card.state.value;
+  card.state.value = ReminderCardState(
+    now: current.now,
+    zone: current.zone,
+    preferences: current.preferences,
+    due: current.due,
+    preview: current.preview,
+    canUndo: current.canUndo,
+    busy: current.busy,
+    error: current.error,
+    focused: focused,
   );
   await tester.pumpAndSettle();
 }
@@ -215,10 +227,10 @@ void main() {
     expect(card.dismissed, isEmpty);
     expect(tester.platformDispatcher.testFocusEvents, isEmpty);
 
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.enter);
     expect(card.primary, [dose]);
-    await _nativeFocus(tester, false);
+    await _nativeFocus(tester, card, false);
     await _press(tester, LogicalKeyboardKey.enter);
     expect(card.primary, [dose]);
     expect(tester.platformDispatcher.testFocusEvents, isEmpty);
@@ -229,9 +241,9 @@ void main() {
   ) async {
     final event = _event();
     final dose = _medication().first;
-    final card = _Card(due: [event, dose], undo: event);
+    final card = _Card(due: [event, dose], canUndo: true);
     await card.paint(tester);
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.delete);
     expect(card.dismissed, isEmpty);
     await _press(tester, LogicalKeyboardKey.arrowDown);
@@ -265,12 +277,12 @@ void main() {
   ) async {
     final event = _event();
     final dose = _medication().first;
-    final card = _Card(preview: dose, undo: event);
+    final card = _Card(preview: dose, canUndo: true);
     await card.paint(tester);
     expect(find.text('Příští připomínka'), findsOneWidget);
     expect(find.byKey(const Key('reminder-primary')), findsNothing);
     expect(find.byKey(const Key('reminder-undo')), findsNothing);
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     for (final key in [
       LogicalKeyboardKey.enter,
       LogicalKeyboardKey.digit1,
@@ -290,6 +302,7 @@ void main() {
       zone: _zone,
       due: [event],
       preview: dose,
+      focused: true,
     );
     await tester.pumpAndSettle();
     expect(find.text('Příští připomínka'), findsNothing);
@@ -301,7 +314,7 @@ void main() {
     final dose = _medication().first;
     final card = _Card(due: [dose]);
     await card.paint(tester);
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.tab);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -310,6 +323,7 @@ void main() {
       now: _now,
       zone: _zone,
       due: [_event()],
+      focused: true,
     );
     await tester.pumpAndSettle();
     await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
@@ -330,7 +344,7 @@ void main() {
     tester.view.display.size = const Size(1000, 720);
     tester.view.physicalSize = const Size(440, 672);
     await tester.pumpAndSettle();
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     for (var index = 0; index < reminders.length; index++) {
       await _press(tester, LogicalKeyboardKey.enter);
       await _press(tester, LogicalKeyboardKey.arrowDown);
@@ -345,7 +359,7 @@ void main() {
   ) async {
     final card = _Card(due: [_medication().first], busy: true, error: true);
     await card.paint(tester);
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.enter);
     await _press(tester, LogicalKeyboardKey.delete);
     await _press(tester, LogicalKeyboardKey.digit1);
@@ -390,7 +404,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(card.surfaces.last.$2, single);
 
-      card.state.value = ReminderCardState(now: _now, zone: _zone, undo: event);
+      card.state.value = ReminderCardState(
+        now: _now,
+        zone: _zone,
+        canUndo: true,
+      );
       await tester.pumpAndSettle();
       final strip = card.surfaces.last.$2;
       expect(strip, lessThan(single));
@@ -410,9 +428,9 @@ void main() {
   testWidgets('undo strip remains until service clears it and can be closed', (
     tester,
   ) async {
-    final card = _Card(undo: _event());
+    final card = _Card(canUndo: true);
     await card.paint(tester);
-    await _nativeFocus(tester, true);
+    await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.keyZ, control: true);
     await _press(tester, LogicalKeyboardKey.escape);
     expect(card.undone, 1);
@@ -458,11 +476,11 @@ void main() {
               _ => [],
             },
             preview: kind == 'preview' ? event : null,
-            undo: kind == 'undo' ? event : null,
+            canUndo: kind == 'undo',
           );
           await card.paint(tester, points: points);
           if (kind == 'focus') {
-            await _nativeFocus(tester, true);
+            await _nativeFocus(tester, card, true);
             await _press(tester, LogicalKeyboardKey.tab);
             expect(
               find.descendant(

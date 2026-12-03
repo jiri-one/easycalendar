@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
@@ -23,10 +22,10 @@ class ReminderCardState {
     this.preferences = const CalendarPreferences(),
     this.due = const [],
     this.preview,
-    this.undo,
+    this.canUndo = false,
     this.busy = false,
     this.error = false,
-    this.focused,
+    this.focused = false,
   });
 
   final DateTime now;
@@ -34,10 +33,12 @@ class ReminderCardState {
   final CalendarPreferences preferences;
   final List<Reminder> due;
   final Reminder? preview;
-  final Reminder? undo;
+  final bool canUndo;
   final bool busy;
   final bool error;
-  final bool? focused;
+  final bool focused;
+
+  bool get visible => due.isNotEmpty || preview != null || canUndo;
 }
 
 class ReminderApp extends StatelessWidget {
@@ -67,14 +68,7 @@ class ReminderApp extends StatelessWidget {
     valueListenable: state,
     builder: (context, value, _) {
       final preferences = value.preferences;
-      final language = switch (preferences.language) {
-        CalendarLanguage.cs => 'cs',
-        CalendarLanguage.en => 'en',
-        CalendarLanguage.system => calendarMessageLanguage(desktop.messages),
-      };
-      final family = preferences.fontFamily;
-      final points = family == null ? desktop.points : preferences.fontPoints;
-      final scale = points * (96 / 72) / 14 * desktop.textScale;
+      final scale = desktop.textScaleFor(preferences);
       return MaterialApp(
         debugShowCheckedModeBanner: false,
         localizationsDelegates: const [
@@ -82,9 +76,9 @@ class ReminderApp extends StatelessWidget {
           ...GlobalMaterialLocalizations.delegates,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
-        locale: language == null ? null : Locale(language),
+        locale: desktop.localeFor(preferences.language),
         theme: calendarTheme(
-          family ?? desktop.family,
+          preferences.fontFamily ?? desktop.family,
           controlScale: math.max(1, scale),
         ),
         themeAnimationDuration: Duration.zero,
@@ -118,38 +112,34 @@ class _ReminderSurface extends StatefulWidget {
   State<_ReminderSurface> createState() => _ReminderSurfaceState();
 }
 
-class _ReminderSurfaceState extends State<_ReminderSurface>
-    with WidgetsBindingObserver {
+class _ReminderSurfaceState extends State<_ReminderSurface> {
   final _focus = FocusNode(debugLabel: 'Reminder card');
   final _rows = <String, GlobalKey>{};
   String? _selected;
-  bool _nativeFocus = false;
   (bool, int)? _reported;
 
   ReminderCardState get state => widget.state;
   bool get _preview => state.due.isEmpty && state.preview != null;
-  bool get _visible =>
-      state.due.isNotEmpty || state.preview != null || state.undo != null;
+  bool get _visible => state.visible;
   Reminder? get _current =>
       state.due.where((reminder) => reminder.key == _selected).firstOrNull;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _focus.addListener(_focusChanged);
     _selectCurrent();
+    if (state.focused) _requestCardFocus();
   }
 
   @override
   void didUpdateWidget(_ReminderSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     _selectCurrent();
-    if (!_visible) {
-      _nativeFocus = false;
-    } else if (state.focused case final focused?
-        when focused != oldWidget.state.focused) {
-      _setFocus(focused);
+    if (!state.focused || !_visible) {
+      _focus.unfocus();
+    } else if (!oldWidget.state.focused || !oldWidget.state.visible) {
+      _requestCardFocus();
     }
   }
 
@@ -167,37 +157,13 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _focus.dispose();
     super.dispose();
   }
 
-  @override
-  void didChangeViewFocus(ViewFocusEvent event) {
-    if (state.focused != null || event.viewId != View.of(context).viewId) {
-      return;
-    }
-    _setFocus(event.state == ViewFocusState.focused);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (widget.state.focused == null && state != AppLifecycleState.resumed) {
-      _setFocus(false);
-    }
-  }
-
-  void _setFocus(bool focused) {
-    if (!mounted) return;
-    setState(() => _nativeFocus = focused);
-    if (focused && _visible) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _nativeFocus && _visible) _focus.requestFocus();
-      });
-    } else {
-      FocusManager.instance.rootScope.requestScopeFocus();
-    }
-  }
+  void _requestCardFocus() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted && state.focused && _visible) _focus.requestFocus();
+  });
 
   void _report(bool visible, int height) {
     final next = (visible, height);
@@ -215,7 +181,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
   }
 
   void _key(VoidCallback action) {
-    if (_nativeFocus && _visible && !state.busy) action();
+    if (state.focused && _visible && !state.busy) action();
   }
 
   void _move(int step) {
@@ -274,7 +240,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
       control: true,
       includeRepeats: false,
     ): () => _key(() {
-      if (state.undo != null && !_preview) {
+      if (state.canUndo && !_preview) {
         widget.app.onUndo();
       }
     }),
@@ -329,7 +295,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
                             key: _rows.putIfAbsent(reminder.key, GlobalKey.new),
                             enabled:
                                 items.length > 1 && reminder.key == _selected ||
-                                _nativeFocus &&
+                                state.focused &&
                                     _focus.hasPrimaryFocus &&
                                     items.length == 1,
                             child: Padding(
@@ -437,7 +403,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
             ),
           ),
         ],
-        if (state.undo != null && !_preview)
+        if (state.canUndo && !_preview)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Wrap(
@@ -497,25 +463,21 @@ class _ReminderSurfaceState extends State<_ReminderSurface>
                 decoration: BoxDecoration(
                   border: Border.all(color: ink, width: 2),
                 ),
-                child: Listener(
-                  onPointerDown: (_) => _setFocus(true),
-                  child: ExcludeFocus(
-                    excluding: !_nativeFocus,
-                    child: CallbackShortcuts(
-                      bindings: _shortcuts,
-                      child: Focus(
-                        focusNode: _focus,
-                        onKeyEvent: (_, event) =>
-                            event is KeyRepeatEvent &&
-                                event.logicalKey !=
-                                    LogicalKeyboardKey.arrowUp &&
-                                event.logicalKey !=
-                                    LogicalKeyboardKey.arrowDown &&
-                                event.logicalKey != LogicalKeyboardKey.tab
-                            ? KeyEventResult.handled
-                            : KeyEventResult.ignored,
-                        child: _content(context),
-                      ),
+                child: ExcludeFocus(
+                  excluding: !state.focused,
+                  child: CallbackShortcuts(
+                    bindings: _shortcuts,
+                    child: Focus(
+                      focusNode: _focus,
+                      onKeyEvent: (_, event) =>
+                          event is KeyRepeatEvent &&
+                              event.logicalKey != LogicalKeyboardKey.arrowUp &&
+                              event.logicalKey !=
+                                  LogicalKeyboardKey.arrowDown &&
+                              event.logicalKey != LogicalKeyboardKey.tab
+                          ? KeyEventResult.handled
+                          : KeyEventResult.ignored,
+                      child: _content(context),
                     ),
                   ),
                 ),
