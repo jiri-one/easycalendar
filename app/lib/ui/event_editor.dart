@@ -872,7 +872,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     final initial = date != null && date.year >= 1 && date.year <= 9999
         ? date
         : dayOf(DateTime.now());
-    final calendar = _EventDateCalendar(Dates(context).firstWeekday);
+    final calendar = _EventDateCalendar(_dates.firstWeekday);
     var pending = initial;
     ScrollPosition? yearScroll;
 

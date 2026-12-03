@@ -1047,6 +1047,7 @@ class _MoreButtonState extends State<_MoreButton> {
     if (_openEvents != null) return;
     final day = widget.day;
     final onEvent = widget.onEvent;
+    // Only keyboard activation should focus the first row.
     final autofocus = widget.focusNode?.hasPrimaryFocus ?? false;
     final open = _openEvents = ValueNotifier(widget.events());
     try {
