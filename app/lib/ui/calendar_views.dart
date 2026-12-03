@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
@@ -902,6 +903,7 @@ class _DayStrip extends StatelessWidget {
             for (var i = 0; i < 7; i++)
               if (hidden[i] case final more when more > 0)
                 Positioned(
+                  key: ValueKey(_moreKey(shiftDays(first, i))),
                   left: i * width + 5,
                   bottom: 4,
                   width: width - 10,
@@ -1004,7 +1006,7 @@ class _DayBackground extends StatelessWidget {
   }
 }
 
-class _MoreButton extends StatelessWidget {
+class _MoreButton extends StatefulWidget {
   const _MoreButton({
     required this.day,
     required this.events,
@@ -1022,24 +1024,60 @@ class _MoreButton extends StatelessWidget {
   final ButtonStyle? style;
 
   @override
+  State<_MoreButton> createState() => _MoreButtonState();
+}
+
+class _MoreButtonState extends State<_MoreButton> {
+  ValueNotifier<List<CalendarEvent>>? _openEvents;
+
+  @override
+  void didUpdateWidget(_MoreButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_openEvents case final open?) {
+      // The dialog is on another route, which cannot rebuild during this one.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _openEvents != open) return;
+        final events = widget.events();
+        if (!listEquals(events, open.value)) open.value = events;
+      });
+    }
+  }
+
+  Future<void> _open() async {
+    if (_openEvents != null) return;
+    final day = widget.day;
+    final onEvent = widget.onEvent;
+    final autofocus = widget.focusNode?.hasPrimaryFocus ?? false;
+    final open = _openEvents = ValueNotifier(widget.events());
+    try {
+      await calendarPopover<void>(
+        context,
+        ValueListenableBuilder(
+          valueListenable: open,
+          builder: (_, events, _) => _DayEvents(
+            day: day,
+            events: events,
+            onEvent: onEvent,
+            autofocus: autofocus,
+          ),
+        ),
+      );
+    } finally {
+      _openEvents = null;
+      open.dispose();
+    }
+  }
+
+  @override
   // Like an event chip, the button is too tight for a ring outside its label.
   Widget build(BuildContext context) => FocusOutlineWhenFocused(
     child: TextButton(
-      focusNode: focusNode,
-      style: (style ?? const ButtonStyle()).copyWith(
+      focusNode: widget.focusNode,
+      style: (widget.style ?? const ButtonStyle()).copyWith(
         foregroundBuilder: (_, _, child) => child ?? const SizedBox(),
       ),
-      onPressed: () => calendarPopover(
-        context,
-        _DayEvents(
-          day: day,
-          events: events(),
-          onEvent: onEvent,
-          // Only the keyboard focuses this button, so a click leaves the list unfocused.
-          autofocus: focusNode?.hasPrimaryFocus ?? false,
-        ),
-      ),
-      child: child,
+      onPressed: _open,
+      child: widget.child,
     ),
   );
 }
@@ -1064,6 +1102,15 @@ class _DayEvents extends StatefulWidget {
 class _DayEventsState extends State<_DayEvents> {
   int _page = 0;
   final _scroll = ScrollController();
+
+  @override
+  void didUpdateWidget(_DayEvents oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _page = math.min(
+      _page,
+      math.max(0, widget.events.length - 1) ~/ _dayPageSize,
+    );
+  }
 
   @override
   void dispose() {
@@ -1666,6 +1713,7 @@ class _HourColumn extends StatelessWidget {
               ),
             for (final MapEntry(key: hour, value: count) in overflow.entries)
               Positioned(
+                key: ValueKey(_moreKey(day, hour)),
                 left: eventWidth,
                 right: 1,
                 top: y(hour * 60) + 1,

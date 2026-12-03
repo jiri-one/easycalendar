@@ -2840,6 +2840,20 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (
+      var attempt = 0;
+      attempt < 30 && finder.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(finder, findsWidgets);
+  }
+
   Future<void> enterField(
     WidgetTester tester,
     String label,
@@ -5533,6 +5547,86 @@ void main() {
     });
   }
 
+  testWidgets('the open month overflow reflects dose records', (tester) async {
+    final calendar = medicationCalendar;
+    final plan = isoprinosin(
+      packs: const [
+        MedicationPack(8, 2, [360, 420, 720, 1080]),
+      ],
+      callLead: null,
+    );
+    final current = ValueNotifier(
+      CalendarSnapshot([calendar], medicationResources(medicationChange(plan))),
+    );
+    addTearDown(current.dispose);
+    final now = DateTime.utc(2026, 12, 3, 11, 4);
+    final saved = Completer<void>();
+    final editing = CalendarEditing(
+      create: (_) async {},
+      update: (_, _, _, _) async {},
+      saveDefaults: (_, _) async {},
+      setDoseTaken: (source, taken) async {
+        if (taken) await saved.future;
+        final before = current.value;
+        current.value = CalendarSnapshot(before.calendars, [
+          for (final item in before.resources)
+            if (item.href == source.resource.href)
+              CalendarResource(
+                calendar: item.calendar,
+                href: item.href,
+                etag: item.etag,
+                raw: EventResource(
+                  item,
+                  source,
+                  prague,
+                ).setMedicationDoseTaken(taken, now),
+              )
+            else
+              item,
+        ]);
+        return () async => current.value = before;
+      },
+    );
+    await _size(tester, const Size(1100, 480));
+    await _paint(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: current,
+        builder: (_, sample, _) =>
+            screen(now: now, sample: sample, editing: editing),
+      ),
+      locale: const Locale('en'),
+    );
+    final more = find.textContaining(RegExp(r'^\+\d+$'));
+    await waitFor(tester, more);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    final noon = find.byWidgetPredicate(
+      (widget) => widget is EventRow && widget.event.start.hour == 12,
+    );
+    Finder title(String title) =>
+        find.descendant(of: noon, matching: find.text(title));
+    final checkmark = title('✓ Isoprinosin 2 tbl');
+    Future<void> record(String label) async {
+      await tester.tap(noon);
+      await tester.pumpAndSettle();
+      final action = find.widgetWithText(OutlinedButton, label);
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.byType(EventDetails), findsNothing);
+      expect(noon, findsOneWidget);
+    }
+
+    await record('Taken');
+    expect(checkmark, findsNothing);
+    saved.complete();
+    await tester.pumpAndSettle();
+    await waitFor(tester, checkmark);
+    await record('Clear dose record');
+    await waitFor(tester, title('Isoprinosin 2 tbl'));
+  });
+
   for (final (language, points) in [
     ('cs', 12.0),
     ('cs', 18.0),
@@ -5618,22 +5712,8 @@ void main() {
       final edit = cs ? 'Upravit plán léku' : 'Edit medication plan';
       final plain = chip('Isoprinosin 2 tbl');
       final marked = chip('✓ Isoprinosin 2 tbl');
-      Future<void> waitFor(Finder finder) async {
-        for (
-          var attempt = 0;
-          attempt < 30 && finder.evaluate().isEmpty;
-          attempt++
-        ) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)),
-          );
-          await tester.pumpAndSettle();
-        }
-        expect(finder, findsWidgets);
-      }
-
       Future<void> open(Finder finder) async {
-        await waitFor(finder);
+        await waitFor(tester, finder);
         await tester.tap(finder.first);
         await tester.pumpAndSettle();
         expect(find.byType(EventDetails), findsOneWidget);
@@ -5676,7 +5756,7 @@ void main() {
         modifier: LogicalKeyboardKey.altLeft,
       );
       expect(calls, [true]);
-      await waitFor(marked);
+      await waitFor(tester, marked);
       final markedBar = find.textContaining('$taken · Isoprinosin 2 tbl');
       expect(markedBar, findsOneWidget);
       await _shot(tester, 'vzato-undo-$tag');
