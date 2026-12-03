@@ -23,6 +23,7 @@ BINARY = 'bin/easycalendar_mcp'
 SNAPSHOT = 'lib/libdartaoteasycalendar_mcp.so'
 REQUIRED = (
     ENTRY_POINT, 'app/pubspec.yaml', 'app/pubspec.lock', 'app/lib/mcp/server.dart',
+    'app/lib/platform/linux_passwords.dart',
     'scripts/linux_mcp.py', 'scripts/linux_desktop.py',
 )
 INPUTS = (
