@@ -2864,6 +2864,258 @@ void main() {
     await tapText(tester, name);
   }
 
+  Future<void> openPicker(WidgetTester tester, String tooltip) async {
+    final button = find.byTooltip(tooltip);
+    await tester.ensureVisible(button);
+    await tester.tap(button, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+  }
+
+  final timeDialog = find.byType(TimePickerDialog);
+  final clockDial = find.descendant(
+    of: timeDialog,
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is GestureDetector &&
+          widget.onTapUp != null &&
+          widget.child is CustomPaint,
+    ),
+  );
+  final datePicker = find.byType(CalendarDatePicker);
+  Finder pickerDay(String number) =>
+      find.descendant(of: datePicker, matching: find.text(number));
+
+  for (final (points, size) in [
+    (12.0, const Size(1440, 900)),
+    (18.0, const Size(1440, 900)),
+    (24.0, const Size(640, 480)),
+  ]) {
+    testWidgets(
+      'a new event accepts typed and picked dates and times at ${points.toInt()} pt',
+      (tester) async {
+        await _size(tester, size);
+        final preferences = ValueNotifier(
+          const CalendarPreferences({'firstWeekday': 'saturday'}),
+        );
+        addTearDown(preferences.dispose);
+        final saved = <EventDraft>[];
+        await _paint(
+          tester,
+          screen(
+            now: DateTime.utc(2026, 12, 1, 9),
+            editing: CalendarEditing(
+              create: (draft) async => saved.add(draft),
+              update: canEdit.update,
+              saveDefaults: canEdit.saveDefaults,
+            ),
+          ),
+          locale: const Locale('en'),
+          desktop: DesktopAppearance(
+            family: feedbackDesktop.family,
+            points: points,
+            timeLocale: feedbackDesktop.timeLocale,
+          ),
+          preferences: preferences,
+        );
+        await control(tester, LogicalKeyboardKey.keyN);
+        await enterField(tester, 'Title', 'Lunch');
+        await tapText(tester, 'Edit Details');
+
+        Finder field(String label) => find.widgetWithText(TextField, label);
+        TextEditingController input(String label) =>
+            tester.widget<TextField>(field(label)).controller!;
+        bool focused(String label) => tester
+            .widget<EditableText>(
+              find.descendant(
+                of: field(label),
+                matching: find.byType(EditableText),
+              ),
+            )
+            .focusNode
+            .hasFocus;
+        final dateTop = tester.getTopLeft(field('Start date')).dy;
+        expect(
+          tester.getTopLeft(field('Start time')).dy,
+          points < 24 ? dateTop : greaterThan(dateTop),
+        );
+
+        await tester.ensureVisible(field('Start date'));
+        await enterField(tester, 'Start date', '2026-12-03');
+        for (final label in ['Start time', 'End date', 'End time']) {
+          await _press(tester, LogicalKeyboardKey.tab);
+          expect(focused(label), isTrue);
+        }
+        await openPicker(tester, 'Choose start date');
+        expect(
+          tester.widget<CalendarDatePicker>(datePicker).initialDate,
+          DateTime.utc(2026, 12, 3),
+        );
+        final headers = find.descendant(
+          of: datePicker,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Text &&
+                RegExp(r'^[A-Z]$').hasMatch(widget.data ?? ''),
+          ),
+        );
+        expect(tester.widgetList<Text>(headers).map((text) => text.data), [
+          'S',
+          'S',
+          'M',
+          'T',
+          'W',
+          'T',
+          'F',
+        ]);
+        expect(
+          tester.getCenter(pickerDay('1')).dx,
+          closeTo(tester.getCenter(headers.at(3)).dx, 0.1),
+        );
+        await tester.tap(pickerDay('4'), kind: PointerDeviceKind.mouse);
+        await _press(tester, LogicalKeyboardKey.escape);
+        expect(input('Start date').text, '2026-12-03');
+        expect(focused('End time'), isTrue);
+        expect(datePicker, findsNothing);
+        expect(find.byType(EventEditor), findsOneWidget);
+
+        await openPicker(tester, 'Choose end date');
+        await tester.tap(pickerDay('5'), kind: PointerDeviceKind.mouse);
+        await tapText(tester, 'Done');
+        expect(input('End date').text, '5. 12. 2026');
+        expect(focused('End date'), isTrue);
+
+        await tester.ensureVisible(field('Start time'));
+        await enterField(tester, 'Start time', '0935');
+        await _press(tester, LogicalKeyboardKey.tab);
+        expect(focused('End date'), isTrue);
+        await openPicker(tester, 'Choose start time');
+        expect(
+          tester.widget<TimePickerDialog>(timeDialog).initialTime,
+          const TimeOfDay(hour: 9, minute: 35),
+        );
+        expect(
+          MediaQuery.alwaysUse24HourFormatOf(tester.element(timeDialog)),
+          isTrue,
+        );
+        final center = tester.getCenter(clockDial);
+        await tester.tapAt(
+          center + const Offset(0, 90),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        await tester.tapAt(
+          center + const Offset(-90, 0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        await tapText(tester, 'Done');
+        expect(input('Start time').text, '18:45');
+        expect(focused('Start time'), isTrue);
+        await _press(tester, LogicalKeyboardKey.tab);
+        expect(focused('End date'), isTrue);
+
+        await control(tester, LogicalKeyboardKey.keyS);
+        expect(saved.single.times.start, DateTime.utc(2026, 12, 3, 18, 45));
+        expect(saved.single.times.end, DateTime.utc(2026, 12, 5, 10, 30));
+      },
+    );
+  }
+
+  testWidgets(
+    'Czech pickers use 12-hour time and keep the all-day end date inclusive',
+    (tester) async {
+      await _size(tester, const Size(640, 760));
+      final cal = _sample().calendars.firstWhere(
+        (calendar) => calendar.writable,
+      );
+      final saved = <EventDraft>[];
+      final preferences = ValueNotifier(
+        const CalendarPreferences({'firstWeekday': 'saturday'}),
+      );
+      addTearDown(preferences.dispose);
+      await _paint(
+        tester,
+        Scaffold(
+          body: EventEditor(
+            initial: EventDraft(
+              calendar: cal.href,
+              times: EventTimes(
+                DateTime.utc(2026, 12, 1, 14),
+                DateTime.utc(2026, 12, 5, 16, 30),
+                allDay: false,
+              ),
+              title: 'Volno',
+            ),
+            zone: prague,
+            calendars: [cal],
+            save: (draft) async {
+              saved.add(draft);
+              return false;
+            },
+          ),
+        ),
+        desktop: const DesktopAppearance(points: 24, timeLocale: 'en_US.UTF-8'),
+        preferences: preferences,
+      );
+      await tester.ensureVisible(find.widgetWithText(TextField, 'Čas konce'));
+      await enterField(tester, 'Čas konce', '');
+      await openPicker(tester, 'Vybrat čas konce');
+      final timeContext = tester.element(timeDialog);
+      expect(Localizations.localeOf(timeContext), const Locale('cs'));
+      expect(
+        MaterialLocalizations.of(timeContext).timePickerHourModeAnnouncement,
+        contains('hodin'),
+      );
+      expect(
+        tester.widget<TimePickerDialog>(timeDialog).initialTime,
+        const TimeOfDay(hour: 16, minute: 30),
+      );
+      expect(tester.getSize(clockDial).aspectRatio, closeTo(1, 0.05));
+      Color? periodColor(String label) =>
+          tester.widget<Text>(find.text(label)).style?.color;
+      expect(periodColor('PM'), Colors.white);
+      expect(periodColor('AM'), ink);
+      await tapText(tester, 'AM');
+      expect(periodColor('AM'), Colors.white);
+      expect(periodColor('PM'), ink);
+      await tapText(tester, 'Hotovo');
+      await control(tester, LogicalKeyboardKey.keyS);
+      expect(saved.single.times.end, DateTime.utc(2026, 12, 5, 4, 30));
+
+      await tester.ensureVisible(find.text('Celý den'));
+      await tapText(tester, 'Celý den');
+
+      expect(find.byTooltip('Vybrat čas začátku'), findsNothing);
+      expect(find.byTooltip('Vybrat čas konce'), findsNothing);
+      expect(find.byTooltip('Vybrat datum začátku'), findsOneWidget);
+      await tester.ensureVisible(find.widgetWithText(TextField, 'Datum konce'));
+      await enterField(tester, 'Datum konce', '');
+      await openPicker(tester, 'Vybrat datum konce');
+      expect(
+        tester.widget<CalendarDatePicker>(datePicker).initialDate,
+        DateTime.utc(2026, 12, 5),
+      );
+      expect(
+        tester.getCenter(pickerDay('1')).dx,
+        closeTo(
+          tester
+              .getCenter(
+                find.descendant(of: datePicker, matching: find.text('Ú')),
+              )
+              .dx,
+          0.1,
+        ),
+      );
+      await tester.tap(pickerDay('2'), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Hotovo');
+      await control(tester, LogicalKeyboardKey.keyS);
+      expect(saved, hasLength(2));
+      expect(saved.last.times.allDay, isTrue);
+      expect(saved.last.times.end, DateTime.utc(2026, 12, 3));
+    },
+  );
+
   testWidgets('quick add handles empty month dates and snapped week slots', (
     tester,
   ) async {

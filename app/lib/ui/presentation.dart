@@ -114,6 +114,12 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
       outline: ink,
       outlineVariant: rule,
     ),
+    timePickerTheme: TimePickerThemeData(
+      dayPeriodColor: ink,
+      dayPeriodTextColor: WidgetStateColor.resolveWith(
+        (states) => states.contains(WidgetState.selected) ? Colors.white : ink,
+      ),
+    ),
     scaffoldBackgroundColor: Colors.white,
     splashFactory: NoSplash.splashFactory,
     highlightColor: Colors.transparent,

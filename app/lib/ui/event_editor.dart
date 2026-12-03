@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:timezone/timezone.dart' as tz;
 
@@ -219,10 +221,11 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
   final _endDate = TextEditingController();
   final _startTime = TextEditingController();
   final _endTime = TextEditingController();
+  final _scheduleFocus = <TextEditingController, FocusNode>{};
   final _age = TextEditingController();
   late final _RepeatFields _repeat;
   bool _initialized = false;
-  late final List<String> _initialText;
+  late final Map<TextEditingController, String> _initialText;
   final _medicationForm = GlobalKey<MedicationFormState>();
   final _typeMenu = GlobalKey<PopupMenuButtonState<int>>();
   final _saveFocus = FocusNode();
@@ -263,7 +266,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
       final age = times.start.year - born;
       _age.text = '${age < 0 ? born : age}';
     }
-    _initialText = [for (final field in _fields) field.text];
+    _initialText = {for (final field in _fields) field: field.text};
   }
 
   List<TextEditingController> get _fields => [
@@ -288,10 +291,7 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
               (widget.medicationHistory?.calendar ?? widget.initial.calendar) ||
           _alarmsEdited ||
           _repeat._edited ||
-          [
-            for (final (i, field) in _fields.indexed)
-              field.text != _initialText[i],
-          ].any((changed) => changed));
+          _initialText.entries.any((entry) => entry.key.text != entry.value));
 
   void _close() {
     if (busy) return;
@@ -349,6 +349,9 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     _window?.closeGuards.remove(_mayClose);
     for (final controller in _fields) {
       controller.dispose();
+    }
+    for (final focus in _scheduleFocus.values) {
+      focus.dispose();
     }
     _repeat.dispose();
     _saveFocus.dispose();
@@ -648,13 +651,22 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                             onChanged: busy ? null : _switchAllDay,
                           ),
                           _dateRow(
-                            _startDate,
-                            _startTime,
-                            l.startDate,
-                            l.startTime,
+                            _dateField(
+                              _startDate,
+                              l.startDate,
+                              l.pickStartDate,
+                            ),
+                            _timeField(
+                              _startTime,
+                              l.startTime,
+                              l.pickStartTime,
+                            ),
                           ),
                           const SizedBox(height: 10),
-                          _dateRow(_endDate, _endTime, l.endDate, l.endTime),
+                          _dateRow(
+                            _dateField(_endDate, l.endDate, l.pickEndDate),
+                            _timeField(_endTime, l.endTime, l.pickEndTime),
+                          ),
                           if ((widget.initial.times.utc
                                   ? 'UTC'
                                   : widget.initial.times.tzid)
@@ -798,37 +810,249 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     TextEditingController controller,
     String label, {
     String? hint,
+    Widget? suffixIcon,
+    FocusNode? focus,
     int lines = 1,
     bool autofocus = false,
   }) => TextField(
     controller: controller,
+    focusNode: focus,
     autofocus: autofocus,
     enabled: !busy,
     minLines: lines,
     maxLines: lines,
-    decoration: InputDecoration(labelText: label, hintText: hint),
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: hint,
+      suffixIcon: suffixIcon,
+    ),
   );
 
-  Widget _dateRow(
-    TextEditingController date,
-    TextEditingController time,
-    String dateLabel,
-    String timeLabel,
-  ) => Row(
-    children: [
-      Expanded(child: _field(date, dateLabel, hint: _dates.dateHint)),
-      if (!_allDay) ...[
-        const SizedBox(width: 10),
-        Expanded(
-          child: _field(
-            time,
-            timeLabel,
-            hint: _dates.time(DateTime.utc(2000, 1, 1, 14)),
-          ),
+  Widget _dateField(TextEditingController date, String label, String tooltip) =>
+      _field(
+        date,
+        label,
+        hint: _dates.dateHint,
+        focus: _scheduleFocus.putIfAbsent(date, FocusNode.new),
+        suffixIcon: _pickerButton(
+          Icons.calendar_month_outlined,
+          tooltip,
+          () => _pickDate(date, label),
         ),
-      ],
-    ],
-  );
+      );
+
+  Widget _timeField(TextEditingController time, String label, String tooltip) =>
+      _field(
+        time,
+        label,
+        hint: _dates.time(DateTime.utc(2000, 1, 1, 14)),
+        focus: _scheduleFocus.putIfAbsent(time, FocusNode.new),
+        suffixIcon: _pickerButton(
+          Icons.schedule,
+          tooltip,
+          () => _pickTime(time, label),
+        ),
+      );
+
+  Widget _pickerButton(IconData icon, String tooltip, VoidCallback open) =>
+      ExcludeFocusTraversal(
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: busy ? null : open,
+          style: IconButton.styleFrom(
+            minimumSize: const Size.square(48),
+            padding: EdgeInsets.zero,
+          ),
+          icon: Icon(icon, size: 20),
+        ),
+      );
+
+  Future<void> _pickDate(TextEditingController field, String label) async {
+    final date = _pickerValue(field, parseDateInput);
+    final initial = date != null && date.year >= 1 && date.year <= 9999
+        ? date
+        : dayOf(DateTime.now());
+    final calendar = _EventDateCalendar(Dates(context).firstWeekday);
+    var pending = initial;
+    final selected = await editDialog<DateTime>(
+      context,
+      Builder(
+        builder: (dialog) => editorPanel(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(label, style: Theme.of(dialog).textTheme.titleLarge),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: CalendarDatePicker(
+                    initialDate: initial,
+                    firstDate: DateTime.utc(1),
+                    lastDate: DateTime.utc(9999, 12, 31),
+                    onDateChanged: (date) => pending = date,
+                    calendarDelegate: calendar,
+                    weekdayBuilder: calendar.weekdayHeader,
+                  ),
+                ),
+              ),
+              dialogActions([
+                escButton(_dates.l10n.cancel, () => Navigator.pop(dialog)),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, pending),
+                  child: Text(_dates.l10n.done),
+                ),
+              ]),
+            ],
+          ),
+          // An integer width keeps month paging precise over long ranges.
+          width: 440,
+        ),
+      ),
+    );
+    if (mounted && selected != null) {
+      _applyPickedValue(field, _dates.shortDate(selected));
+    }
+  }
+
+  Future<void> _pickTime(TextEditingController field, String label) async {
+    final time =
+        _pickerValue(field, parseTimeInput) ?? const Duration(hours: 9);
+    final twelveHour = _dates.twelveHour;
+    final picker = TimePickerDialog(
+      initialTime: TimeOfDay(hour: time.inHours, minute: time.inMinutes % 60),
+      helpText: label,
+      cancelText: _dates.l10n.cancel,
+      confirmText: _dates.l10n.done,
+      initialEntryMode: TimePickerEntryMode.dialOnly,
+      orientation: Orientation.landscape,
+    );
+    final selected = await editDialog<TimeOfDay>(
+      context,
+      Builder(
+        builder: (dialog) => MediaQuery(
+          data: MediaQuery.of(dialog)
+              .copyWith(alwaysUse24HourFormat: !twelveHour),
+          child: twelveHour
+              ? Localizations.override(
+                  context: dialog,
+                  delegates: const [_CzechTwelveHourDelegate()],
+                  child: picker,
+                )
+              : picker,
+        ),
+      ),
+    );
+    if (mounted && selected != null) {
+      _applyPickedValue(
+        field,
+        _dates.time(DateTime.utc(2000, 1, 1, selected.hour, selected.minute)),
+      );
+    }
+  }
+
+  T? _pickerValue<T>(
+    TextEditingController field,
+    T? Function(String, Dates) parse,
+  ) => parse(field.text, _dates) ?? parse(_initialText[field]!, _dates);
+
+  void _applyPickedValue(TextEditingController field, String value) {
+    field.text = value;
+    _scheduleFocus[field]!.requestFocus();
+  }
+
+  Widget _dateRow(Widget date, Widget time) {
+    if (_allDay) return date;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final horizontal = constraints.maxWidth >= scaledExtent(context, 300);
+        final flex = horizontal ? 1 : 0;
+        return Flex(
+          direction: horizontal ? Axis.horizontal : Axis.vertical,
+          crossAxisAlignment: horizontal
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Expanded(flex: flex, child: date),
+            Expanded(flex: flex, child: time),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _CzechTwelveHourDelegate
+    extends LocalizationsDelegate<MaterialLocalizations> {
+  const _CzechTwelveHourDelegate();
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'cs';
+
+  @override
+  Future<MaterialLocalizations> load(Locale locale) =>
+      SynchronousFuture(_CzechTwelveHourLocalizations());
+
+  @override
+  bool shouldReload(_CzechTwelveHourDelegate old) => false;
+}
+
+class _CzechTwelveHourLocalizations extends MaterialLocalizationCs {
+  _CzechTwelveHourLocalizations()
+    : super(
+        fullYearFormat: DateFormat.y('cs'),
+        compactDateFormat: DateFormat.yMd('cs'),
+        shortDateFormat: DateFormat.yMMMd('cs'),
+        mediumDateFormat: DateFormat.MMMEd('cs'),
+        longDateFormat: DateFormat.yMMMMEEEEd('cs'),
+        yearMonthFormat: DateFormat.yMMMM('cs'),
+        shortMonthDayFormat: DateFormat.MMMd('cs'),
+        decimalFormat: NumberFormat.decimalPattern('cs'),
+        twoDigitZeroPaddedFormat: NumberFormat('00', 'cs'),
+      );
+
+  @override
+  TimeOfDayFormat get timeOfDayFormatRaw => TimeOfDayFormat.h_colon_mm_space_a;
+}
+
+// An event date can be missing from the system time zone's local calendar.
+class _EventDateCalendar extends GregorianCalendarDelegate {
+  const _EventDateCalendar(this.firstWeekday);
+
+  final int firstWeekday;
+
+  @override
+  DateTime dateOnly(DateTime date) => dayOf(date);
+
+  @override
+  DateTime getMonth(int year, int month) => DateTime.utc(year, month);
+
+  @override
+  DateTime getDay(int year, int month, int day) =>
+      DateTime.utc(year, month, day);
+
+  @override
+  DateTime addMonthsToMonthDate(DateTime date, int monthsToAdd) =>
+      getMonth(date.year, date.month + monthsToAdd);
+
+  @override
+  DateTime addDaysToDate(DateTime date, int days) => shiftDays(date, days);
+
+  @override
+  int firstDayOffset(int year, int month, MaterialLocalizations _) =>
+      (getMonth(year, month).weekday - firstWeekday) % DateTime.daysPerWeek;
+
+  Widget weekdayHeader(
+    BuildContext context,
+    CalendarDatePickerWeekdayDetails details,
+  ) {
+    final l = MaterialLocalizations.of(context);
+    // The picker requests headers in the UI locale's order.
+    final weekday =
+        (details.weekday - l.firstDayOfWeekIndex + firstWeekday) %
+        DateTime.daysPerWeek;
+    return ExcludeSemantics(child: Text(l.narrowWeekdays[weekday]));
+  }
 }
 
 String calendarLabel(CalendarInfo calendar, AppLocalizations l) =>
