@@ -12,7 +12,7 @@ It also plans medication. A doctor's instructions become dose reminders, pack by
 
 - Month, week and agenda views with a mini calendar, calendar visibility and a letter marker for each calendar. Color is only a small accent, and a legend lists the calendars when the sidebar is closed.
 - Month cells rank events and wrap their titles into free lines, and "+N" opens the rest. The week view has an all-day strip, an hour grid with side-by-side overlaps and a current-time line. The agenda groups events by day under a pinned week bar, which can be collapsed.
-- Zoom month rows and week hours with Ctrl+scroll or Ctrl++ and Ctrl+−. The zoom, the sidebar and the agenda bar are remembered.
+- Zoom month rows and week hours with Ctrl+scroll or Ctrl++ and Ctrl+−. The view, the zoom, the sidebar and the agenda bar are remembered.
 - The header doubles as the window title bar: drag it to move the window, double-click it to maximize, and use its own window buttons.
 - Case- and accent-insensitive search over the offline cache opens the chosen event. Ctrl+G jumps to a typed date.
 

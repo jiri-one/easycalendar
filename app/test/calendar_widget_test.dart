@@ -1621,6 +1621,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       await open();
+      await selectView(tester, LogicalKeyboardKey.digit1);
       expect(rowHeight(), enlarged);
       await control(tester, LogicalKeyboardKey.digit0);
       expect(rowHeight(), initial);
@@ -4044,6 +4045,44 @@ void main() {
     tester.view.physicalSize = const Size(1440, 900);
     await tester.pumpAndSettle();
     expect(sidebar, findsOneWidget);
+  });
+
+  testWidgets('starts on the view it was left on', (tester) async {
+    await _size(tester, const Size(1440, 900));
+    final prefs = ValueNotifier(const CalendarPreferences({'view': 'day'}));
+    addTearDown(prefs.dispose);
+    final saved = <Map<String, String>>[];
+    Future<void> open() async {
+      await tester.pumpWidget(const SizedBox());
+      await _paint(
+        tester,
+        screen(),
+        locale: const Locale('en'),
+        preferences: prefs,
+        savePreferences: (changes) async {
+          saved.add(changes);
+          prefs.value = CalendarPreferences({
+            ...prefs.value.values,
+            ...changes,
+          });
+        },
+      );
+    }
+
+    await open();
+    expect(find.byType(MonthView), findsOneWidget);
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    expect(saved, [
+      {'view': 'week'},
+    ]);
+
+    await open();
+    expect(find.byType(WeekView), findsOneWidget);
+    await control(tester, LogicalKeyboardKey.pageDown);
+    expect(find.byType(AgendaView), findsOneWidget);
+
+    await open();
+    expect(find.byType(AgendaView), findsOneWidget);
   });
 
   testWidgets('Enter opens quick add on the selected month day', (

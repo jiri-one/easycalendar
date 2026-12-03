@@ -227,7 +227,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   DateTime get _now => widget.index.displayTime(widget.now());
   DateTime get _today => dayOf(_now);
   final _menu = MenuController();
-  CalendarView _view = CalendarView.month;
+  late var _view = CalendarView.values.firstWhere(
+    (view) => view.name == CalendarDisplay.of(context)?.preferences.view,
+    orElse: () => CalendarView.month,
+  );
   bool? _sidebar;
   bool _overlaySidebar = false;
   int _navigation = 0;
@@ -386,6 +389,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       _anchor = null;
     });
     _syncFocus();
+    _savePreferences({'view': view.name});
   }
 
   bool _sidebarFits(BuildContext context) =>

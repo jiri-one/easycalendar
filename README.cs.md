@@ -12,7 +12,7 @@ Umí také plánovat léky. Z pokynů lékaře udělá připomínky dávek balen
 
 - Měsíc, týden a agenda s minikalendářem, přepínáním viditelnosti kalendářů a písmennou značkou každého kalendáře. Barva je jen malý doplněk a při zavřeném postranním panelu vypíše kalendáře legenda.
 - Buňky měsíce řadí události podle důležitosti a zalamují jejich názvy do volných řádků, „+N“ otevře zbytek. Týden má pruh celodenních událostí, hodinovou mřížku s překrývajícími se událostmi vedle sebe a čáru aktuálního času. Agenda seskupuje události po dnech pod připnutou lištou týdne, kterou lze sbalit.
-- Řádky měsíce a hodiny týdne zvětšíte a zmenšíte pomocí Ctrl+kolečka nebo Ctrl++ a Ctrl+−. Přiblížení, postranní panel i lišta agendy se pamatují.
+- Řádky měsíce a hodiny týdne zvětšíte a zmenšíte pomocí Ctrl+kolečka nebo Ctrl++ a Ctrl+−. Zobrazení, přiblížení, postranní panel i lišta agendy se pamatují.
 - Záhlaví slouží zároveň jako titulek okna: tažením okno přesunete, dvojklikem maximalizujete a má vlastní tlačítka okna.
 - Hledání v offline cache nerozlišuje velikost písmen ani diakritiku a otevře vybranou událost. Ctrl+G skočí na zadané datum.
 
