@@ -876,30 +876,23 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
     var pending = initial;
     ScrollPosition? yearScroll;
 
-    bool centerYear(
-      ScrollMetricsNotification notification,
-      double availableHeight,
-    ) {
+    bool centerYear(ScrollMetricsNotification notification) {
       final source = notification.context;
       if (!source.mounted) return false;
       final picker = source.findAncestorWidgetOfExactType<YearPicker>();
       final year = picker?.selectedDate?.year;
       if (picker == null || year == null) return false;
-      final position = Scrollable.maybeOf(source)?.position;
-      if (position == null || position == yearScroll) return false;
+      final position = Scrollable.of(source).position;
+      if (position == yearScroll) return false;
       yearScroll = position;
 
       // YearPicker starts at an offset based on its unscaled grid.
       final yearCount = picker.lastDate.year - picker.firstDate.year + 1;
       final fraction = (year - picker.firstDate.year + 0.5) / yearCount;
-      final visibleHeight = position.viewportDimension.clamp(
-        0.0,
-        availableHeight,
-      );
       final offset =
           position.minScrollExtent +
           position.extentTotal * fraction -
-          visibleHeight / 2;
+          position.viewportDimension / 2;
       position.jumpTo(
         offset.clamp(position.minScrollExtent, position.maxScrollExtent),
       );
@@ -916,20 +909,15 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
             children: [
               Text(label, style: Theme.of(dialog).textTheme.titleLarge),
               Flexible(
-                child: LayoutBuilder(
-                  builder: (context, constraints) => SingleChildScrollView(
-                    child: NotificationListener<ScrollMetricsNotification>(
-                      onNotification: (notification) =>
-                          centerYear(notification, constraints.maxHeight),
-                      child: CalendarDatePicker(
-                        initialDate: initial,
-                        firstDate: DateTime.utc(1),
-                        lastDate: DateTime.utc(9999, 12, 31),
-                        onDateChanged: (date) => pending = date,
-                        calendarDelegate: calendar,
-                        weekdayBuilder: calendar.weekdayHeader,
-                      ),
-                    ),
+                child: NotificationListener<ScrollMetricsNotification>(
+                  onNotification: centerYear,
+                  child: CalendarDatePicker(
+                    initialDate: initial,
+                    firstDate: DateTime.utc(1),
+                    lastDate: DateTime.utc(9999, 12, 31),
+                    onDateChanged: (date) => pending = date,
+                    calendarDelegate: calendar,
+                    weekdayBuilder: calendar.weekdayHeader,
                   ),
                 ),
               ),
