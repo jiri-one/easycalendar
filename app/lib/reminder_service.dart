@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'core/calendar.dart';
 import 'core/calendar_preferences.dart';
+import 'core/medication_metadata.dart';
 import 'core/reminder_history.dart';
 import 'core/reminders.dart';
 import 'data/account_service.dart';
@@ -110,7 +112,7 @@ class _ReminderService {
   Reminder? _preview;
   _ReminderUndo? _undo;
   bool _busy = false;
-  bool _error = false;
+  Object? _error;
   Duration? _focusUntil;
   bool _surfaceVisible = false;
   bool _nativeFocus = false;
@@ -121,7 +123,7 @@ class _ReminderService {
   Timer? _periodicRefresh;
   Timer? _undoTimer;
   Timer? _previewTimer;
-  final _resumeRetries = <Timer>[];
+  final _syncRetries = <Timer>[];
   bool _refreshRequested = false;
   bool _refreshing = false;
   bool _restartRequested = false;
@@ -149,6 +151,7 @@ class _ReminderService {
     _clock.sample(DateTime.now(), _stopwatch.elapsed);
     _timer = Timer.periodic(reminderTick, (_) => unawaited(_tick()));
     _periodicRefresh = Timer.periodic(_refreshInterval, (_) => sync());
+    _armSyncRetries();
     await reminderChannel.invokeMethod<void>('ready');
     sync();
   }
@@ -229,7 +232,7 @@ class _ReminderService {
     var changed = true;
     try {
       changed = await _calendar.sync(account);
-      _cancelResumeRetries();
+      _cancelSyncRetries();
     } on Exception {
       // Sync may have applied changes to other collections before one failed.
     } on CalendarError {
@@ -258,7 +261,7 @@ class _ReminderService {
     _expandedAt = null;
     _lastChecked = null;
     _lastCheckpoint = null;
-    _error = false;
+    _error = null;
     _clearUndo();
     _clearPreview();
   }
@@ -267,16 +270,17 @@ class _ReminderService {
     final snapshot = _snapshot;
     if (snapshot == null || _closing) return;
     final revision = ++_revision;
+    final until = now.add(_horizon);
     final expanded = await _expand(
       snapshot,
       _zone,
       reminderSearchStart(now, _marks),
-      now.add(_horizon),
+      until,
     );
     if (_closing || _revision != revision) return;
     _expandedAt = now;
     _candidates = expanded;
-    if (_preview case final preview?) {
+    if (_preview case final preview? when preview.trigger.isBefore(until)) {
       _preview = expanded
           .where((entry) => entry.key == preview.key)
           .firstOrNull;
@@ -295,12 +299,7 @@ class _ReminderService {
       if (_closing) return;
       final changedZone = zone.name != _zone.name;
       _zone = zone;
-      if (jumped) {
-        _cancelResumeRetries();
-        for (final delay in [15, 30, 60]) {
-          _resumeRetries.add(Timer(Duration(seconds: delay), sync));
-        }
-      }
+      if (jumped) _armSyncRetries();
       if (jumped || _profile?.account == null) sync();
       final expandedAt = _expandedAt;
       if (jumped ||
@@ -318,11 +317,18 @@ class _ReminderService {
     }
   }
 
-  void _cancelResumeRetries() {
-    for (final retry in _resumeRetries) {
+  void _armSyncRetries() {
+    _cancelSyncRetries();
+    for (final delay in [15, 30, 60]) {
+      _syncRetries.add(Timer(Duration(seconds: delay), sync));
+    }
+  }
+
+  void _cancelSyncRetries() {
+    for (final retry in _syncRetries) {
       retry.cancel();
     }
-    _resumeRetries.clear();
+    _syncRetries.clear();
   }
 
   void _evaluate(DateTime now, {Set<String> restore = const {}}) {
@@ -356,7 +362,6 @@ class _ReminderService {
         _saveMarks(newMarks, now, checkpoint: true);
       } on Exception {
         _marks.addAll(newMarks);
-        _error = true;
       }
     }
     _lastChecked = now;
@@ -387,13 +392,15 @@ class _ReminderService {
   void _publish([DateTime? now]) {
     if (_closing) return;
     final previous = state.value;
+    final canUndo = _undo?.showStrip == true;
+    if (_due.isEmpty && _preview == null && !canUndo) _error = null;
     final next = ReminderCardState(
       now: now ?? DateTime.now(),
       zone: _zone,
       preferences: _preferences,
       due: _due,
       preview: _preview,
-      canUndo: _undo?.showStrip == true,
+      canUndo: canUndo,
       busy: _busy,
       error: _error,
       focused: _nativeFocus,
@@ -414,15 +421,20 @@ class _ReminderService {
     if (_closing) return;
     unawaited(
       _surface.run(() async {
-        if (_closing) return;
+        if (_closing || visible != state.value.visible) return;
         await reminderChannel.invokeMethod<void>('setSurface', {
           'visible': visible,
           'height': height,
         });
         _surfaceVisible = visible;
-        if (!visible && _nativeFocus) {
-          _nativeFocus = false;
-          _publish();
+        if (!visible) {
+          if (_nativeFocus) {
+            _nativeFocus = false;
+            _publish();
+          }
+          if (state.value.visible) {
+            WidgetsBinding.instance.scheduleWarmUpFrame();
+          }
         }
         if (visible && _focusPending && !_closing) {
           _focusUntil = null;
@@ -612,11 +624,11 @@ class _ReminderService {
           reminder.key: _marks[reminder.key] ?? ReminderMark.shown,
       };
       _saveMarks({for (final key in previous.keys) key: mark}, now);
-      _error = false;
+      _error = null;
       _offerUndo(previous, showStrip: showStrip);
       _evaluate(now);
-    } on Exception {
-      _error = true;
+    } on Exception catch (error) {
+      _error = error;
       _publish();
     }
   }
@@ -641,17 +653,17 @@ class _ReminderService {
       final now = DateTime.now();
       _saveMarks(undo.marks, now);
       _clearUndo();
-      _error = false;
+      _error = null;
       _evaluate(now, restore: undo.marks.keys.toSet());
-    } on Exception {
-      _error = true;
+    } on Exception catch (error) {
+      _error = error;
       _publish();
     }
   }
 
   void _doseAction(Future<void> Function(Account) change) {
     _busy = true;
-    _error = false;
+    _error = null;
     _publish();
     unawaited(
       _operations.run(() async {
@@ -666,18 +678,18 @@ class _ReminderService {
             return;
           }
           await change(account);
-        } catch (_) {
-          _error = true;
+        } catch (error) {
+          _error = error;
         } finally {
           if (profile?.account case final account?
               when reminderAccountId(account) == _identity) {
             try {
               await _reloadSchedule(profile!);
-            } on Exception {
-              _error = true;
+            } on Exception catch (error) {
+              _error ??= error;
             }
             unawaited(notifyCalendarWindow());
-            if (_error) sync();
+            if (_error != null && _error is! MedicationDoseProblem) sync();
           }
           _busy = false;
           if (_undo != null && _undoTimer == null) _armUndoTimer();
@@ -695,15 +707,24 @@ class _ReminderService {
     _closing = true;
     _timer?.cancel();
     _periodicRefresh?.cancel();
-    _cancelResumeRetries();
+    _cancelSyncRetries();
     _clearPreview();
     _clearUndo();
     _http.close();
     unawaited(
       _operations.run(() async {
-        _store?.close();
-        await _calendar.close();
-        await reminderChannel.invokeMethod<void>('quit', !_quitRequested);
+        try {
+          await Future.wait<void>([
+            Future<void>.sync(() => _store?.close()),
+            _calendar.close(),
+          ]);
+        } finally {
+          try {
+            await reminderChannel.invokeMethod<void>('quit', !_quitRequested);
+          } on Exception {
+            exit(1);
+          }
+        }
       }),
     );
   }

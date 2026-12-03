@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/reminders.dart';
 import 'package:easycalendar/platform/desktop.dart';
@@ -91,7 +92,7 @@ class _Card {
     bool canUndo = false,
     String language = 'cs',
     bool busy = false,
-    bool error = false,
+    Object? error,
   }) : state = ValueNotifier(
          ReminderCardState(
            now: _now,
@@ -357,7 +358,11 @@ void main() {
   testWidgets('busy prevents duplicate actions and shows a static error', (
     tester,
   ) async {
-    final card = _Card(due: [_medication().first], busy: true, error: true);
+    final card = _Card(
+      due: [_medication().first],
+      busy: true,
+      error: const ResourceConflict(),
+    );
     await card.paint(tester);
     await _nativeFocus(tester, card, true);
     await _press(tester, LogicalKeyboardKey.enter);
@@ -376,6 +381,20 @@ void main() {
       findsOneWidget,
     );
     expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('a future dose explains when it can be recorded', (tester) async {
+    final card = _Card(
+      due: [_medication().first],
+      error: MedicationDoseProblem.futureDay,
+    );
+    await card.paint(tester);
+    expect(
+      find.text(
+        'Jako vzatou lze zaznamenat dnešní nebo dřívější dávku v časovém pásmu plánu.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets(

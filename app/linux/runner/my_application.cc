@@ -403,11 +403,6 @@ static void reminder_method_call(FlMethodChannel*, FlMethodCall* call,
                                    nullptr, nullptr);
       return;
     }
-    if (fl_value_get_bool(args) && gtk_widget_get_visible(GTK_WIDGET(window))) {
-      fl_method_call_respond_error(call, "busy", "The reminder card is visible.",
-                                   nullptr, nullptr);
-      return;
-    }
     if (!self->quitting) {
       self->quitting = true;
       self->restart = fl_value_get_bool(args);

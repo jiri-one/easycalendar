@@ -367,12 +367,24 @@ void main() {
 
       final syncStarted = Completer<void>();
       final releaseSync = Completer<void>();
+      final retryStarted = Completer<void>();
+      final firstFailure = Stopwatch();
       addTearDown(() {
         if (!releaseSync.isCompleted) releaseSync.complete();
       });
       proxy.beforeForward = (request) async {
-        if (!syncStarted.isCompleted) syncStarted.complete();
-        await releaseSync.future;
+        if (!syncStarted.isCompleted) {
+          syncStarted.complete();
+          await releaseSync.future;
+        } else if (firstFailure.elapsed >= const Duration(seconds: 10) &&
+            !retryStarted.isCompleted) {
+          retryStarted.complete();
+        }
+      };
+      proxy.reject = (request) {
+        if (firstFailure.isRunning) return null;
+        firstFailure.start();
+        return 503;
       };
       final cached = await profile.start(binary, ['--reminders']);
       unawaited(cached.stdout.drain<void>());
@@ -382,7 +394,9 @@ void main() {
         reason: 'Startup waited for CalDAV before showing a cached reminder',
       );
       releaseSync.complete();
+      await retryStarted.future.timeout(const Duration(seconds: 21));
       proxy.beforeForward = null;
+      proxy.reject = null;
 
       final settings = await CalendarCache.open(profile.database);
       await settings.setPreferences({'remindersEnabled': 'false'});

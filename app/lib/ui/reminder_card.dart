@@ -9,10 +9,12 @@ import 'package:timezone/timezone.dart' as tz;
 import '../core/calendar.dart';
 import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
+import '../core/medication_metadata.dart';
 import '../core/reminders.dart';
 import '../l10n/app_localizations.dart';
 import '../platform/desktop.dart';
 import 'calendar_display.dart';
+import 'event_editor.dart' show eventWriteError;
 import 'presentation.dart';
 
 class ReminderCardState {
@@ -24,7 +26,7 @@ class ReminderCardState {
     this.preview,
     this.canUndo = false,
     this.busy = false,
-    this.error = false,
+    this.error,
     this.focused = false,
   });
 
@@ -35,7 +37,7 @@ class ReminderCardState {
   final Reminder? preview;
   final bool canUndo;
   final bool busy;
-  final bool error;
+  final Object? error;
   final bool focused;
 
   bool get visible => due.isNotEmpty || preview != null || canUndo;
@@ -314,12 +316,13 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
             ),
           ),
         ],
-        if (state.error)
+        if (state.error case final error?)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Text(
-              l.reminderActionError,
-              semanticsLabel: l.reminderActionError,
+              error is MedicationDoseProblem
+                  ? eventWriteError(l, error)
+                  : l.reminderActionError,
             ),
           ),
         if (state.busy)
