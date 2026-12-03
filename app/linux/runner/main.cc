@@ -49,7 +49,9 @@ int main(int argc, char** argv) {
   const bool restart = my_application_restart_requested(app);
   g_clear_object(&app);
   close_release_leases(false);
-  if (!restart) return result;
+  if (!reminders) return result;
+  // Driver teardown can race Flutter's GL worker during an early quit.
+  if (!restart) _exit(result);
 
   g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
   const gchar* launcher = g_getenv("EASYCALENDAR_LAUNCHER");
@@ -60,5 +62,5 @@ int main(int argc, char** argv) {
     execv(launcher, args);
   }
   g_printerr("EasyCalendar: could not restart reminders: %s\n", g_strerror(errno));
-  return 1;
+  _exit(1);
 }

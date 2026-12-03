@@ -483,7 +483,7 @@ static void my_application_activate(GApplication* application) {
     g_signal_connect(view, "first-frame", G_CALLBACK(first_frame_cb), window);
   }
   gtk_widget_realize(GTK_WIDGET(view));
-  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  if (!self->reminders) fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
