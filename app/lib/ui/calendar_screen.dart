@@ -58,18 +58,6 @@ class CalendarEditing {
 
 enum SyncStatus { idle, busy, done, error }
 
-enum CalendarView {
-  month(42, GridZoom.month, Icons.calendar_month_outlined),
-  week(7, GridZoom.week, Icons.view_week_outlined),
-  agenda(35, null, Icons.view_agenda_outlined);
-
-  const CalendarView(this.days, this.zoom, this.icon);
-
-  final int days;
-  final GridZoom? zoom;
-  final IconData icon;
-}
-
 typedef _Range = (EventIndex, DateTime, DateTime);
 
 class _Window {
@@ -227,10 +215,8 @@ class CalendarScreenState extends State<CalendarScreen> {
   DateTime get _now => widget.index.displayTime(widget.now());
   DateTime get _today => dayOf(_now);
   final _menu = MenuController();
-  late var _view = CalendarView.values.firstWhere(
-    (view) => view.name == CalendarDisplay.of(context)?.preferences.view,
-    orElse: () => CalendarView.month,
-  );
+  late var _view =
+      CalendarDisplay.of(context)?.preferences.view ?? CalendarView.month;
   bool? _sidebar;
   bool _overlaySidebar = false;
   int _navigation = 0;
@@ -1670,6 +1656,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       for (final pending in _pendingChanges.toList())
         if (!pending.saving) _commitChange(pending),
     ]);
+    await _preferenceWrites;
     return results.every((saved) => saved);
   }
 
@@ -2410,7 +2397,11 @@ class CalendarScreenState extends State<CalendarScreen> {
                   ],
                   builder: (_, controller, _) => _icon(
                     '${l.changeViews} · ${views[_view]}',
-                    _view.icon,
+                    switch (_view) {
+                      CalendarView.month => Icons.calendar_month_outlined,
+                      CalendarView.week => Icons.view_week_outlined,
+                      CalendarView.agenda => Icons.view_agenda_outlined,
+                    },
                     () => controller.isOpen
                         ? controller.close()
                         : controller.open(),

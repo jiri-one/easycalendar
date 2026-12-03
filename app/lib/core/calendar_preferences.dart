@@ -28,6 +28,17 @@ enum GridZoom {
   final int initial;
 }
 
+enum CalendarView {
+  month(42, GridZoom.month),
+  week(7, GridZoom.week),
+  agenda(35, null);
+
+  const CalendarView(this.days, this.zoom);
+
+  final int days;
+  final GridZoom? zoom;
+}
+
 enum FirstWeekday {
   system(null),
   monday(DateTime.monday),
@@ -55,7 +66,8 @@ class CalendarPreferences {
   bool get weekNumbers => values['weekNumbers'] == 'true';
   bool get agendaCollapsed => values['agendaCollapsed'] == 'true';
   bool get sidebar => values['sidebar'] != 'false';
-  String? get view => values['view'];
+  CalendarView get view =>
+      CalendarView.values.asNameMap()[values['view']] ?? CalendarView.month;
   int zoom(GridZoom grid) =>
       (int.tryParse(values[grid.key] ?? '') ?? grid.initial).clamp(
         grid.min,

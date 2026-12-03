@@ -48,7 +48,10 @@ void main() {
     expect(empty.aliasTokens, isEmpty);
     expect(empty.lastCalendar, Uri());
     expect(empty.defaultAlarms(allDay: true), isEmpty);
+    expect(empty.view, CalendarView.month);
+    expect(const CalendarPreferences({'view': 'day'}).view, CalendarView.month);
     final stored = CalendarPreferences({
+      'view': 'agenda',
       'replyDelivery': 'smtp',
       'calendarAliases':
           ' me@example.invalid,,not-an-address\nme@example.invalid ',
@@ -58,6 +61,7 @@ void main() {
         [const EventAlarm.before(Duration(hours: -9))],
       ),
     });
+    expect(stored.view, CalendarView.agenda);
     expect(stored.replyDelivery, ReplyDelivery.smtp);
     expect(stored.aliasTokens, ['me@example.invalid', 'not-an-address']);
     expect(stored.lastCalendar, Uri.parse('https://example.invalid/work/'));

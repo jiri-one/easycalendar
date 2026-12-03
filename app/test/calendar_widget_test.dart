@@ -392,6 +392,14 @@ Future<void> _paint(
   await tester.pumpAndSettle();
 }
 
+Future<void> Function(Map<String, String>) _storeIn(
+  ValueNotifier<CalendarPreferences> prefs, [
+  List<Map<String, String>>? saved,
+]) => (changes) async {
+  saved?.add(changes);
+  prefs.value = CalendarPreferences({...prefs.value.values, ...changes});
+};
+
 Future<String> _doseScreenshotFont(WidgetTester tester) async {
   const path = String.fromEnvironment('EASYCALENDAR_VZATO_FONT');
   if (path.isEmpty) return _fontName;
@@ -1561,12 +1569,7 @@ void main() {
         locale: const Locale('en'),
         desktop: feedbackDesktop,
         preferences: prefs,
-        savePreferences: (changes) async {
-          prefs.value = CalendarPreferences({
-            ...prefs.value.values,
-            ...changes,
-          });
-        },
+        savePreferences: _storeIn(prefs),
       );
       await open();
       double rowHeight() => tester.getSize(row(leadingWeek)).height;
@@ -3473,12 +3476,7 @@ void main() {
             minimumDays: 4,
           ),
           preferences: prefs,
-          savePreferences: (changes) async {
-            prefs.value = CalendarPreferences({
-              ...prefs.value.values,
-              ...changes,
-            });
-          },
+          savePreferences: _storeIn(prefs),
         );
         expect(find.text('Today'), findsOneWidget);
         final month = find.byType(MonthView);
@@ -3638,9 +3636,7 @@ void main() {
         families: [_fontName, 'Liberation Serif'],
       ),
       preferences: prefs,
-      savePreferences: (changes) async {
-        prefs.value = CalendarPreferences({...prefs.value.values, ...changes});
-      },
+      savePreferences: _storeIn(prefs),
     );
     expect(
       MediaQuery.textScalerOf(tester.element(find.byType(MonthView))).scale(14),
@@ -4005,13 +4001,7 @@ void main() {
         locale: const Locale('en'),
         desktop: feedbackDesktop,
         preferences: prefs,
-        savePreferences: (changes) async {
-          saved.add(changes);
-          prefs.value = CalendarPreferences({
-            ...prefs.value.values,
-            ...changes,
-          });
-        },
+        savePreferences: _storeIn(prefs, saved),
       );
     }
 
@@ -4049,7 +4039,7 @@ void main() {
 
   testWidgets('starts on the view it was left on', (tester) async {
     await _size(tester, const Size(1440, 900));
-    final prefs = ValueNotifier(const CalendarPreferences({'view': 'day'}));
+    final prefs = ValueNotifier(const CalendarPreferences());
     addTearDown(prefs.dispose);
     final saved = <Map<String, String>>[];
     Future<void> open() async {
@@ -4059,13 +4049,7 @@ void main() {
         screen(),
         locale: const Locale('en'),
         preferences: prefs,
-        savePreferences: (changes) async {
-          saved.add(changes);
-          prefs.value = CalendarPreferences({
-            ...prefs.value.values,
-            ...changes,
-          });
-        },
+        savePreferences: _storeIn(prefs, saved),
       );
     }
 
@@ -4083,6 +4067,39 @@ void main() {
 
     await open();
     expect(find.byType(AgendaView), findsOneWidget);
+  });
+
+  testWidgets('closing waits for the last view to be saved', (tester) async {
+    await _size(tester);
+    final platform = _WindowChannel();
+    final screenKey = GlobalKey<CalendarScreenState>();
+    final window = DesktopWindow()
+      ..flushPendingDeletes = () =>
+          screenKey.currentState!.flushPendingDeletes();
+    final prefs = ValueNotifier(const CalendarPreferences());
+    addTearDown(prefs.dispose);
+    final store = _storeIn(prefs);
+    final saving = Completer<void>();
+    await _paint(
+      tester,
+      screen(key: screenKey),
+      preferences: prefs,
+      savePreferences: (changes) async {
+        await saving.future;
+        await store(changes);
+      },
+      window: window,
+    );
+    await selectView(tester, LogicalKeyboardKey.digit2);
+    await control(tester, LogicalKeyboardKey.pageDown);
+    await control(tester, LogicalKeyboardKey.keyQ);
+    expect(platform.count('close'), 1);
+    expect(platform.count('destroy'), 0);
+
+    saving.complete();
+    await tester.pumpAndSettle();
+    expect(prefs.value.view, CalendarView.agenda);
+    expect(platform.count('destroy'), 1);
   });
 
   testWidgets('Enter opens quick add on the selected month day', (
