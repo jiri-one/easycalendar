@@ -72,18 +72,29 @@ Reminder _event({
   );
 }
 
-List<Reminder> _medication() {
+List<Reminder> _medicationReminders() {
   final change = medicationChange(isoprinosin(contacts: true), czech: true);
-  final events = EventIndex(
-    CalendarSnapshot([medicationCalendar], medicationResources(change)),
-    _zone,
-  ).between(DateTime.utc(2026, 12, 3), DateTime.utc(2026, 12, 28));
-  final reminders = events.map(_reminder).toList();
+  return EventIndex(
+        CalendarSnapshot([medicationCalendar], medicationResources(change)),
+        _zone,
+      )
+      .between(DateTime.utc(2026, 12, 3), DateTime.utc(2026, 12, 28))
+      .map(_reminder)
+      .toList();
+}
+
+List<Reminder> _medication() {
+  final reminders = _medicationReminders();
   return [
     reminders.firstWhere((reminder) => reminder.isDose),
     reminders.firstWhere((reminder) => !reminder.isDose),
   ];
 }
+
+List<Reminder> _doses() => _medicationReminders()
+    .where((reminder) => reminder.isDose)
+    .take(2)
+    .toList();
 
 class _Card {
   _Card({
@@ -222,6 +233,9 @@ void main() {
       );
     }
     await font.load();
+    final icons = FontLoader('MaterialIcons');
+    icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+    await icons.load();
   });
 
   testWidgets('appearing does not request native focus or accept stray Enter', (
@@ -282,6 +296,85 @@ void main() {
     await _press(tester, LogicalKeyboardKey.escape);
     expect(card.undone, 1);
     expect(card.escaped, 1);
+  });
+
+  testWidgets('a list marks the chosen dose and names its time', (
+    tester,
+  ) async {
+    final doses = _doses();
+    final card = _Card(due: doses);
+    await card.paint(tester);
+    final chosen = find.byIcon(Icons.radio_button_checked);
+    final other = find.byIcon(Icons.radio_button_unchecked);
+    expect(tester.getTopLeft(chosen).dy, lessThan(tester.getTopLeft(other).dy));
+    expect(find.text('Vybrat kliknutím nebo ↑ ↓'), findsOneWidget);
+    expect(
+      find.text('Zavřít dávku 07:00 bez záznamu (Delete)'),
+      findsOneWidget,
+    );
+
+    await tester.tap(other);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(chosen).dy,
+      greaterThan(tester.getTopLeft(other).dy),
+    );
+    expect(find.text('Dávka 12:00 vzata (Enter)'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('reminder-primary')));
+    await tester.tap(find.byKey(const Key('reminder-dismiss')));
+    await tester.pumpAndSettle();
+    expect(card.primary, [doses.last]);
+    expect(card.dismissed, [doses.last]);
+
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      preferences: card.state.value.preferences,
+      due: [doses.first],
+    );
+    await tester.pumpAndSettle();
+    expect(chosen, findsNothing);
+    expect(find.text('Zavřít dávku bez záznamu (Delete)'), findsOneWidget);
+  });
+
+  testWidgets('a replaced choice scrolls into view', (tester) async {
+    final due = List.generate(6, (index) => _event(title: 'Porada $index'));
+    final chosen = find.byIcon(Icons.radio_button_checked).hitTestable();
+    final card = _Card(due: due, maxHeight: 672);
+    await card.paint(tester, points: 18);
+    await _nativeFocus(tester, card, true);
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(chosen, findsOneWidget);
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      preferences: card.state.value.preferences,
+      due: due.sublist(0, 5),
+      focused: true,
+      maxHeight: 672,
+    );
+    await tester.pumpAndSettle();
+    expect(chosen, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(card.primary, [due.first]);
+  });
+
+  testWidgets('arrows keep the marker of a tall row in view', (tester) async {
+    final long = _event(
+      title:
+          'Čtvrtletní plánování s týmy designu, vývoje a podpory zákazníků: '
+          'stav, otevřená rozhodnutí a další kroky na příští čtvrtletí',
+    );
+    final card = _Card(due: [_event(), long], canUndo: true, maxHeight: 672);
+    await card.paint(tester, points: 18);
+    await _nativeFocus(tester, card, true);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(
+      find.byIcon(Icons.radio_button_checked).hitTestable(),
+      findsOneWidget,
+    );
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(card.primary, [long]);
   });
 
   testWidgets('preview is read only and due reminders take precedence', (
@@ -516,6 +609,7 @@ void main() {
       for (final kind in [
         'event',
         'several',
+        'doses',
         'dose',
         'birthday',
         'call',
@@ -537,6 +631,7 @@ void main() {
                 medication.first,
                 _event(title: 'Petr', birthday: true),
               ],
+              'doses' => _doses(),
               'dose' => [medication.first],
               'birthday' => [_event(title: 'Petr', birthday: true)],
               'call' => [medication.last],
@@ -563,12 +658,14 @@ void main() {
             440,
           );
           expect(card.surfaces.last.$1, isTrue);
-          if (kind == 'dose') {
-            expect(
-              find.text(language == 'cs' ? 'Vzato (Enter)' : 'Taken (Enter)'),
-              findsOneWidget,
-            );
-          }
+          final primary = switch ((kind, language)) {
+            ('dose', 'cs') => 'Vzato (Enter)',
+            ('dose', _) => 'Taken (Enter)',
+            ('doses', 'cs') => 'Dávka 07:00 vzata (Enter)',
+            ('doses', _) => '07:00 dose taken (Enter)',
+            _ => null,
+          };
+          if (primary != null) expect(find.text(primary), findsOneWidget);
           if (kind == 'birthday') {
             expect(find.text('Petr'), findsOneWidget);
             expect(find.textContaining('40'), findsOneWidget);

@@ -14,6 +14,7 @@ import '../core/reminders.dart';
 import '../l10n/app_localizations.dart';
 import '../platform/desktop.dart';
 import 'calendar_display.dart';
+import 'calendar_views.dart' show revealFocus;
 import 'event_editor.dart' show eventWriteError;
 import 'presentation.dart';
 
@@ -150,6 +151,8 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
   void _selectCurrent() {
     if (!state.due.any((reminder) => reminder.key == _selected)) {
       _selected = state.due.firstOrNull?.key;
+      // The list keeps its scroll offset.
+      if (_selected case final key?) _reveal(key);
     }
     final keys = {for (final reminder in state.due) reminder.key};
     _rows.removeWhere((key, _) => !keys.contains(key));
@@ -193,12 +196,14 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     final index = state.due.indexWhere((reminder) => reminder.key == _selected);
     final reminder = state.due[(index + step) % state.due.length];
     setState(() => _selected = reminder.key);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_rows[reminder.key]?.currentContext case final row? when mounted) {
-        Scrollable.ensureVisible(row, alignment: 0.5);
-      }
-    });
+    _reveal(reminder.key);
   }
+
+  void _reveal(String key) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (_rows[key]?.currentContext case final row? when mounted) {
+      revealFocus(row);
+    }
+  });
 
   Map<ShortcutActivator, VoidCallback> get _shortcuts => {
     for (final key in [
@@ -250,32 +255,54 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     }),
   };
 
-  Widget _row(Reminder reminder, int count) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-    child: Semantics(
-      selected: reminder.key == _selected,
-      child: InkWell(
-        canRequestFocus: false,
-        onTap: _preview ? null : () => setState(() => _selected = reminder.key),
-        child: FocusOutline(
-          key: _rows.putIfAbsent(reminder.key, GlobalKey.new),
-          enabled:
-              count > 1 && reminder.key == _selected ||
-              state.focused && _focus.hasPrimaryFocus && count == 1,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: _ReminderDetails(reminder: reminder, state: state),
+  Widget _row(Reminder reminder, int count) {
+    final selected = reminder.key == _selected;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Semantics(
+        selected: selected,
+        child: InkWell(
+          canRequestFocus: false,
+          onTap: _preview
+              ? null
+              : () => setState(() => _selected = reminder.key),
+          child: FocusOutline(
+            key: _rows.putIfAbsent(reminder.key, GlobalKey.new),
+            enabled:
+                count > 1 && selected ||
+                state.focused && _focus.hasPrimaryFocus && count == 1,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: _ReminderDetails(
+                reminder: reminder,
+                state: state,
+                leading: count > 1
+                    ? Icon(
+                        selected
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        size: 22,
+                        color: ink,
+                      )
+                    : null,
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _content(BuildContext context) {
     final l = AppLocalizations.of(context);
     final current = _current;
     final items = _preview ? [state.preview!] : state.due;
     final enabled = !state.busy;
+    // Doses of one plan differ only by time, so a list names the chosen one.
+    final doseTime = current != null && current.isDose && items.length > 1
+        ? Dates(context)
+              .time(tz.TZDateTime.from(current.event.start, state.zone))
+        : null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -296,7 +323,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                 ),
                 if (items.length > 1)
                   Text(
-                    withKeys(l.reminderChoose, '↑ ↓'),
+                    l.reminderChooseHint,
                     style: const TextStyle(fontSize: 12),
                   ),
               ],
@@ -343,7 +370,11 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                   onPressed: enabled ? () => _act(widget.app.onPrimary) : null,
                   child: Text(
                     withKeys(
-                      current.isDose ? l.medicationTaken : l.done,
+                      doseTime != null
+                          ? l.reminderDoseTaken(doseTime)
+                          : current.isDose
+                          ? l.medicationTaken
+                          : l.done,
                       'Enter',
                     ),
                   ),
@@ -354,7 +385,14 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                     onPressed: enabled
                         ? () => _act(widget.app.onDismiss)
                         : null,
-                    child: Text(withKeys(l.reminderDismissDose, 'Delete')),
+                    child: Text(
+                      withKeys(
+                        doseTime != null
+                            ? l.reminderDismissDoseAt(doseTime)
+                            : l.reminderDismissDose,
+                        'Delete',
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -485,10 +523,15 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
 }
 
 class _ReminderDetails extends StatelessWidget {
-  const _ReminderDetails({required this.reminder, required this.state});
+  const _ReminderDetails({
+    required this.reminder,
+    required this.state,
+    this.leading,
+  });
 
   final Reminder reminder;
   final ReminderCardState state;
+  final Widget? leading;
 
   @override
   Widget build(BuildContext context) {
@@ -522,6 +565,10 @@ class _ReminderDetails extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (leading case final leading?) ...[
+              leading,
+              const SizedBox(width: 8),
+            ],
             CalendarMarker(event.calendar),
             const SizedBox(width: 10),
             Expanded(
