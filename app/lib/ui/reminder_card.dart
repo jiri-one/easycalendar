@@ -28,6 +28,7 @@ class ReminderCardState {
     this.busy = false,
     this.error,
     this.focused = false,
+    this.maxHeight = 1048,
   });
 
   final DateTime now;
@@ -39,6 +40,7 @@ class ReminderCardState {
   final bool busy;
   final Object? error;
   final bool focused;
+  final int maxHeight;
 
   bool get visible => due.isNotEmpty || preview != null || canUndo;
 }
@@ -248,6 +250,27 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     }),
   };
 
+  Widget _row(Reminder reminder, int count) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+    child: Semantics(
+      selected: reminder.key == _selected,
+      child: InkWell(
+        canRequestFocus: false,
+        onTap: _preview ? null : () => setState(() => _selected = reminder.key),
+        child: FocusOutline(
+          key: _rows.putIfAbsent(reminder.key, GlobalKey.new),
+          enabled:
+              count > 1 && reminder.key == _selected ||
+              state.focused && _focus.hasPrimaryFocus && count == 1,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: _ReminderDetails(reminder: reminder, state: state),
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _content(BuildContext context) {
     final l = AppLocalizations.of(context);
     final current = _current;
@@ -281,37 +304,14 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
           ),
           Flexible(
             child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  for (final reminder in items)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                      child: Semantics(
-                        selected: reminder.key == _selected,
-                        child: InkWell(
-                          canRequestFocus: false,
-                          onTap: _preview
-                              ? null
-                              : () => setState(() => _selected = reminder.key),
-                          child: FocusOutline(
-                            key: _rows.putIfAbsent(reminder.key, GlobalKey.new),
-                            enabled:
-                                items.length > 1 && reminder.key == _selected ||
-                                state.focused &&
-                                    _focus.hasPrimaryFocus &&
-                                    items.length == 1,
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: _ReminderDetails(
-                                reminder: reminder,
-                                state: state,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+              // Keeps row ink inside the scroll viewport.
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    for (final reminder in items) _row(reminder, items.length),
+                  ],
+                ),
               ),
             ),
           ),
@@ -442,11 +442,6 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
       _report(false, 1);
       return const SizedBox.shrink();
     }
-    final display = View.of(context).display;
-    final maxHeight = math.max(
-      240.0,
-      display.size.height / display.devicePixelRatio - 48,
-    );
     return Align(
       alignment: Alignment.topLeft,
       child: OverflowBox(
@@ -455,33 +450,29 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
         maxWidth: 440,
         minHeight: 0,
         // Window height is the previous measurement, so it cannot constrain this one.
-        maxHeight: maxHeight,
+        // Flutter's GTK display is logical-sized and goes stale after a monitor reconnects.
+        maxHeight: state.maxHeight.toDouble(),
         child: _MeasureReminder(
           onHeight: (height) => _report(true, height),
           child: RepaintBoundary(
             key: const Key('reminder-surface'),
             child: Material(
               color: Colors.white,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: ink, width: 2),
-                ),
-                child: ExcludeFocus(
-                  excluding: !state.focused,
-                  child: CallbackShortcuts(
-                    bindings: _shortcuts,
-                    child: Focus(
-                      focusNode: _focus,
-                      onKeyEvent: (_, event) =>
-                          event is KeyRepeatEvent &&
-                              event.logicalKey != LogicalKeyboardKey.arrowUp &&
-                              event.logicalKey !=
-                                  LogicalKeyboardKey.arrowDown &&
-                              event.logicalKey != LogicalKeyboardKey.tab
-                          ? KeyEventResult.handled
-                          : KeyEventResult.ignored,
-                      child: _content(context),
-                    ),
+              shape: Border.all(color: ink, width: 2),
+              child: ExcludeFocus(
+                excluding: !state.focused,
+                child: CallbackShortcuts(
+                  bindings: _shortcuts,
+                  child: Focus(
+                    focusNode: _focus,
+                    onKeyEvent: (_, event) =>
+                        event is KeyRepeatEvent &&
+                            event.logicalKey != LogicalKeyboardKey.arrowUp &&
+                            event.logicalKey != LogicalKeyboardKey.arrowDown &&
+                            event.logicalKey != LogicalKeyboardKey.tab
+                        ? KeyEventResult.handled
+                        : KeyEventResult.ignored,
+                    child: _content(context),
                   ),
                 ),
               ),

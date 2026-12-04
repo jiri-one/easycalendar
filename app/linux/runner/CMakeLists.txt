@@ -17,7 +17,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
 option(EASYCALENDAR_LAYER_SHELL "Use gtk-layer-shell when available" ON)
 if(EASYCALENDAR_LAYER_SHELL)
-  pkg_check_modules(LAYER_SHELL QUIET IMPORTED_TARGET gtk-layer-shell-0>=0.9)
+  pkg_check_modules(LAYER_SHELL QUIET IMPORTED_TARGET gtk-layer-shell-0>=0.10.1)
   if(LAYER_SHELL_FOUND)
     target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::LAYER_SHELL)
     target_compile_definitions(${BINARY_NAME} PRIVATE HAVE_GTK_LAYER_SHELL)

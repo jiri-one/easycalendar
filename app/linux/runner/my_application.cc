@@ -378,9 +378,11 @@ static void reminder_method_call(FlMethodChannel*, FlMethodCall* call,
   auto* self = MY_APPLICATION(gtk_window_get_application(window));
   const gchar* method = fl_method_call_get_name(call);
   FlValue* args = fl_method_call_get_args(call);
+  g_autoptr(FlValue) result = nullptr;
   if (g_str_equal(method, "ready")) {
     self->reminder_ready = true;
     flush_reminder_commands(self);
+    result = fl_value_new_int(reminder_surface_limit(window));
   } else if (g_str_equal(method, "setSurface")) {
     FlValue* visible = fl_value_get_type(args) == FL_VALUE_TYPE_MAP
         ? fl_value_lookup_string(args, "visible") : nullptr;
@@ -414,7 +416,7 @@ static void reminder_method_call(FlMethodChannel*, FlMethodCall* call,
     fl_method_call_respond_not_implemented(call, nullptr);
     return;
   }
-  fl_method_call_respond_success(call, nullptr, nullptr);
+  fl_method_call_respond_success(call, result, nullptr);
 }
 
 static gboolean reminder_delete(GtkWidget*, GdkEvent*, gpointer) {
@@ -431,6 +433,14 @@ static gboolean reminder_focus_event(GtkWidget* widget, GdkEventFocus* event,
                                     nullptr, nullptr);
   }
   return FALSE;
+}
+
+static void reminder_limit_changed(GtkWindow* window, gint limit) {
+  auto* channel = FL_METHOD_CHANNEL(
+      g_object_get_data(G_OBJECT(window), "reminder-channel"));
+  g_autoptr(FlValue) value = fl_value_new_int(limit);
+  fl_method_channel_invoke_method(channel, "surfaceLimit", value, nullptr,
+                                  nullptr, nullptr);
 }
 
 static void my_application_activate(GApplication* application) {
@@ -453,7 +463,7 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_title(window, "EasyCalendar");
   gtk_window_set_icon_name(window, APPLICATION_ID);
   if (self->reminders) {
-    reminder_surface_initialize(window);
+    reminder_surface_initialize(window, reminder_limit_changed);
     g_signal_connect(window, "delete-event", G_CALLBACK(reminder_delete), nullptr);
   } else {
     g_object_set_data_full(G_OBJECT(window), "pending-calendar-files",
@@ -467,6 +477,10 @@ static void my_application_activate(GApplication* application) {
   gchar* reminder_args[] = {const_cast<gchar*>("--reminders"), nullptr};
   if (self->reminders) {
     fl_dart_project_set_dart_entrypoint_arguments(project, reminder_args);
+  }
+  // The software renderer draws text only through Skia.
+  if (g_strcmp0(g_getenv("FLUTTER_LINUX_RENDERER"), "software") == 0) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
   }
   FlView* view = fl_view_new(project);
   const GdkRGBA background{1, 1, 1, 1};

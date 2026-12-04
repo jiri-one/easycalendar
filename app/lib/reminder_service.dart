@@ -115,6 +115,7 @@ class _ReminderService {
   Object? _error;
   Duration? _focusUntil;
   bool _surfaceVisible = false;
+  late var _maxHeight = state.value.maxHeight;
   bool _nativeFocus = false;
   bool _lookingForPreview = false;
   bool _ticking = false;
@@ -140,6 +141,8 @@ class _ReminderService {
         case 'viewFocus':
           _nativeFocus = call.arguments == true;
           _publish();
+        case 'surfaceLimit':
+          _setLimit(call.arguments as int?);
         case 'quit':
           _quitRequested = true;
           _maybeStop();
@@ -152,7 +155,7 @@ class _ReminderService {
     _timer = Timer.periodic(reminderTick, (_) => unawaited(_tick()));
     _periodicRefresh = Timer.periodic(_refreshInterval, (_) => sync());
     _armSyncRetries();
-    await reminderChannel.invokeMethod<void>('ready');
+    _setLimit(await reminderChannel.invokeMethod<int>('ready'));
     sync();
   }
 
@@ -404,13 +407,14 @@ class _ReminderService {
       busy: _busy,
       error: _error,
       focused: _nativeFocus,
+      maxHeight: _maxHeight,
     );
     if (previous.visible ||
         next.visible ||
         previous.preferences != next.preferences) {
       state.value = next;
     }
-    if (!previous.visible && next.visible && !_surfaceVisible) {
+    if (previous.visible != next.visible) {
       // GTK suspends normal frames while the card is unmapped.
       WidgetsBinding.instance.scheduleWarmUpFrame();
     }
@@ -427,14 +431,9 @@ class _ReminderService {
           'height': height,
         });
         _surfaceVisible = visible;
-        if (!visible) {
-          if (_nativeFocus) {
-            _nativeFocus = false;
-            _publish();
-          }
-          if (state.value.visible) {
-            WidgetsBinding.instance.scheduleWarmUpFrame();
-          }
+        if (!visible && _nativeFocus) {
+          _nativeFocus = false;
+          _publish();
         }
         if (visible && _focusPending && !_closing) {
           _focusUntil = null;
@@ -443,6 +442,13 @@ class _ReminderService {
         _maybeStop();
       }),
     );
+  }
+
+  void _setLimit(int? limit) {
+    // The runner reports 0 until it knows a monitor.
+    if (limit == null || limit <= 0 || limit == _maxHeight) return;
+    _maxHeight = limit;
+    _publish();
   }
 
   Future<void> focus() async {

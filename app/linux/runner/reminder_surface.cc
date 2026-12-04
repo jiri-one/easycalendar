@@ -13,7 +13,11 @@ constexpr int kMargin = 16;
 
 struct Surface {
   bool layer;
+  bool shown;
+  guint retry;
   gint64 height;
+  gint limit;
+  ReminderLimitChanged limit_changed;
 };
 
 Surface* surface(GtkWindow* window) {
@@ -36,9 +40,34 @@ GdkMonitor* fallback_monitor(GtkWindow* window) {
   return primary != nullptr ? primary : gdk_display_get_monitor(display, 0);
 }
 
+gint monitor_limit(GtkWindow* window) {
+  auto* display = gtk_widget_get_display(GTK_WIDGET(window));
+  gint limit = 0;
+  for (gint i = 0; i < gdk_display_get_n_monitors(display); ++i) {
+    GdkRectangle area;
+    gdk_monitor_get_workarea(gdk_display_get_monitor(display, i), &area);
+    const gint height = area.height - 2 * kMargin;
+    if (height > 0 && (limit == 0 || height < limit)) limit = height;
+  }
+  return limit;
+}
+
+void publish_limit(GtkWindow* window) {
+  auto* state = surface(window);
+  const gint limit = monitor_limit(window);
+  if (limit <= 0 || limit == state->limit) return;
+  state->limit = limit;
+  state->limit_changed(window, limit);
+}
+
 void resize_surface(GtkWindow* window) {
   auto* state = surface(window);
   auto* widget = GTK_WIDGET(window);
+  const auto height = static_cast<gint>(
+      CLAMP(state->height, 1, state->limit > 0 ? state->limit : G_MAXINT));
+  gtk_widget_set_size_request(widget, kWidth, height);
+  gtk_window_resize(window, 1, 1);
+  if (state->layer) return;
   GdkMonitor* monitor = nullptr;
   if (gtk_widget_get_mapped(widget)) {
     monitor = gdk_display_get_monitor_at_window(
@@ -47,14 +76,8 @@ void resize_surface(GtkWindow* window) {
   if (monitor == nullptr) monitor = fallback_monitor(window);
   GdkRectangle area{0, 0, 1920, 1080};
   if (monitor != nullptr) gdk_monitor_get_workarea(monitor, &area);
-  const auto height = static_cast<gint>(std::max<gint64>(1,
-      std::min<gint64>(state->height, std::max(1, area.height - 2 * kMargin))));
-  gtk_widget_set_size_request(widget, kWidth, height);
-  gtk_window_resize(window, 1, 1);
-  if (!state->layer) {
-    gtk_window_move(window, area.x + std::max(0, area.width - kWidth - kMargin),
-                    area.y + kMargin);
-  }
+  gtk_window_move(window, area.x + std::max(0, area.width - kWidth - kMargin),
+                  area.y + kMargin);
 }
 
 void release_keyboard(GtkWindow* window) {
@@ -71,17 +94,60 @@ gboolean focus_out(GtkWidget* window, GdkEventFocus*, gpointer) {
   return FALSE;
 }
 
+void map_card(GtkWindow* window) {
+  auto* widget = GTK_WIDGET(window);
+  if (!surface(window)->shown || gtk_widget_get_mapped(widget) ||
+      gdk_display_get_n_monitors(gtk_widget_get_display(widget)) == 0) {
+    return;
+  }
+  // A window that gtk-layer-shell unmapped is still visible to GTK, so only a
+  // fresh show maps it again.
+  gtk_widget_hide(widget);
+  gtk_widget_show(widget);
+}
+
+void refresh(GtkWindow* window) {
+  publish_limit(window);
+  resize_surface(window);
+  map_card(window);
+}
+
+gboolean retry_map(gpointer data) {
+  auto* window = GTK_WINDOW(data);
+  surface(window)->retry = 0;
+  map_card(window);
+  return G_SOURCE_REMOVE;
+}
+
 gboolean mapped(GtkWidget* window, GdkEvent*, gpointer) {
-  resize_surface(GTK_WINDOW(window));
-  gtk_widget_queue_draw(window);
+  // gtk-layer-shell shows a closed window again when outputs change, even if
+  // the service has hidden it since.
+  if (!surface(GTK_WINDOW(window))->shown) {
+    gtk_widget_hide(window);
+  } else {
+    resize_surface(GTK_WINDOW(window));
+  }
   return FALSE;
 }
 
+void unmapped(GtkWidget* window, gpointer) {
+  auto* state = surface(GTK_WINDOW(window));
+  // gtk-layer-shell unmaps a window for good when its first configure
+  // roundtrip takes over a second, as it can while niri reconnects outputs.
+  if (state->shown && state->retry == 0) {
+    state->retry = g_timeout_add_seconds_full(
+        G_PRIORITY_DEFAULT, 2, retry_map, g_object_ref(window), g_object_unref);
+  }
 }
 
-void reminder_surface_initialize(GtkWindow* window) {
+}
+
+void reminder_surface_initialize(GtkWindow* window,
+                                 ReminderLimitChanged limit_changed) {
   auto* state = g_new0(Surface, 1);
   state->height = 1;
+  state->limit = monitor_limit(window);
+  state->limit_changed = limit_changed;
   g_object_set_data_full(G_OBJECT(window), "reminder-surface", state, g_free);
   gtk_window_set_decorated(window, FALSE);
   gtk_window_set_resizable(window, FALSE);
@@ -104,24 +170,34 @@ void reminder_surface_initialize(GtkWindow* window) {
     gtk_layer_set_monitor(window, nullptr);
   }
 #endif
-  if (!state->layer) gtk_window_set_keep_above(window, TRUE);
+  if (state->layer) {
+    g_signal_connect(window, "unmap", G_CALLBACK(unmapped), nullptr);
+  } else {
+    gtk_window_set_keep_above(window, TRUE);
+  }
   gtk_widget_set_size_request(GTK_WIDGET(window), kWidth, 1);
   g_signal_connect(window, "focus-out-event", G_CALLBACK(focus_out), nullptr);
   g_signal_connect(window, "map-event", G_CALLBACK(mapped), nullptr);
+  g_signal_connect_object(gtk_widget_get_screen(GTK_WIDGET(window)),
+                          "monitors-changed", G_CALLBACK(refresh), window,
+                          G_CONNECT_SWAPPED);
 }
 
 void reminder_surface_update(GtkWindow* window, bool visible, gint64 height) {
+  auto* state = surface(window);
+  state->shown = visible;
   if (!visible) {
     release_keyboard(window);
     gtk_widget_hide(GTK_WIDGET(window));
     return;
   }
-  surface(window)->height = height;
-  resize_surface(window);
-  gtk_widget_show(GTK_WIDGET(window));
-  gtk_widget_queue_draw(GTK_WIDGET(window));
-  auto* child = gtk_bin_get_child(GTK_BIN(window));
-  if (child != nullptr) gtk_widget_queue_draw(child);
+  state->height = height;
+  // X11 can reserve panel space without a monitor change.
+  refresh(window);
+}
+
+gint reminder_surface_limit(GtkWindow* window) {
+  return surface(window)->limit;
 }
 
 void reminder_surface_focus(GtkWindow* window) {

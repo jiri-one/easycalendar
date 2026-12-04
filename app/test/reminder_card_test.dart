@@ -93,6 +93,7 @@ class _Card {
     String language = 'cs',
     bool busy = false,
     Object? error,
+    int maxHeight = 1048,
   }) : state = ValueNotifier(
          ReminderCardState(
            now: _now,
@@ -103,6 +104,7 @@ class _Card {
            canUndo: canUndo,
            busy: busy,
            error: error,
+           maxHeight: maxHeight,
          ),
        );
 
@@ -117,10 +119,8 @@ class _Card {
   Future<void> paint(WidgetTester tester, {double points = 12}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(440, 1152);
-    tester.view.display.size = const Size(1600, 1200);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.display.resetSize);
     addTearDown(tester.platformDispatcher.resetFocusedViewTestValues);
     addTearDown(state.dispose);
     await tester.pumpWidget(
@@ -164,6 +164,7 @@ Future<void> _nativeFocus(WidgetTester tester, _Card card, bool focused) async {
     busy: current.busy,
     error: current.error,
     focused: focused,
+    maxHeight: current.maxHeight,
   );
   await tester.pumpAndSettle();
 }
@@ -179,20 +180,30 @@ Future<void> _press(
   await tester.pumpAndSettle();
 }
 
+Future<Uint8List> _capture(
+  WidgetTester tester, [
+  ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
+]) async {
+  final bytes = await tester.runAsync(() async {
+    final image = await tester
+        .renderObject<RenderRepaintBoundary>(
+          find.byKey(const Key('reminder-surface')),
+        )
+        .toImage();
+    final data = await image.toByteData(format: format);
+    image.dispose();
+    return data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  });
+  return bytes!;
+}
+
 Future<void> _shot(WidgetTester tester, String name) async {
   if (_shots.isEmpty) return;
+  final png = await _capture(tester, ui.ImageByteFormat.png);
   await tester.runAsync(() async {
-    final render = tester.renderObject<RenderRepaintBoundary>(
-      find.byKey(const Key('reminder-surface')),
-    );
-    final image = await render.toImage();
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     final file = File('$_shots/$name.png');
     await file.parent.create(recursive: true);
-    await file.writeAsBytes(
-      bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
-    );
-    image.dispose();
+    await file.writeAsBytes(png);
   });
 }
 
@@ -340,9 +351,8 @@ void main() {
       8,
       (index) => _event(title: 'Porada $index'),
     );
-    final card = _Card(due: reminders);
+    final card = _Card(due: reminders, maxHeight: 672);
     await card.paint(tester, points: 18);
-    tester.view.display.size = const Size(1000, 720);
     tester.view.physicalSize = const Size(440, 672);
     await tester.pumpAndSettle();
     await _nativeFocus(tester, card, true);
@@ -352,6 +362,44 @@ void main() {
     }
     expect(card.primary, reminders);
     expect(card.surfaces.last, (true, 672));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hovering a clipped row leaves the actions unpainted', (
+    tester,
+  ) async {
+    final card = _Card(
+      due: List.generate(4, (index) => _event(title: 'Porada $index')),
+      maxHeight: 470,
+    );
+    await card.paint(tester);
+    final surface = tester.getRect(find.byKey(const Key('reminder-surface')));
+    final below =
+        (tester.getRect(find.byType(SingleChildScrollView)).bottom -
+                surface.top)
+            .ceil();
+    Future<List<int>> actions() async =>
+        (await _capture(tester)).sublist(below * surface.width.toInt() * 4);
+
+    final idle = await actions();
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset(20, surface.top + below - 3));
+    addTearDown(mouse.removePointer);
+    await tester.pumpAndSettle();
+    expect(await actions(), idle);
+  });
+
+  testWidgets('display metrics do not shrink the card', (tester) async {
+    final card = _Card(due: [_medication().first], maxHeight: 868);
+    await card.paint(tester, points: 18);
+    final natural = card.surfaces.last.$2;
+    // GTK reports a 3200×1800 monitor at scale 2 as 1600×900.
+    tester.view.devicePixelRatio = 2;
+    tester.view.display.size = const Size(1600, 900);
+    addTearDown(tester.view.display.resetSize);
+    await tester.pumpAndSettle();
+    expect(natural, greaterThan(900 / 2 - 48));
+    expect(card.surfaces.last, (true, natural));
     expect(tester.takeException(), isNull);
   });
 

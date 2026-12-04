@@ -43,6 +43,11 @@ int main(int argc, char** argv) {
     }
   }
   argv[count] = nullptr;
+  if (reminders) {
+    // Flutter's Wayland GL renderer leaves a re-shown window blank and can
+    // deadlock on resize; the small card is cheap to draw in software.
+    g_setenv("FLUTTER_LINUX_RENDERER", "software", TRUE);
+  }
   close_release_leases(true);
   g_autoptr(MyApplication) app = my_application_new(reminders);
   const int result = g_application_run(G_APPLICATION(app), count, argv);
@@ -50,7 +55,7 @@ int main(int argc, char** argv) {
   g_clear_object(&app);
   close_release_leases(false);
   if (!reminders) return result;
-  // Driver teardown can race Flutter's GL worker during an early quit.
+  // EGL driver teardown can race Flutter's threads during an early quit.
   if (!restart) _exit(result);
 
   g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
