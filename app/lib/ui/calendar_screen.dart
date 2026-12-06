@@ -80,6 +80,14 @@ class _Window {
 Duration _halfHourOf(DateTime time) =>
     Duration(minutes: (time.hour * 60 + time.minute) ~/ 30 * 30);
 
+bool _plainPress(KeyEvent event) {
+  final keyboard = HardwareKeyboard.instance;
+  return event is! KeyUpEvent &&
+      !keyboard.isControlPressed &&
+      !keyboard.isAltPressed &&
+      !keyboard.isMetaPressed;
+}
+
 const _headerGap = 12.0;
 const _headerLabelPadding = EdgeInsets.symmetric(horizontal: 12);
 const _viewKeys = [
@@ -226,9 +234,12 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _agenda = GlobalKey<AgendaViewState>();
   final _month = GlobalKey<MonthViewState>();
   final _week = GlobalKey<WeekViewState>();
+  // The month keeps its cursor when the window crosses the docked width.
+  final _miniMonth = GlobalKey();
   final _calendarFocus = FocusNode(debugLabel: 'calendar');
   final _eventFocus = FocusNode(debugLabel: 'event');
   final _sidebarFocus = FocusNode(debugLabel: 'sidebar');
+  final _miniFocus = FocusNode(debugLabel: 'mini month');
   final _sidebarRows = <Uri, FocusNode>{};
   Uri? _lastSidebarCalendar;
   final _medicationRecoveryFocus = FocusNode();
@@ -268,6 +279,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     _calendarFocus.dispose();
     _eventFocus.dispose();
     _sidebarFocus.dispose();
+    _miniFocus.dispose();
     for (final node in _sidebarRows.values) {
       node.dispose();
     }
@@ -298,16 +310,23 @@ class CalendarScreenState extends State<CalendarScreen> {
     _syncFocus(calendar: pick);
   }
 
-  void _pick(DateTime date) => _select(date, pick: true);
+  // The week marks a picked day only by its half hour, the one Enter creates at.
+  void _pick(DateTime date) => _select(
+    date,
+    time: _view == CalendarView.week ? _slotOn(date) : null,
+    pick: true,
+  );
 
   void _goToToday() => _select(_today);
 
-  DateTime get _slot {
-    if (_selectedTime case final time? when dayOf(time) == _selected) {
-      return _selected.add(_halfHourOf(time));
+  DateTime get _slot => _slotOn(_selected);
+
+  DateTime _slotOn(DateTime day) {
+    if (_selectedTime case final time? when dayOf(time) == day) {
+      return day.add(_halfHourOf(time));
     }
-    return _selected.add(
-      _selected == _today ? _halfHourOf(_now) : const Duration(hours: 9),
+    return day.add(
+      day == _today ? _halfHourOf(_now) : const Duration(hours: 9),
     );
   }
 
@@ -414,7 +433,6 @@ class CalendarScreenState extends State<CalendarScreen> {
     () => FocusNode(debugLabel: 'sidebar calendar'),
   );
 
-  // A just-opened panel's row gets the focus only after its first frame, so the row reveals itself.
   void _sidebarRowFocused(Uri href) {
     _lastSidebarCalendar = href;
     if (_sidebarRows[href]?.context case final row?) revealFocus(row);
@@ -426,13 +444,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       return;
     }
     if (!_sidebarOpen(context)) _setSidebarOpen(true);
-    final calendars = _sidebarCalendars;
-    final target =
-        calendars
-            .where((calendar) => calendar.href == _lastSidebarCalendar)
-            .firstOrNull ??
-        calendars.firstOrNull;
-    (target == null ? _sidebarFocus : _sidebarRow(target.href)).requestFocus();
+    _miniFocus.requestFocus();
   }
 
   void _leaveSidebar({bool hide = false}) {
@@ -440,21 +452,37 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (hide || !_sidebarFits(context)) _setSidebarOpen(false);
   }
 
-  KeyEventResult _onSidebarKey(FocusNode panel, KeyEvent event) {
+  void _pickFromSidebar(DateTime day) {
+    _pick(day);
+    _leaveSidebar();
+  }
+
+  KeyEventResult _onSidebarKey(FocusNode _, KeyEvent event) {
+    if (!_plainPress(event)) return KeyEventResult.ignored;
+    final press = event is KeyDownEvent;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (press) _leaveSidebar();
+      return KeyEventResult.handled;
+    }
     final calendars = _sidebarCalendars.toList();
+    if (event.logicalKey == LogicalKeyboardKey.tab) {
+      if (!press) return KeyEventResult.handled;
+      final row = _miniFocus.hasPrimaryFocus
+          ? preferredCalendar(calendars, _lastSidebarCalendar)
+          : null;
+      (row == null ? _miniFocus : _sidebarRow(row.href)).requestFocus();
+      return KeyEventResult.handled;
+    }
     final index = calendars.indexWhere(
       (calendar) => _sidebarRows[calendar.href]?.hasPrimaryFocus ?? false,
     );
-    // The month's chevrons keep their own keys.
-    if (!_plainPress(event) || index < 0 && !panel.hasPrimaryFocus) {
-      return KeyEventResult.ignored;
-    }
+    // The month and its chevrons keep their own keys.
+    if (index < 0) return KeyEventResult.ignored;
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowUp:
       case LogicalKeyboardKey.arrowDown:
       case LogicalKeyboardKey.home:
       case LogicalKeyboardKey.end:
-        if (calendars.isEmpty) break;
         final next = switch (event.logicalKey) {
           LogicalKeyboardKey.home => 0,
           LogicalKeyboardKey.end => calendars.length - 1,
@@ -466,12 +494,9 @@ class CalendarScreenState extends State<CalendarScreen> {
       case LogicalKeyboardKey.space:
       case LogicalKeyboardKey.enter:
       case LogicalKeyboardKey.numpadEnter:
-        if (event is KeyDownEvent) return KeyEventResult.ignored;
-      case LogicalKeyboardKey.escape:
-        if (event is KeyDownEvent) _leaveSidebar();
+        if (press) return KeyEventResult.ignored;
       case LogicalKeyboardKey.arrowLeft:
       case LogicalKeyboardKey.arrowRight:
-      case LogicalKeyboardKey.tab:
         break;
       default:
         return KeyEventResult.ignored;
@@ -487,9 +512,7 @@ class CalendarScreenState extends State<CalendarScreen> {
 
   void _stepPeriod(int offset) {
     if (_view == CalendarView.month) {
-      final first = DateTime.utc(_selected.year, _selected.month + offset);
-      final days = DateTime.utc(first.year, first.month + 1, 0).day;
-      _select(shiftDays(first, math.min(_selected.day, days) - 1));
+      _select(shiftMonths(_selected, offset));
     } else if (_view == CalendarView.agenda && _agenda.currentState != null) {
       _agenda.currentState!.stepWeek(offset);
     } else {
@@ -606,14 +629,6 @@ class CalendarScreenState extends State<CalendarScreen> {
     final chip = _eventFocus.parent == null ? null : _eventFocus.context;
     if (chip != null) _eventFocus.requestFocus();
     return chip;
-  }
-
-  bool _plainPress(KeyEvent event) {
-    final keyboard = HardwareKeyboard.instance;
-    return event is! KeyUpEvent &&
-        !keyboard.isControlPressed &&
-        !keyboard.isAltPressed &&
-        !keyboard.isMetaPressed;
   }
 
   // A focused button keeps Enter for itself, so the calendar only takes it when it has the focus.
@@ -1877,7 +1892,8 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.settings, 'Ctrl+,'),
       (l.menu, 'F10'),
       (l.focusSidebar, 'F9'),
-      (l.sidebarNavigation, '↑ / ↓, Home / End, Space / Enter, Esc'),
+      (l.sidebarMonth, '← → ↑ ↓, Page Up / Page Down, Home, Space / Enter'),
+      (l.sidebarNavigation, 'Tab, ↑ / ↓, Home / End, Space / Enter, Esc'),
       if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
       (l.sync, 'F5 / Ctrl+R'),
       if (editing) (l.newEvent, 'Ctrl+N'),
@@ -2247,12 +2263,18 @@ class CalendarScreenState extends State<CalendarScreen> {
               skipTraversal: true,
               onKeyEvent: _onSidebarKey,
               child: _Sidebar(
-                selected: _selected,
-                markSelected: _picked == _selected,
-                today: _today,
+                month: _MiniMonth(
+                  key: _miniMonth,
+                  selected: _selected,
+                  markSelected: _picked == _selected,
+                  today: _today,
+                  navigation: _navigation,
+                  focusNode: _miniFocus,
+                  onSelect: _pick,
+                  onMonth: _select,
+                  onEnter: _pickFromSidebar,
+                ),
                 calendars: widget.calendars,
-                onSelect: _pick,
-                onMonth: _select,
                 onToggle: widget.toggleCalendar,
                 rowFocus: _sidebarRow,
                 onRowFocused: _sidebarRowFocused,
@@ -2867,34 +2889,233 @@ class _ViewSwitcher extends StatelessWidget {
   );
 }
 
-class _Sidebar extends StatelessWidget {
-  const _Sidebar({
+class _MiniMonth extends StatefulWidget {
+  const _MiniMonth({
+    super.key,
     required this.selected,
     required this.markSelected,
     required this.today,
-    required this.calendars,
+    required this.navigation,
+    required this.focusNode,
     required this.onSelect,
     required this.onMonth,
-    required this.onToggle,
-    required this.rowFocus,
-    required this.onRowFocused,
+    required this.onEnter,
   });
 
   final DateTime selected;
   final bool markSelected;
   final DateTime today;
-  final List<CalendarInfo> calendars;
+  final int navigation;
+  final FocusNode focusNode;
   final ValueChanged<DateTime> onSelect;
   final ValueChanged<DateTime> onMonth;
+  final ValueChanged<DateTime> onEnter;
+
+  @override
+  State<_MiniMonth> createState() => _MiniMonthState();
+}
+
+class _MiniMonthState extends State<_MiniMonth> {
+  // The main view follows the cursor only on Enter, so while browsing the e-ink refreshes just this month.
+  DateTime? _cursor;
+
+  DateTime get _shown => _cursor ?? widget.selected;
+
+  @override
+  void didUpdateWidget(_MiniMonth old) {
+    super.didUpdateWidget(old);
+    if (_cursor != null && widget.navigation != old.navigation) {
+      _cursor = widget.selected;
+    }
+  }
+
+  void _focusChanged(bool focused) {
+    final focus = FocusManager.instance;
+    // An inactive window parks the focus on the root scope and returns it later, so the cursor waits.
+    if (!focused && focus.primaryFocus == focus.rootScope) return;
+    setState(() => _cursor = focused ? _shown : null);
+    if (!focused) return;
+    // The title sits above the grid, so the panel scrolls back to its top.
+    Scrollable.maybeOf(context)?.position.jumpTo(0);
+    _reveal(_shown);
+  }
+
+  // A short window or a sync banner can push the cursor's week out of view.
+  // Every month has six equal rows, so the layout from before this rebuild still locates it.
+  void _reveal(DateTime day) {
+    final grid = widget.focusNode.context?.findRenderObject();
+    if (grid is! RenderBox || !grid.hasSize) return;
+    final week = day.difference(Dates(context).monthGridStart(day)).inDays ~/ 7;
+    final height = grid.size.height / 6;
+    grid.showOnScreen(
+      rect: Rect.fromLTWH(0, week * height, grid.size.width, height),
+    );
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (!_plainPress(event)) return KeyEventResult.ignored;
+    final cursor = _shown;
+    final moved = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => shiftDays(cursor, -1),
+      LogicalKeyboardKey.arrowRight => shiftDays(cursor, 1),
+      LogicalKeyboardKey.arrowUp => shiftDays(cursor, -7),
+      LogicalKeyboardKey.arrowDown => shiftDays(cursor, 7),
+      LogicalKeyboardKey.pageUp => shiftMonths(cursor, -1),
+      LogicalKeyboardKey.pageDown => shiftMonths(cursor, 1),
+      LogicalKeyboardKey.home => widget.today,
+      _ => null,
+    };
+    if (moved != null) {
+      setState(() => _cursor = moved);
+      _reveal(moved);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey
+        case LogicalKeyboardKey.enter ||
+            LogicalKeyboardKey.numpadEnter ||
+            LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) widget.onEnter(cursor);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dates = Dates(context);
+    final l = dates.l10n;
+    final shown = _shown;
+    final first = dates.monthGridStart(shown);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                dates.capitalized(dates.monthYear(shown)),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            IconButton(
+              tooltip: l.previous,
+              onPressed: () =>
+                  widget.onMonth(DateTime.utc(shown.year, shown.month - 1)),
+              icon: const Icon(Icons.chevron_left, size: 17),
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              tooltip: l.next,
+              onPressed: () =>
+                  widget.onMonth(DateTime.utc(shown.year, shown.month + 1)),
+              icon: const Icon(Icons.chevron_right, size: 17),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        Row(
+          children: [
+            if (dates.weekNumbers) const Spacer(),
+            for (var i = 0; i < 7; i++)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    dates.weekday(shiftDays(first, i)),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: secondaryInk,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Focus(
+          focusNode: widget.focusNode,
+          descendantsAreTraversable: false,
+          onFocusChange: _focusChanged,
+          onKeyEvent: _onKey,
+          child: Column(
+            children: [
+              for (var row = 0; row < 6; row++)
+                Row(
+                  children: [
+                    if (dates.weekNumbers)
+                      Expanded(
+                        child: WeekNumber(
+                          dates.weekNumber(shiftDays(first, row * 7)),
+                        ),
+                      ),
+                    for (var column = 0; column < 7; column++)
+                      Expanded(
+                        child: _miniDay(
+                          context,
+                          shiftDays(first, row * 7 + column),
+                          dates,
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _miniDay(BuildContext context, DateTime day, Dates dates) {
+    final current = day == widget.today;
+    final picked = widget.markSelected && day == widget.selected;
+    // Today is already filled with ink, so picking it draws a ring around it.
+    final ring = current && picked ? 3.0 : 0.0;
+    final button = DayNumberButton(
+      day,
+      label: dates.fullDay(day),
+      today: current,
+      marked: picked,
+      muted: day.month != _shown.month,
+      onPressed: () => widget.onSelect(day),
+      minimumSize: Size(0, scaledExtent(context, 29) - 2 * ring),
+      padding: EdgeInsets.zero,
+      fontSize: 13,
+    );
+    return FocusOutline(
+      enabled: day == _cursor,
+      child: ring == 0
+          ? button
+          : DecoratedBox(
+              key: const Key('mini-picked-today'),
+              decoration: BoxDecoration(
+                border: Border.all(color: ink),
+                borderRadius: BorderRadius.circular(4 + ring),
+              ),
+              child: Padding(padding: EdgeInsets.all(ring), child: button),
+            ),
+    );
+  }
+}
+
+class _Sidebar extends StatelessWidget {
+  const _Sidebar({
+    required this.month,
+    required this.calendars,
+    required this.onToggle,
+    required this.rowFocus,
+    required this.onRowFocused,
+  });
+
+  final Widget month;
+  final List<CalendarInfo> calendars;
   final void Function(Uri, bool) onToggle;
   final FocusNode Function(Uri) rowFocus;
   final ValueChanged<Uri> onRowFocused;
 
   @override
   Widget build(BuildContext context) {
-    final dates = Dates(context);
-    final l = dates.l10n;
-    final first = dates.monthGridStart(selected);
+    final l = Dates(context).l10n;
     return DecoratedBox(
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -2905,75 +3126,7 @@ class _Sidebar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    dates.capitalized(dates.monthYear(selected)),
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-                IconButton(
-                  tooltip: l.previous,
-                  onPressed: () =>
-                      onMonth(DateTime.utc(selected.year, selected.month - 1)),
-                  icon: const Icon(Icons.chevron_left, size: 17),
-                  visualDensity: VisualDensity.compact,
-                ),
-                IconButton(
-                  tooltip: l.next,
-                  onPressed: () =>
-                      onMonth(DateTime.utc(selected.year, selected.month + 1)),
-                  icon: const Icon(Icons.chevron_right, size: 17),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Row(
-              children: [
-                if (dates.weekNumbers) const Spacer(),
-                for (var i = 0; i < 7; i++)
-                  Expanded(
-                    child: Center(
-                      child: Text(
-                        dates.weekday(shiftDays(first, i)),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: secondaryInk,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            outsideTabOrder(
-              Column(
-                children: [
-                  for (var row = 0; row < 6; row++)
-                    Row(
-                      children: [
-                        if (dates.weekNumbers)
-                          Expanded(
-                            child: WeekNumber(
-                              dates.weekNumber(shiftDays(first, row * 7)),
-                            ),
-                          ),
-                        for (var column = 0; column < 7; column++)
-                          Expanded(
-                            child: _miniDay(
-                              context,
-                              shiftDays(first, row * 7 + column),
-                              dates,
-                            ),
-                          ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
+            month,
             const SizedBox(height: 13),
             const Divider(color: ink),
             const SizedBox(height: 10),
@@ -2996,33 +3149,6 @@ class _Sidebar extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _miniDay(BuildContext context, DateTime day, Dates dates) {
-    final current = day == today;
-    final picked = markSelected && day == selected;
-    // Today is already filled with ink, so picking it draws a ring around it.
-    final ring = current && picked ? 3.0 : 0.0;
-    final button = DayNumberButton(
-      day,
-      label: dates.fullDay(day),
-      today: current,
-      marked: picked,
-      muted: day.month != selected.month,
-      onPressed: () => onSelect(day),
-      minimumSize: Size(0, scaledExtent(context, 29) - 2 * ring),
-      padding: EdgeInsets.zero,
-      fontSize: 13,
-    );
-    if (ring == 0) return button;
-    return DecoratedBox(
-      key: const Key('mini-picked-today'),
-      decoration: BoxDecoration(
-        border: Border.all(color: ink),
-        borderRadius: BorderRadius.circular(4 + ring),
-      ),
-      child: Padding(padding: EdgeInsets.all(ring), child: button),
     );
   }
 

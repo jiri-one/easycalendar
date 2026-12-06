@@ -88,7 +88,8 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | F5, Ctrl+R | Sync |
 | F8, F10 | Manage calendars, main menu |
 | F9 | Go to the sidebar / hide it |
-| ↑ / ↓, Home / End, Space / Enter, Esc | In the sidebar: move, show or hide a calendar, back to the calendar (closes the sidebar overlay in narrow windows) |
+| ← → ↑ ↓, Page Up / Page Down, Home, Space / Enter | In the sidebar month: choose a day, previous or next month, today, go to the chosen day |
+| Tab, ↑ / ↓, Home / End, Space / Enter, Esc | In the sidebar: switch between the month and the calendars, move, show or hide a calendar, back to the calendar (going back closes the sidebar overlay in narrow windows) |
 | Ctrl+W, Ctrl+Q | Close the top dialog or the window; quit |
 
 The event editor asks before Esc, Ctrl+W or quitting discards its changes.

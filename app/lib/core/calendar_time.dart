@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar_zones.dart';
@@ -21,6 +23,12 @@ int daysInMonth(int year, int month) => DateTime.utc(year, month + 1, 0).day;
 
 DateTime shiftDays(DateTime day, int days) =>
     DateTime.utc(day.year, day.month, day.day + days);
+
+DateTime shiftMonths(DateTime day, int months) => DateTime.utc(
+  day.year,
+  day.month + months,
+  math.min(day.day, daysInMonth(day.year, day.month + months)),
+);
 
 DateTime weekOf(DateTime day, int firstWeekday) =>
     shiftDays(day, -((day.weekday - firstWeekday) % 7));

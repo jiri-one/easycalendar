@@ -504,6 +504,7 @@ void main() {
     Future<CalendarInfo> Function(String)? createCalendar,
     Future<void> Function(Uri, bool)? setCalendarVisibility,
     SyncStatus status = SyncStatus.done,
+    String? statusDetail,
     List<PendingMedicationWrite> pendingMedicationWrites = const [],
   }) {
     final snapshot = sample ?? _sample();
@@ -519,6 +520,7 @@ void main() {
       createCalendar: createCalendar,
       setCalendarVisibility: setCalendarVisibility,
       status: status,
+      statusDetail: statusDetail,
       pendingMedicationWrites: pendingMedicationWrites,
     );
   }
@@ -4607,6 +4609,7 @@ void main() {
     CalendarSnapshot? sample,
     void Function(Uri, bool)? toggle,
     VoidCallback? sync,
+    String? statusDetail,
   }) async {
     await _size(tester, size);
     await _paint(
@@ -4617,6 +4620,7 @@ void main() {
         now: DateTime.utc(2026, 11, 30, 13, 30),
         toggle: toggle,
         sync: sync,
+        statusDetail: statusDetail,
       ),
       locale: const Locale('en'),
       desktop: feedbackDesktop,
@@ -4663,7 +4667,219 @@ void main() {
       expect(outline.enabled, isTrue);
     }
 
-    testWidgets('F9 enters an open panel, hides it, and remembers the row', (
+    Finder inSidebar(Finder finder) =>
+        find.descendant(of: sidebar, matching: finder);
+    final sidebarRing = inSidebar(
+      find.byWidgetPredicate(
+        (widget) => widget is FocusOutline && widget.enabled,
+      ),
+    );
+
+    void expectMonthFocus(String day, String month) {
+      expect(focusLabel(), 'mini month');
+      expect(sidebarRing, findsOneWidget);
+      expect(
+        find.descendant(of: sidebarRing, matching: find.text(day)),
+        findsOneWidget,
+        reason: '$day $month',
+      );
+      expect(inSidebar(find.text(month)), findsOneWidget);
+    }
+
+    testWidgets('F9 focuses the month and Enter goes to its cursor', (
+      tester,
+    ) async {
+      await paintFeedback(tester, editing: canEdit, sample: snapshot);
+      await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('30', 'Listopad 2026');
+      for (final (key, day, month) in [
+        (LogicalKeyboardKey.arrowRight, '1', 'Prosinec 2026'),
+        (LogicalKeyboardKey.arrowDown, '8', 'Prosinec 2026'),
+        (LogicalKeyboardKey.arrowLeft, '7', 'Prosinec 2026'),
+        (LogicalKeyboardKey.arrowUp, '30', 'Listopad 2026'),
+        (LogicalKeyboardKey.pageDown, '30', 'Prosinec 2026'),
+        (LogicalKeyboardKey.pageDown, '30', 'Leden 2027'),
+        (LogicalKeyboardKey.pageDown, '28', 'Únor 2027'),
+        (LogicalKeyboardKey.pageUp, '28', 'Leden 2027'),
+        (LogicalKeyboardKey.home, '30', 'Listopad 2026'),
+        (LogicalKeyboardKey.end, '30', 'Listopad 2026'),
+      ]) {
+        await _press(tester, key);
+        expectMonthFocus(day, month);
+      }
+      expect(tester.widget<Text>(periodTitle).data, startsWith('Listopad'));
+      expect(markedMonthDays(tester), isEmpty);
+
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expectMonthFocus('8', 'Prosinec 2026');
+      await _shot(tester, 'sidebar-month-focus');
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(focusLabel(), 'calendar');
+      expect(sidebar, findsOneWidget);
+      expect(sidebarRing, findsNothing);
+      expect(tester.widget<Text>(periodTitle).data, startsWith('Prosinec'));
+      expect(markedMonthDays(tester), ['8']);
+      expect(find.byType(QuickAdd), findsNothing);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expect(markedMonthDays(tester), ['9']);
+
+      await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('9', 'Prosinec 2026');
+      await _press(tester, LogicalKeyboardKey.arrowLeft);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(focusLabel(), 'calendar');
+      expect(markedMonthDays(tester), ['8']);
+
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.pageUp);
+      expectMonthFocus('8', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(focusLabel(), 'calendar');
+      expect(tester.widget<Text>(periodTitle).data, startsWith('Prosinec'));
+      expect(markedMonthDays(tester), ['8']);
+      expect(inSidebar(find.text('Prosinec 2026')), findsOneWidget);
+    }, variant: linux);
+
+    testWidgets('Enter in the week shows the half hour it creates at', (
+      tester,
+    ) async {
+      await paintFeedback(tester, editing: canEdit, sample: snapshot);
+      await selectView(tester, LogicalKeyboardKey.digit2);
+      final quickAdd = find.byType(QuickAdd);
+      Future<void> expectSlot(DateTime start) async {
+        expect(focusLabel(), 'calendar');
+        final week = tester.widget<WeekView>(find.byType(WeekView));
+        expect(week.selection?.$1, start);
+        await _press(tester, LogicalKeyboardKey.enter);
+        expect(tester.widget<QuickAdd>(quickAdd).draft.times.start, start);
+        await _press(tester, LogicalKeyboardKey.escape);
+        expect(quickAdd, findsNothing);
+      }
+
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('30', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.enter);
+      await expectSlot(DateTime.utc(2026, 11, 30, 15));
+
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      await _press(tester, LogicalKeyboardKey.enter);
+      await expectSlot(DateTime.utc(2026, 12, 1, 9));
+    }, variant: linux);
+
+    testWidgets('Enter leaves the event cursor and the range behind', (
+      tester,
+    ) async {
+      await paintFeedback(tester, editing: canEdit, sample: snapshot);
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(focusedEvent(), 'Tankování');
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(focusLabel(), 'calendar');
+
+      await shiftPress(tester, LogicalKeyboardKey.arrowLeft);
+      await shiftPress(tester, LogicalKeyboardKey.arrowLeft);
+      expect(markedMonthDays(tester), unorderedEquals(['28', '29', '30']));
+      await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('28', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(markedMonthDays(tester), ['28']);
+    }, variant: linux);
+
+    testWidgets('the cursor stays in view in a short panel', (tester) async {
+      await paintFeedback(
+        tester,
+        sample: snapshot,
+        size: const Size(640, 480),
+        statusDetail:
+            'The server is unreachable or did not respond. '
+            'Check your connection and try again.',
+      );
+      void expectInView(String day, String month) {
+        expectMonthFocus(day, month);
+        final panel = tester.getRect(sidebar);
+        final ring = tester.getRect(sidebarRing);
+        expect(ring.top, greaterThanOrEqualTo(panel.top));
+        expect(ring.bottom, lessThanOrEqualTo(panel.bottom + 0.01));
+      }
+
+      await _press(tester, LogicalKeyboardKey.f9);
+      expectInView('30', 'Listopad 2026');
+      // A mouse wheel can scroll the cursor away while the month has focus.
+      tester
+          .state<ScrollableState>(inSidebar(find.byType(Scrollable)))
+          .position
+          .jumpTo(0);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.arrowLeft);
+      expectInView('29', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.pageUp);
+      expectInView('29', 'Říjen 2026');
+    }, variant: linux);
+
+    testWidgets('widening the window keeps the browsed day', (tester) async {
+      await paintFeedback(
+        tester,
+        editing: canEdit,
+        sample: snapshot,
+        size: const Size(640, 750),
+      );
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expectMonthFocus('1', 'Prosinec 2026');
+      tester.view.physicalSize = const Size(1440, 750);
+      await tester.pumpAndSettle();
+      expectMonthFocus('1', 'Prosinec 2026');
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expectMonthFocus('2', 'Prosinec 2026');
+    }, variant: linux);
+
+    testWidgets('the cursor waits while the window is inactive', (
+      tester,
+    ) async {
+      await paintFeedback(tester, editing: canEdit, sample: snapshot);
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.pageDown);
+      expectMonthFocus('30', 'Prosinec 2026');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(focusLabel(), isNot('mini month'));
+      expect(sidebarRing, findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expectMonthFocus('30', 'Prosinec 2026');
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(sidebarRing, findsNothing);
+      expect(inSidebar(find.text('Listopad 2026')), findsOneWidget);
+    }, variant: linux);
+
+    testWidgets('mouse chevrons and days keep working while the month has '
+        'focus', (tester) async {
+      await paintFeedback(tester, editing: canEdit, sample: snapshot);
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.pageDown);
+      expectMonthFocus('30', 'Prosinec 2026');
+      await tester.tap(
+        inSidebar(find.byIcon(Icons.chevron_right)),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expectMonthFocus('1', 'Leden 2027');
+      expect(tester.widget<Text>(periodTitle).data, startsWith('Leden'));
+
+      await tester.tap(
+        inSidebar(find.text('15')),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(focusLabel(), 'calendar');
+      expect(sidebarRing, findsNothing);
+      expect(markedMonthDays(tester), ['15']);
+    }, variant: linux);
+
+    testWidgets('Tab switches to the calendars, which remember their row', (
       tester,
     ) async {
       final prefs = ValueNotifier(const CalendarPreferences());
@@ -4682,10 +4898,14 @@ void main() {
 
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsOneWidget);
-      expectRowFocus(tester, personal);
+      expectMonthFocus('29', 'Listopad 2026');
       expect(saved, isEmpty);
+      await _press(tester, LogicalKeyboardKey.tab);
+      expectRowFocus(tester, personal);
       await _press(tester, LogicalKeyboardKey.arrowDown);
       expectRowFocus(tester, work);
+      await shiftPress(tester, LogicalKeyboardKey.tab);
+      expectMonthFocus('29', 'Listopad 2026');
 
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsNothing);
@@ -4697,6 +4917,8 @@ void main() {
 
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsOneWidget);
+      expectMonthFocus('29', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.tab);
       expectRowFocus(tester, work);
       await _press(tester, LogicalKeyboardKey.escape);
       expect(sidebar, findsOneWidget);
@@ -4723,6 +4945,8 @@ void main() {
       final day = markedMonthDays(tester);
 
       await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('30', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.tab);
       await _press(tester, LogicalKeyboardKey.arrowUp);
       expectRowFocus(tester, personal);
       await _press(tester, LogicalKeyboardKey.end);
@@ -4744,13 +4968,10 @@ void main() {
         LogicalKeyboardKey.arrowLeft,
         LogicalKeyboardKey.arrowRight,
         LogicalKeyboardKey.delete,
-        LogicalKeyboardKey.tab,
       ]) {
         await _press(tester, key);
         expectRowFocus(tester, personal);
       }
-      await shiftPress(tester, LogicalKeyboardKey.tab);
-      expectRowFocus(tester, personal);
       expect(markedMonthDays(tester), day);
       expect(find.byType(EventDetails), findsNothing);
       expect(find.byType(EventEditor), findsNothing);
@@ -4759,6 +4980,13 @@ void main() {
       await _press(tester, LogicalKeyboardKey.escape);
       expect(sidebar, findsOneWidget);
       expect(focusedEvent(), 'Tankování');
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      await _press(tester, LogicalKeyboardKey.delete);
+      expectMonthFocus('1', 'Prosinec 2026');
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(focusedEvent(), 'Tankování');
+      expect(markedMonthDays(tester), day);
       await _press(tester, LogicalKeyboardKey.f9);
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsNothing);
@@ -4785,6 +5013,8 @@ void main() {
         expect(focusedEvent(), 'Tankování');
 
         await _press(tester, LogicalKeyboardKey.f9);
+        expectMonthFocus('30', 'Listopad 2026');
+        await _press(tester, LogicalKeyboardKey.tab);
         expectRowFocus(tester, personal);
         await _press(tester, LogicalKeyboardKey.end);
         await _press(tester, LogicalKeyboardKey.escape);
@@ -4796,18 +5026,24 @@ void main() {
         expect(sidebar, findsOneWidget);
         expect(focusedEvent(), 'Tankování');
         await _press(tester, LogicalKeyboardKey.f9);
+        await _press(tester, LogicalKeyboardKey.tab);
         expectRowFocus(tester, family);
         await _press(tester, LogicalKeyboardKey.f9);
         expect(sidebar, findsNothing);
         expect(focusedEvent(), 'Tankování');
+
+        await _press(tester, LogicalKeyboardKey.f9);
+        await _press(tester, LogicalKeyboardKey.arrowLeft);
+        await _press(tester, LogicalKeyboardKey.enter);
+        expect(sidebar, findsNothing);
+        expect(focusLabel(), 'calendar');
+        expect(markedMonthDays(tester), ['29']);
         expect(saved, isEmpty);
       },
       variant: linux,
     );
 
-    testWidgets('global shortcuts work when a sidebar row has focus', (
-      tester,
-    ) async {
+    testWidgets('global shortcuts work from the sidebar', (tester) async {
       var synchronizations = 0;
       await paintFeedback(
         tester,
@@ -4821,15 +5057,31 @@ void main() {
       expect(synchronizations, 2);
       await selectView(tester, LogicalKeyboardKey.digit2);
       expect(find.byType(WeekView), findsOneWidget);
-      expectRowFocus(tester, personal);
+      expectMonthFocus('30', 'Listopad 2026');
+      await _press(
+        tester,
+        LogicalKeyboardKey.arrowRight,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expectMonthFocus('7', 'Prosinec 2026');
 
+      await _press(tester, LogicalKeyboardKey.tab);
+      expectRowFocus(tester, personal);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await shiftPress(tester, LogicalKeyboardKey.slash);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       expect(find.text('Go to the sidebar / hide it'), findsOneWidget);
       expect(
         find.text(
-          'In the sidebar: move, show or hide a calendar, back to the calendar',
+          'In the sidebar month: choose a day, previous or next month, today, '
+          'go to the chosen day',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'In the sidebar: switch between the month and the calendars, move, '
+          'show or hide a calendar, back to the calendar',
         ),
         findsOneWidget,
       );
@@ -4874,13 +5126,15 @@ void main() {
       );
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsOneWidget);
-      expect(focusLabel(), 'sidebar');
+      expectMonthFocus('30', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.tab);
+      expectMonthFocus('30', 'Listopad 2026');
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsNothing);
       expect(focusLabel(), 'calendar');
     }, variant: linux);
 
-    testWidgets('F9 reopens the panel scrolled to the remembered row', (
+    testWidgets('Tab reveals the remembered row and Shift+Tab the month', (
       tester,
     ) async {
       final many = CalendarSnapshot([
@@ -4895,34 +5149,38 @@ void main() {
       );
       final last = many.calendars.last;
       await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.tab);
       await _press(tester, LogicalKeyboardKey.end);
       await _press(tester, LogicalKeyboardKey.f9);
       expect(sidebar, findsNothing);
       await _press(tester, LogicalKeyboardKey.f9);
+      expectMonthFocus('30', 'Listopad 2026');
+      await _press(tester, LogicalKeyboardKey.tab);
       expectRowFocus(tester, last);
       final panel = tester.getRect(sidebar);
       final row = tester.getRect(find.byKey(ValueKey(last.href)));
       expect(row.top, greaterThanOrEqualTo(panel.top));
       expect(row.bottom, lessThanOrEqualTo(panel.bottom + 0.01));
+
+      await shiftPress(tester, LogicalKeyboardKey.tab);
+      expectMonthFocus('30', 'Listopad 2026');
+      final title = tester.getRect(inSidebar(find.text('Listopad 2026')));
+      expect(title.top, greaterThanOrEqualTo(panel.top));
     }, variant: linux);
 
-    testWidgets('the month chevrons keep Enter and Tab', (tester) async {
+    testWidgets('a month chevron keeps Enter and Tab goes on to the month', (
+      tester,
+    ) async {
       await paintFeedback(tester, editing: canEdit, sample: snapshot);
-      final previous = find.descendant(
-        of: sidebar,
-        matching: find.byIcon(Icons.chevron_left),
-      );
+      final previous = inSidebar(find.byIcon(Icons.chevron_left));
       Focus.of(tester.element(previous)).requestFocus();
       await tester.pump();
       final chevron = FocusManager.instance.primaryFocus;
       await _press(tester, LogicalKeyboardKey.enter);
-      expect(
-        find.descendant(of: sidebar, matching: find.text('Říjen 2026')),
-        findsOneWidget,
-      );
+      expect(inSidebar(find.text('Říjen 2026')), findsOneWidget);
       expect(FocusManager.instance.primaryFocus, chevron);
       await _press(tester, LogicalKeyboardKey.tab);
-      expect(FocusManager.instance.primaryFocus, isNot(chevron));
+      expectMonthFocus('1', 'Říjen 2026');
     }, variant: linux);
   });
 
@@ -6836,7 +7094,7 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 70);
+      expect(count, 72);
       expect(find.text('Snooze for 5 / 15 / 30 / 60 minutes'), findsOneWidget);
       expect(find.text('Close a dose without recording it'), findsOneWidget);
       expect(find.text('Record or clear a dose'), findsOneWidget);
