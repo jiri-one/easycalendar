@@ -5,6 +5,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
 import 'calendar_time.dart';
+import 'event_edit.dart' show isEveningAlarm;
 import 'event_index.dart';
 import 'icalendar.dart';
 import 'invitation.dart' show calendarAddress;
@@ -17,11 +18,13 @@ class Reminder {
     required this.event,
     required this.trigger,
     required this.alarmIdentity,
+    this.isEvening = false,
   });
 
   final CalendarEvent event;
   final DateTime trigger;
   final String alarmIdentity;
+  final bool isEvening;
 
   late final String key = jsonEncode([
     event.calendar.href.toString(),
@@ -44,7 +47,9 @@ class Reminder {
   }
 
   late final bool isDose =
-      event.source != null && isMedicationDose(event.source!.master);
+      !isEvening &&
+      event.source != null &&
+      isMedicationDose(event.source!.master);
 
   DateTime eventEnd(tz.Location zone) => event.allDay
       ? IcalDate(dayOf(event.end), zone, allDay: false).instant()!.toUtc()
@@ -86,10 +91,12 @@ List<Reminder> scheduleReminders(
     var firings = _maxSeriesFirings;
     void add(CalendarEvent event, _Alarm alarm, DateTime trigger) {
       if (trigger.isBefore(from) || !trigger.isBefore(until)) return;
+      final evening = alarm.evening && isMedicationDose(event.source!.master);
       final reminder = Reminder(
         event: event,
         trigger: trigger.toUtc(),
-        alarmIdentity: alarm.identity,
+        alarmIdentity: evening ? 'evening' : alarm.identity,
+        isEvening: evening,
       );
       reminders[reminder.key] = reminder;
       firings--;
@@ -222,12 +229,19 @@ int _distance((DateTime, DateTime) window, DateTime day) =>
     : 0;
 
 class _Alarm {
-  _Alarm(this.identity, this.absolute, this.relatedEnd, this.offsets);
+  _Alarm(
+    this.identity,
+    this.absolute,
+    this.relatedEnd,
+    this.offsets,
+    this.evening,
+  );
 
   final String identity;
   final DateTime? absolute;
   final bool relatedEnd;
   final List<Duration> offsets;
+  final bool evening;
 
   Iterable<Duration> offsetsIn(Duration from, Duration until) sync* {
     var low = 0;
@@ -309,7 +323,13 @@ class _Alarm {
                 ),
               )
               .toString();
-    return _Alarm(identity, absolute, related == 'END', offsets);
+    return _Alarm(
+      identity,
+      absolute,
+      related == 'END',
+      offsets,
+      isEveningAlarm(node),
+    );
   }
 }
 

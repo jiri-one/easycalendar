@@ -133,9 +133,63 @@ void main() {
     }
   });
 
+  test(
+    'a plan rewrite keeps the original alarm of a taken standalone dose',
+    () {
+      const packs = [
+        MedicationPack(1, 1, [1140]),
+      ];
+      final original = medicationResources(
+        medicationChange(isoprinosin(packs: packs, callLead: null)),
+      ).single;
+      final marked = record(doses([original]).single, medicationNow);
+      final history = MedicationHistory.find(
+        snapshot([marked]),
+        'medication-fixture',
+      )!;
+      final cutoff = DateTime.utc(2026, 12, 3);
+      final next = MedicationState(
+        history.state.id,
+        2,
+        isoprinosin(
+          packs: packs,
+          callLead: null,
+          doseAlarm: false,
+          eveningReminderTime: defaultEveningReminderTime,
+        ),
+        null,
+        null,
+      );
+      final raw = history.records.single.endAt(
+        marked,
+        cutoff,
+        cutoff,
+        plan: next.encode(),
+      )!;
+      final rewritten = doses([withRaw(marked, raw)]).single;
+      final restored = doses([record(rewritten, cutoff, taken: false)]).single;
+      expect(
+        restored.source!.component
+            .components('VALARM')
+            .map((alarm) => alarm.property('TRIGGER')?.rawValue),
+        ['PT0S'],
+      );
+    },
+  );
+
   test('a moved occurrence keeps its time and custom data, with master alarms on unmark', () {
-    final event = doses(medicationResources(medicationChange(isoprinosin())))
-        .first;
+    final event = doses(
+      medicationResources(
+        medicationChange(
+          isoprinosin(
+            eveningReminderTime: defaultEveningReminderTime,
+            packs: const [
+              MedicationPack(50, 2, [1140]),
+            ],
+          ),
+        ),
+      ),
+    ).first;
     final original = event.source!.resource;
     final before = EventDraft.forEvent(event, isoprinosin().zone);
     final after = before.withTimes(
@@ -165,8 +219,16 @@ void main() {
     expect(cleared.source!.anchor, event.source!.anchor);
     expect(cleared.source!.component.property('X-THIRD-PARTY')?.text, 'value');
     expect(
-      cleared.source!.component.components('VALARM').single.serialize(),
-      cleared.source!.master.components('VALARM').single.serialize(),
+      cleared.source!.component
+          .components('VALARM')
+          .map((alarm) => alarm.serialize()),
+      cleared.source!.master
+          .components('VALARM')
+          .map((alarm) => alarm.serialize()),
+    );
+    expect(
+      cleared.source!.component.components('VALARM').where(isEveningAlarm),
+      hasLength(1),
     );
   });
 

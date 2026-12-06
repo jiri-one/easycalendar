@@ -100,6 +100,13 @@ MedicationPlan medicationPlanInput(
       clock == null || !callEnabled && !_clockPattern.hasMatch(clock)
       ? 480
       : _minutes(clock, MedicationProblem.call);
+  final evening = (input['eveningReminder'] as Map?)?.cast<String, Object?>();
+  final eveningClock = evening?['time'] as String?;
+  final eveningTime = evening == null || evening['enabled'] == false
+      ? null
+      : eveningClock == null
+      ? defaultEveningReminderTime
+      : _minutes(eveningClock, MedicationProblem.eveningReminder);
   return MedicationPlan(
     name: name,
     unit: unitPreset?.name ?? unit!,
@@ -112,6 +119,7 @@ MedicationPlan medicationPlanInput(
     doctor: (input['doctor'] as String? ?? '').trim(),
     phone: (input['phone'] as String? ?? '').trim(),
     doseAlarm: input['doseReminder'] != false,
+    eveningReminderTime: eveningTime,
     callLead: callEnabled ? ((call?['workingDays'] as int?) ?? 5) : null,
     callTime: callTime,
   );
@@ -200,6 +208,10 @@ Json medicationPlanJson(MedicationPlan plan, Uri calendar) => {
       },
   ],
   'doseReminder': plan.doseAlarm,
+  'eveningReminder': {
+    'enabled': plan.eveningReminderTime != null,
+    'time': _clock(plan.eveningReminderTime ?? defaultEveningReminderTime),
+  },
   'callReminder': {
     'enabled': plan.callLead != null,
     'workingDays': ?plan.callLead,

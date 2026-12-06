@@ -5764,6 +5764,42 @@ void main() {
       );
       await tester.pumpAndSettle();
       await _shot(tester, 'medication-dose-change-focus-$suffix');
+      final doseAlarm = find.widgetWithText(
+        CalendarToggleTile,
+        'Připomenout v čase dávky',
+      );
+      final evening = find.widgetWithText(
+        CalendarToggleTile,
+        'Připomenout večer před první dávkou dne',
+      );
+      await tester.ensureVisible(doseAlarm);
+      Focus.of(
+        tester.element(
+          find.descendant(of: doseAlarm, matching: find.byType(Text)),
+        ),
+      ).requestFocus();
+      await tester.pumpAndSettle();
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(
+        Focus.of(
+          tester.element(find.text('Připomenout večer před první dávkou dne')),
+        ).hasFocus,
+        isTrue,
+      );
+      expect(tester.widget<CalendarToggleTile>(evening).value, isFalse);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(tester.widget<CalendarToggleTile>(evening).value, isTrue);
+      final eveningTime = field('Čas večerní připomínky');
+      expect(tester.widget<TextField>(eveningTime).controller!.text, '21:30');
+      await _shot(tester, 'medication-evening-focus-$suffix');
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(focused(eveningTime), isTrue);
+      await put(eveningTime, '25:30');
+      expect(
+        find.text('Zadejte platný čas večerní připomínky.'),
+        findsOneWidget,
+      );
+      await put(eveningTime, '20:45');
       await _press(
         tester,
         LogicalKeyboardKey.keyS,
@@ -5772,6 +5808,10 @@ void main() {
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
         'Medication summary',
+      );
+      expect(
+        find.textContaining('Připomínka večer předem v 20:45'),
+        findsOneWidget,
       );
       expect(find.textContaining('25 dávek • 2 tbl na dávku'), findsOneWidget);
       expect(

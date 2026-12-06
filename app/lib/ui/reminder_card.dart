@@ -552,7 +552,11 @@ class _ReminderDetails extends StatelessWidget {
       allDay: event.allDay,
       title: event.title,
     );
-    final lines = reminder.isDose ? text.lines.take(1) : text.lines;
+    final lines = reminder.isEvening
+        ? text.lines.take(2)
+        : reminder.isDose
+        ? text.lines.take(1)
+        : text.lines;
     final notes = event.notes
         .split('\n')
         .map((line) => line.trim())
@@ -584,10 +588,15 @@ class _ReminderDetails extends StatelessWidget {
         ),
         for (final line in lines)
           Padding(padding: const EdgeInsets.only(top: 6), child: Text(line)),
-        const SizedBox(height: 8),
-        Text(
-          dates.range(local, dayOf(tz.TZDateTime.from(state.now, state.zone))),
-        ),
+        if (!reminder.isEvening) ...[
+          const SizedBox(height: 8),
+          Text(
+            dates.range(
+              local,
+              dayOf(tz.TZDateTime.from(state.now, state.zone)),
+            ),
+          ),
+        ],
         if (event.location.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 6),

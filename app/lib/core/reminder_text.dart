@@ -26,9 +26,11 @@ class _ReminderText {
     final at = event.allDay
         ? event.start
         : tz.TZDateTime.from(event.start, zone);
-    if (reminder.isDose) {
+    if (reminder.isDose || reminder.isEvening) {
       return (
-        title: czech ? 'Čas na lék' : 'Time for medicine',
+        title: reminder.isEvening
+            ? (czech ? 'Připomenutí léku' : 'Medicine reminder')
+            : (czech ? 'Čas na lék' : 'Time for medicine'),
         lines: [
           doseTitle(event),
           moment(at),

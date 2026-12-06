@@ -17,6 +17,7 @@ MedicationPlan isoprinosin({
   List<DateTime> skips = const [],
   bool contacts = false,
   bool doseAlarm = true,
+  int? eveningReminderTime,
   int? callLead = 5,
 }) => MedicationPlan(
   name: 'Isoprinosin',
@@ -34,6 +35,7 @@ MedicationPlan isoprinosin({
       ],
   skips: skips,
   doseAlarm: doseAlarm,
+  eveningReminderTime: eveningReminderTime,
   callLead: callLead,
 );
 

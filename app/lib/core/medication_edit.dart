@@ -486,7 +486,7 @@ List<EventDraft> medicationDrafts(
   }
 
   final drafts = <EventDraft>[];
-  for (final MapEntry(key: (_, day, _, _, _, _), value: lane)
+  for (final MapEntry(key: (_, day, time, _, _, _), value: lane)
       in lanes.entries) {
     final interval = day == 0 ? 1 : 7;
     final frequency = day == 0 ? 'DAILY' : 'WEEKLY';
@@ -523,7 +523,15 @@ List<EventDraft> medicationDrafts(
             if (pack.notes.isNotEmpty) pack.notes,
           ].join('\n'),
           rule: count == 1 ? null : 'FREQ=$frequency;COUNT=$count',
-          alarms: [if (plan.doseAlarm) const EventAlarm.before(Duration.zero)],
+          alarms: [
+            if (plan.doseAlarm) const EventAlarm.before(Duration.zero),
+            if (plan.eveningReminderTime case final evening?
+                when time == pack.times.reduce(min))
+              EventAlarm.before(
+                Duration(minutes: 1440 - evening + time),
+                evening: true,
+              ),
+          ],
           kind: EventKind.medication,
           medication: state,
           dose: MedicationDetail(

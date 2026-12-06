@@ -122,7 +122,9 @@ class MedicationState {
       .encode(
         utf8.encode(
           jsonEncode([
-            plan.hasDoseChanges ? 2 : 1,
+            plan.eveningReminderTime != null
+                ? 3
+                : (plan.hasDoseChanges ? 2 : 1),
             revision,
             plan.name,
             plan.unit,
@@ -155,6 +157,7 @@ class MedicationState {
               for (final item in stock)
                 [item.at.microsecondsSinceEpoch, item.pack, item.hundredths],
             ],
+            ?plan.eveningReminderTime,
           ]),
         ),
       )
@@ -192,12 +195,19 @@ class MedicationState {
             String? calendar,
             String? unitPreset,
             List<dynamic> stock,
+            ...final extra,
           ]
-          when (version == 1 || version == 2) &&
-              revision >= 1 &&
+          when revision >= 1 &&
               packs.isNotEmpty &&
               packs.length <= medicationPackLimit &&
               skips.length <= 366) {
+        final evening = switch ((version, extra)) {
+          (1 || 2, []) => null,
+          (3, [int time]) when time >= 0 && time < 1440 => time,
+          _ => throw const FormatException(
+            'Invalid medication plan version or evening reminder',
+          ),
+        };
         final zone = resolveCalendarZone(zoneName);
         if (zone == null) return null;
         final entries = [for (final pack in packs) _decodePack(pack, version)];
@@ -213,6 +223,7 @@ class MedicationState {
             packs: entries,
             skips: skips.map((day) => _decodeWall(day as int)!).toList(),
             doseAlarm: doseAlarm,
+            eveningReminderTime: evening,
             callLead: callLead,
             callTime: callTime,
             unitPreset: MedicationUnit.values
@@ -252,7 +263,7 @@ class MedicationState {
         when validMedicationQuantity(units) &&
             validMedicationQuantity(perDose) &&
             (flag.isEmpty ||
-                version == 2 && flag.length == 1 && flag.single is bool)) {
+                version >= 2 && flag.length == 1 && flag.single is bool)) {
       return MedicationPack(
         units,
         perDose,

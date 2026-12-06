@@ -165,11 +165,18 @@ class EventDraft {
   );
 }
 
+const eveningAlarmProperty = 'X-EASYCALENDAR-EVENING-REMINDER';
+
+bool isEveningAlarm(IcalComponent alarm) =>
+    alarm.property(eveningAlarmProperty)?.rawValue.toUpperCase() == 'TRUE';
+
 class EventAlarm {
-  const EventAlarm.before(this.before) : original = null;
-  const EventAlarm.existing(this.original) : before = null;
+  const EventAlarm.before(this.before, {this.evening = false})
+    : original = null;
+  const EventAlarm.existing(this.original) : before = null, evening = false;
 
   final Duration? before;
+  final bool evening;
   final IcalComponent? original;
 
   String? get action => original?.property('ACTION')?.rawValue;
@@ -182,11 +189,12 @@ class EventAlarm {
     // A reminder on an all-day event's own day fires after the midnight it starts at.
     final duration = offset == Duration.zero
         ? 'PT0S'
-        : '${offset.isNegative ? '' : '-'}${icalDuration(offset.abs())}';
+        : '${offset.isNegative ? '' : '-'}${icalDuration(offset.abs(), elapsed: evening)}';
     return IcalComponent.create('VALARM', [
       IcalProperty.value('ACTION', 'DISPLAY'),
       IcalProperty.value('DESCRIPTION', escapeIcalText(title)),
       IcalProperty.value('TRIGGER', duration),
+      if (evening) IcalProperty.value(eveningAlarmProperty, 'TRUE'),
     ]);
   }
 }

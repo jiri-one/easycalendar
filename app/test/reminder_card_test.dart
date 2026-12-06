@@ -3,7 +3,10 @@ import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
+import 'package:easycalendar/core/medication_plan.dart';
+import 'package:easycalendar/core/medication_text.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/reminders.dart';
 import 'package:easycalendar/platform/desktop.dart';
@@ -261,6 +264,58 @@ void main() {
     expect(card.primary, [dose]);
     expect(tester.platformDispatcher.testFocusEvents, isEmpty);
   });
+
+  for (final (language, title, relativeTime, done, doseTitle) in [
+    ('cs', 'Připomenutí léku', 'dnes 07:00', 'Hotovo', 'Čas na lék'),
+    ('en', 'Medicine reminder', 'today 07:00', 'Done', 'Time for medicine'),
+  ]) {
+    testWidgets('evening reminder uses generic actions and text in $language', (
+      tester,
+    ) async {
+      final plan = isoprinosin(
+        contacts: true,
+        eveningReminderTime: defaultEveningReminderTime,
+      );
+      final change = MedicationChange.save(
+        plan,
+        medicationCalendar.href,
+        previewMedication(
+          plan,
+          usage: const MedicationUsage(),
+          now: medicationNow,
+        ),
+        MedicationText(language, language == 'en' ? 'en_GB' : 'cs'),
+        id: 'evening-card',
+      );
+      final reminders = scheduleReminders(
+        CalendarSnapshot([medicationCalendar], medicationResources(change)),
+        _zone,
+        from: _now.subtract(const Duration(hours: 12)),
+        until: _now.add(const Duration(minutes: 1)),
+      );
+      final evening = reminders.firstWhere((reminder) => reminder.isEvening);
+      final dose = reminders.singleWhere(
+        (reminder) =>
+            reminder.isDose && reminder.event.start == evening.event.start,
+      );
+      final card = _Card(due: [evening, dose], language: language);
+      await card.paint(tester, points: 18);
+      await _nativeFocus(tester, card, true);
+      expect(find.text(title), findsOneWidget);
+      expect(find.text(relativeTime), findsOneWidget);
+      expect(find.text(doseTitle), findsOneWidget);
+      expect(find.textContaining(done), findsOneWidget);
+      expect(find.byKey(const Key('reminder-dismiss')), findsNothing);
+      await _shot(tester, 'evening-and-dose-$language-18');
+      await _press(tester, LogicalKeyboardKey.delete);
+      expect(card.dismissed, isEmpty);
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(card.primary, [evening]);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expect(find.byKey(const Key('reminder-dismiss')), findsOneWidget);
+      await _shot(tester, 'dose-selected-$language-18');
+    });
+  }
 
   testWidgets('keyboard selects reminders and routes each action once', (
     tester,

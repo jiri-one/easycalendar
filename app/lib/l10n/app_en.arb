@@ -313,6 +313,8 @@
   "medicationDoseTime": "Dose time",
   "medicationDoseNotes": "Pack notes",
   "medicationDoseChangeNotes": "Dose change notes",
+  "medicationEveningAlarm": "Remind the evening before the first dose of a day",
+  "medicationEveningTime": "Evening reminder time",
   "medicationDoseAlarm": "Remind at dose time",
   "medicationCallAlarm": "Remind me to call for the next pack",
   "medicationLead": "Working days before supply ends",

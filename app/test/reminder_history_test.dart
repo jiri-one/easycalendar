@@ -103,7 +103,7 @@ void main() {
   test('a snoozed reminder keeps its delivery time across later ticks', () {
     final event = alarm(
       'snoozed',
-      const Duration(hours: 26),
+      const Duration(hours: 50),
       const Duration(hours: 1),
     );
     final delivery = now.subtract(const Duration(minutes: 5));

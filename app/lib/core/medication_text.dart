@@ -134,6 +134,7 @@ class MedicationText {
       for (final MapEntry(key: pack, value: doses) in groups.entries)
         ..._packSummary(plan, pack, doses, packNumbers),
       if (schedule.remainder > 0) _remainder(plan, schedule),
+      if (plan.eveningReminderTime case final time?) _eveningReminder(time),
       if (schedule.call case final call?)
         '${callTitle(plan.callSubject)} • ${moment(call)}'
       else if (plan.doctor.isNotEmpty || plan.phone.isNotEmpty)
@@ -147,6 +148,13 @@ class MedicationText {
             ? 'Zavolání je posunuto na další pracovní den, protože vypočtený termín byl příliš brzy.'
             : 'The call moved to the next working day because the calculated date was too early.',
     ].join('\n');
+  }
+
+  String _eveningReminder(int minutes) {
+    final time = _clock.format(DateTime.utc(2000, 1, 1, 0, minutes));
+    return _czech
+        ? 'Připomínka večer předem v $time'
+        : 'Reminder the evening before at $time';
   }
 
   String _remainder(MedicationPlan plan, MedicationSchedule schedule) {
@@ -249,6 +257,10 @@ String medicationProblemMessage(String language, MedicationProblem problem) {
     MedicationProblem.call => (
       'Zadejte 0 až 365 pracovních dnů a platný čas zavolání.',
       'Enter 0–365 working days and a valid time to call.',
+    ),
+    MedicationProblem.eveningReminder => (
+      'Zadejte platný čas večerní připomínky.',
+      'Enter a valid evening reminder time.',
     ),
     MedicationProblem.consumed => (
       'Ponechte balení použitá před zvoleným časem a zadejte nejméně tolik jednotek, kolik už bylo spotřebováno.',

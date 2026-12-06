@@ -25,6 +25,7 @@ class MedicationPack {
 }
 
 const medicationPackLimit = 32;
+const defaultEveningReminderTime = 21 * 60 + 30;
 
 enum MedicationUnit {
   tbl,
@@ -50,6 +51,7 @@ class MedicationPlan {
     this.phone = '',
     this.skips = const [],
     this.doseAlarm = true,
+    this.eveningReminderTime,
     this.callLead = 5,
     this.callTime = 480,
   });
@@ -65,6 +67,7 @@ class MedicationPlan {
   final String phone;
   final List<DateTime> skips;
   final bool doseAlarm;
+  final int? eveningReminderTime;
   final int? callLead;
   final int callTime;
 
@@ -105,6 +108,7 @@ enum MedicationProblem implements Exception {
   times,
   skips,
   call,
+  eveningReminder,
   consumed,
   split,
   noDose,
@@ -319,6 +323,9 @@ void _validate(MedicationPlan plan) {
           plan.callTime < 0 ||
           plan.callTime >= 1440)) {
     throw MedicationProblem.call;
+  }
+  if (plan.eveningReminderTime case final time? when time < 0 || time >= 1440) {
+    throw MedicationProblem.eveningReminder;
   }
 }
 

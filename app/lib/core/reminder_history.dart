@@ -36,7 +36,8 @@ class ReminderClock {
 
 DateTime reminderSearchStart(DateTime now, Map<String, ReminderMark> marks) {
   final recent = now.subtract(reminderCatchUp);
-  var start = recent.subtract(const Duration(hours: 1));
+  // An evening alarm can precede a dose by nearly 48 hours.
+  var start = now.subtract(const Duration(hours: 49));
   for (final entry in marks.entries) {
     final until = entry.value.until;
     if (until == null || until.isBefore(recent)) continue;
@@ -92,7 +93,9 @@ bool _isDue(
 ) {
   if (mark?.disposition == ReminderDisposition.dismissed) return false;
   final at = mark?.until ?? reminder.trigger;
-  if (at.isAfter(now) || at.isBefore(recent)) return false;
+  if (at.isAfter(now)) return false;
+  if (reminder.isEvening) return reminder.eventEnd(zone).isAfter(now);
+  if (at.isBefore(recent)) return false;
   return mark?.disposition == ReminderDisposition.snoozed ||
       visible.contains(reminder.key) ||
       reminder.isDose ||

@@ -221,6 +221,18 @@ final _medicationPlan = Schema.object(
     'doseReminder': Schema.bool(
       description: 'Reminder at each dose. Defaults to true.',
     ),
+    'eveningReminder': Schema.object(
+      description: 'Remind the evening before the first dose of each day in each dosing entry, independently of doseReminder. Omit to keep it off.',
+      additionalProperties: false,
+      properties: {
+        'enabled': Schema.bool(
+          description: 'Defaults to true when this object is supplied.',
+        ),
+        'time': Schema.string(
+          description: 'HH:mm in the plan time zone. Defaults to 21:30.',
+        ),
+      },
+    ),
     'callReminder': Schema.object(
       additionalProperties: false,
       properties: {
@@ -411,7 +423,7 @@ final _tools = [
   ),
   _tool(
     'medication_plan_save',
-    'Create a medication plan or recompute it from effectiveAt (defaults to now). Use dryRun to preview without writes. To change a plan, pass planId and expectedRevision from saveInput. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores every resource changed by the call. The desktop opens the events as one plan.',
+    'Create a medication plan or recompute it from effectiveAt (defaults to now). Use plan.eveningReminder to remind the evening before the first dose of the day, independently of the reminder at dose time. Use dryRun to preview without writes. To change a plan, pass planId and expectedRevision from saveInput. If a write is uncertain, repeat the same request with the returned planId and effectiveAt. change_undo restores every resource changed by the call. The desktop opens the events as one plan.',
     {
       'plan': _medicationPlan,
       'planId': _planId,

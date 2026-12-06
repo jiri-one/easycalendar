@@ -51,11 +51,13 @@ class MedicationFormState extends State<MedicationForm> {
   late final TextEditingController _skips;
   late final TextEditingController _lead;
   late final TextEditingController _callTime;
+  late final TextEditingController _eveningTime;
   late final List<_PackFields> _packs;
   late final DateTime _defaultCutoff;
   late final String _defaultCutoffDate;
   late final String _defaultCutoffTime;
   late bool _doseAlarm;
+  late bool _eveningAlarm;
   late bool _callAlarm;
   late MedicationUnit? _unitPreset;
   final _summary = FocusNode(debugLabel: 'Medication summary');
@@ -98,6 +100,10 @@ class MedicationFormState extends State<MedicationForm> {
     _lead = TextEditingController(text: '${plan?.callLead ?? 5}');
     _callTime = TextEditingController(text: _clock(plan?.callTime ?? 480));
     _doseAlarm = plan?.doseAlarm ?? true;
+    _eveningAlarm = plan?.eveningReminderTime != null;
+    _eveningTime = TextEditingController(
+      text: _clock(plan?.eveningReminderTime ?? defaultEveningReminderTime),
+    );
     _callAlarm = plan == null || plan.callLead != null;
     _packs = [
       for (final pack in plan?.packs ?? [MedicationPack.initial])
@@ -120,6 +126,7 @@ class MedicationFormState extends State<MedicationForm> {
       _skips,
       _lead,
       _callTime,
+      _eveningTime,
     ]) {
       field.dispose();
     }
@@ -161,6 +168,10 @@ class MedicationFormState extends State<MedicationForm> {
     if (_callAlarm && (callLead == null || callTime == null)) {
       throw MedicationProblem.call;
     }
+    final eveningTime = _eveningAlarm
+        ? parseTimeInput(_eveningTime.text, _dates)?.inMinutes ??
+              (throw MedicationProblem.eveningReminder)
+        : null;
     final skips = <DateTime>{};
     for (final line in _skips.text.split('\n')) {
       if (line.trim().isEmpty) continue;
@@ -180,6 +191,7 @@ class MedicationFormState extends State<MedicationForm> {
       packs: _packs.map((pack) => pack.value(_dates)).toList(),
       skips: skips.toList()..sort(),
       doseAlarm: _doseAlarm,
+      eveningReminderTime: eveningTime,
       callLead: callLead,
       callTime: callTime?.inMinutes ?? 480,
     );
@@ -385,6 +397,20 @@ class MedicationFormState extends State<MedicationForm> {
               : null,
           contentPadding: EdgeInsets.zero,
         ),
+        CalendarToggleTile(
+          title: Text(l.medicationEveningAlarm),
+          value: _eveningAlarm,
+          onChanged: enabled
+              ? (value) => _edit(() => _eveningAlarm = value)
+              : null,
+          contentPadding: EdgeInsets.zero,
+        ),
+        if (_eveningAlarm)
+          _field(
+            _eveningTime,
+            l.medicationEveningTime,
+            hint: _clock(defaultEveningReminderTime),
+          ),
         CalendarToggleTile(
           title: Text(l.medicationCallAlarm),
           value: _callAlarm,

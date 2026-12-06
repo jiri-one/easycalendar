@@ -567,6 +567,24 @@ class EventResource {
   IcalProperty? get _doseTitle =>
       _doseTarget.property('SUMMARY') ?? master.property('SUMMARY');
 
+  // A standalone dose has no master to supply its original alarms.
+  static const _doseAlarmsProperty = 'X-EASYCALENDAR-MEDICATION-DOSE-ALARMS';
+
+  static Duration? _eveningOffset(String trigger) {
+    if (!trigger.startsWith('-') || trigger.length > 12) return null;
+    try {
+      final offset = IcalDuration.parse(trigger.substring(1)).approximate;
+      return offset > Duration.zero && offset < const Duration(days: 2)
+          ? offset
+          : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static bool _isDoseTimeAlarm(IcalComponent alarm) =>
+      alarm.property('TRIGGER')?.rawValue == 'PT0S';
+
   String setMedicationDoseTaken(bool taken, DateTime now) {
     final plan = MedicationState.read(master)?.plan;
     if (plan == null ||
@@ -597,6 +615,25 @@ class EventResource {
           icalDateValue(now.toUtc(), utc: true),
         );
       }
+      if (!_recurring &&
+          _doseRecord == null &&
+          node.property(_doseAlarmsProperty) == null) {
+        final alarms = node.components('VALARM');
+        final evening = alarms
+            .where(isEveningAlarm)
+            .firstOrNull
+            ?.property('TRIGGER')
+            ?.rawValue;
+        final atDose = alarms.any(_isDoseTimeAlarm);
+        if (evening != null || atDose != plan.doseAlarm) {
+          marked = marked.setting(
+            _doseAlarmsProperty,
+            atDose || evening != null
+                ? escapeIcalText([if (atDose) 'PT0S', ?evening].join(','))
+                : 'NONE',
+          );
+        }
+      }
       if (!rawTitle.startsWith(doseTitlePrefix)) {
         marked = marked.setting(
           'SUMMARY',
@@ -608,7 +645,9 @@ class EventResource {
     }
     var unmarked = node.withChildren([
       for (final child in node.children)
-        if (child is! IcalProperty || child.name != medicationTakenProperty)
+        if (child is! IcalProperty ||
+            child.name != medicationTakenProperty &&
+                child.name != _doseAlarmsProperty)
           child,
     ]);
     if (rawTitle.startsWith(doseTitlePrefix)) {
@@ -628,10 +667,18 @@ class EventResource {
       }
       unmarked = _withoutDoseAlarms(unmarked)
           .adding(master.components('VALARM'));
-    } else if (plan.doseAlarm && unmarked.components('VALARM').isEmpty) {
+    } else {
+      final saved = node.property(_doseAlarmsProperty)?.text.split(',');
+      final existing = unmarked.components('VALARM');
+      final title = unmarked.property('SUMMARY')?.text ?? '';
+      final atDose = saved == null
+          ? plan.doseAlarm && existing.isEmpty
+          : saved.contains('PT0S') && !existing.any(_isDoseTimeAlarm);
+      final evening = saved?.map(_eveningOffset).nonNulls.firstOrNull;
       unmarked = unmarked.adding([
-        const EventAlarm.before(Duration.zero)
-            .component(unmarked.property('SUMMARY')?.text ?? ''),
+        if (atDose) const EventAlarm.before(Duration.zero).component(title),
+        if (evening != null && !existing.any(isEveningAlarm))
+          EventAlarm.before(evening, evening: true).component(title),
       ]);
     }
     return _replaceDose(unmarked);
@@ -807,12 +854,27 @@ class EventResource {
               if (child is IcalComponent &&
                   child.name == 'VEVENT' &&
                   child.property('RECURRENCE-ID') == null)
-                child.setting(medicationPlanProperty, escapeIcalText(plan))
+                _withMedicationPlan(child, plan)
               else
                 child,
           ]),
         )
         .serialize();
+  }
+
+  IcalComponent _withMedicationPlan(IcalComponent node, String plan) {
+    var updated = node.setting(medicationPlanProperty, escapeIcalText(plan));
+    if (!_recurring &&
+        _doseRecord != null &&
+        node.property(_doseAlarmsProperty) == null &&
+        isMedicationDose(node)) {
+      final old = MedicationState.read(node)?.plan.doseAlarm;
+      final next = MedicationState.read(updated)?.plan.doseAlarm;
+      if (old != null && old != next) {
+        updated = updated.setting(_doseAlarmsProperty, old ? 'PT0S' : 'NONE');
+      }
+    }
+    return updated;
   }
 
   String _retainMedicationMoves(
