@@ -20,6 +20,13 @@ Widget _focusLayer(
     ? FocusOutline(around: true, child: child ?? const SizedBox.shrink())
     : child ?? const SizedBox.shrink();
 
+// For buttons too tight for the theme's outer ring; FocusOutlineWhenFocused draws one inside them.
+Widget withoutFocusLayer(
+  BuildContext context,
+  Set<WidgetState> states,
+  Widget? child,
+) => child ?? const SizedBox.shrink();
+
 class FocusOutline extends StatelessWidget {
   const FocusOutline({
     super.key,

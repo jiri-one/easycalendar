@@ -74,6 +74,8 @@
   "week": "Týden",
   "agenda": "Agenda",
   "sidebar": "Přepnout postranní panel",
+  "focusSidebar": "Přejít do postranního panelu / skrýt ho",
+  "sidebarNavigation": "V postranním panelu: pohyb, zobrazit či skrýt kalendář, zpět do kalendáře",
   "previous": "Předchozí období",
   "next": "Další období",
   "menu": "Hlavní nabídka",

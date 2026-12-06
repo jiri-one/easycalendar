@@ -447,21 +447,18 @@ class EventChip extends StatelessWidget {
         child: TextButton(
           onPressed: () => onTap(context, event),
           focusNode: focusNode,
-          style:
-              TextButton.styleFrom(
-                backgroundColor: bar ? wash : Colors.white,
-                side: bar ? const BorderSide(color: ink) : BorderSide.none,
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                padding: EdgeInsets.symmetric(
-                  horizontal: vertical ? 5 : MonthChipMeasurements.padding,
-                  vertical: vertical ? 3 : 0,
-                ),
-                alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
-                textStyle: controlText(context, 13, FontWeight.w600),
-              ).copyWith(
-                foregroundBuilder: (_, _, child) => child ?? const SizedBox(),
-              ),
+          style: TextButton.styleFrom(
+            backgroundColor: bar ? wash : Colors.white,
+            side: bar ? const BorderSide(color: ink) : BorderSide.none,
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: EdgeInsets.symmetric(
+              horizontal: vertical ? 5 : MonthChipMeasurements.padding,
+              vertical: vertical ? 3 : 0,
+            ),
+            alignment: vertical ? Alignment.topLeft : Alignment.centerLeft,
+            textStyle: controlText(context, 13, FontWeight.w600),
+          ).copyWith(foregroundBuilder: withoutFocusLayer),
           child:
               monthLabel ??
               LayoutBuilder(

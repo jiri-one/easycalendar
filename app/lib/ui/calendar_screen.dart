@@ -228,6 +228,9 @@ class CalendarScreenState extends State<CalendarScreen> {
   final _week = GlobalKey<WeekViewState>();
   final _calendarFocus = FocusNode(debugLabel: 'calendar');
   final _eventFocus = FocusNode(debugLabel: 'event');
+  final _sidebarFocus = FocusNode(debugLabel: 'sidebar');
+  final _sidebarRows = <Uri, FocusNode>{};
+  Uri? _lastSidebarCalendar;
   final _medicationRecoveryFocus = FocusNode();
   EventCursor? _cursor;
   DateTime? _anchor;
@@ -264,6 +267,10 @@ class CalendarScreenState extends State<CalendarScreen> {
   void dispose() {
     _calendarFocus.dispose();
     _eventFocus.dispose();
+    _sidebarFocus.dispose();
+    for (final node in _sidebarRows.values) {
+      node.dispose();
+    }
     _medicationRecoveryFocus.dispose();
     _clock?.cancel();
     _doseUndoTimer?.cancel();
@@ -386,14 +393,90 @@ class CalendarScreenState extends State<CalendarScreen> {
       ? _sidebar ?? CalendarDisplay.of(context)?.preferences.sidebar ?? true
       : _overlaySidebar;
 
-  void _toggleSidebar() {
-    final open = !_sidebarOpen(context);
+  void _toggleSidebar() => _sidebarFocus.hasFocus
+      ? _leaveSidebar(hide: true)
+      : _setSidebarOpen(!_sidebarOpen(context));
+
+  void _setSidebarOpen(bool open) {
     if (!_sidebarFits(context)) {
       setState(() => _overlaySidebar = open);
       return;
     }
     setState(() => _sidebar = open);
     _savePreferences({'sidebar': '$open'});
+  }
+
+  Iterable<CalendarInfo> get _sidebarCalendars =>
+      widget.calendars.where((calendar) => calendar.available);
+
+  FocusNode _sidebarRow(Uri href) => _sidebarRows.putIfAbsent(
+    href,
+    () => FocusNode(debugLabel: 'sidebar calendar'),
+  );
+
+  // A just-opened panel's row gets the focus only after its first frame, so the row reveals itself.
+  void _sidebarRowFocused(Uri href) {
+    _lastSidebarCalendar = href;
+    if (_sidebarRows[href]?.context case final row?) revealFocus(row);
+  }
+
+  void _focusOrHideSidebar() {
+    if (_sidebarFocus.hasFocus) {
+      _leaveSidebar(hide: true);
+      return;
+    }
+    if (!_sidebarOpen(context)) _setSidebarOpen(true);
+    final calendars = _sidebarCalendars;
+    final target =
+        calendars
+            .where((calendar) => calendar.href == _lastSidebarCalendar)
+            .firstOrNull ??
+        calendars.firstOrNull;
+    (target == null ? _sidebarFocus : _sidebarRow(target.href)).requestFocus();
+  }
+
+  void _leaveSidebar({bool hide = false}) {
+    _syncFocus(calendar: true);
+    if (hide || !_sidebarFits(context)) _setSidebarOpen(false);
+  }
+
+  KeyEventResult _onSidebarKey(FocusNode panel, KeyEvent event) {
+    final calendars = _sidebarCalendars.toList();
+    final index = calendars.indexWhere(
+      (calendar) => _sidebarRows[calendar.href]?.hasPrimaryFocus ?? false,
+    );
+    // The month's chevrons keep their own keys.
+    if (!_plainPress(event) || index < 0 && !panel.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+      case LogicalKeyboardKey.arrowDown:
+      case LogicalKeyboardKey.home:
+      case LogicalKeyboardKey.end:
+        if (calendars.isEmpty) break;
+        final next = switch (event.logicalKey) {
+          LogicalKeyboardKey.home => 0,
+          LogicalKeyboardKey.end => calendars.length - 1,
+          LogicalKeyboardKey.arrowUp => index - 1,
+          _ => index + 1,
+        }.clamp(0, calendars.length - 1);
+        if (next != index) _sidebarRow(calendars[next].href).requestFocus();
+      // The row's button toggles itself, once per press.
+      case LogicalKeyboardKey.space:
+      case LogicalKeyboardKey.enter:
+      case LogicalKeyboardKey.numpadEnter:
+        if (event is KeyDownEvent) return KeyEventResult.ignored;
+      case LogicalKeyboardKey.escape:
+        if (event is KeyDownEvent) _leaveSidebar();
+      case LogicalKeyboardKey.arrowLeft:
+      case LogicalKeyboardKey.arrowRight:
+      case LogicalKeyboardKey.tab:
+        break;
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   void _toggleMenu() => _menu.isOpen ? _menu.close() : _menu.open();
@@ -525,21 +608,24 @@ class CalendarScreenState extends State<CalendarScreen> {
     return chip;
   }
 
+  bool _plainPress(KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    return event is! KeyUpEvent &&
+        !keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isMetaPressed;
+  }
+
   // A focused button keeps Enter for itself, so the calendar only takes it when it has the focus.
   KeyEventResult _onCalendarKey(FocusNode node, KeyEvent event) {
     final onDay = node.hasPrimaryFocus;
     final onEvent = _eventFocus.hasPrimaryFocus;
-    final keyboard = HardwareKeyboard.instance;
-    if (event is KeyUpEvent ||
-        !onDay && !onEvent ||
-        keyboard.isControlPressed ||
-        keyboard.isAltPressed ||
-        keyboard.isMetaPressed) {
+    if (!_plainPress(event) || !onDay && !onEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.tab) {
-      return _moveCursor(keyboard.isShiftPressed ? -1 : 1)
+      return _moveCursor(HardwareKeyboard.instance.isShiftPressed ? -1 : 1)
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
     }
@@ -1790,7 +1876,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     final entries = [
       (l.settings, 'Ctrl+,'),
       (l.menu, 'F10'),
-      (l.sidebar, 'F9'),
+      (l.focusSidebar, 'F9'),
+      (l.sidebarNavigation, '↑ / ↓, Home / End, Space / Enter, Esc'),
       if (widget.createCalendar != null) (l.manageCalendars, 'F8'),
       (l.sync, 'F5 / Ctrl+R'),
       if (editing) (l.newEvent, 'Ctrl+N'),
@@ -1944,7 +2031,8 @@ class CalendarScreenState extends State<CalendarScreen> {
     const SingleActivator(LogicalKeyboardKey.f10): _toggleMenu,
     const SingleActivator(LogicalKeyboardKey.comma, control: true):
         _openSettings,
-    const SingleActivator(LogicalKeyboardKey.f9): _toggleSidebar,
+    const SingleActivator(LogicalKeyboardKey.f9, includeRepeats: false):
+        _focusOrHideSidebar,
     if (widget.createCalendar != null)
       const SingleActivator(LogicalKeyboardKey.f8): _manageCalendars,
     const SingleActivator(LogicalKeyboardKey.f5): widget.sync,
@@ -2154,14 +2242,21 @@ class CalendarScreenState extends State<CalendarScreen> {
         ? SizedBox(
             key: const Key('calendar-sidebar'),
             width: scaledExtent(context, 246).clamp(246.0, 420.0),
-            child: _Sidebar(
-              selected: _selected,
-              markSelected: _picked == _selected,
-              today: _today,
-              calendars: widget.calendars,
-              onSelect: _pick,
-              onMonth: _select,
-              onToggle: widget.toggleCalendar,
+            child: Focus(
+              focusNode: _sidebarFocus,
+              skipTraversal: true,
+              onKeyEvent: _onSidebarKey,
+              child: _Sidebar(
+                selected: _selected,
+                markSelected: _picked == _selected,
+                today: _today,
+                calendars: widget.calendars,
+                onSelect: _pick,
+                onMonth: _select,
+                onToggle: widget.toggleCalendar,
+                rowFocus: _sidebarRow,
+                onRowFocused: _sidebarRowFocused,
+              ),
             ),
           )
         : null;
@@ -2781,6 +2876,8 @@ class _Sidebar extends StatelessWidget {
     required this.onSelect,
     required this.onMonth,
     required this.onToggle,
+    required this.rowFocus,
+    required this.onRowFocused,
   });
 
   final DateTime selected;
@@ -2790,6 +2887,8 @@ class _Sidebar extends StatelessWidget {
   final ValueChanged<DateTime> onSelect;
   final ValueChanged<DateTime> onMonth;
   final void Function(Uri, bool) onToggle;
+  final FocusNode Function(Uri) rowFocus;
+  final ValueChanged<Uri> onRowFocused;
 
   @override
   Widget build(BuildContext context) {
@@ -2886,7 +2985,14 @@ class _Sidebar extends StatelessWidget {
             const SizedBox(height: 6),
             if (calendars.isEmpty) Text(l.noCalendars),
             for (final calendar in calendars)
-              _calendarRow(calendar, l.readOnly, l.calendarUnavailable),
+              FocusOutlineWhenFocused(
+                key: ValueKey(calendar.href),
+                child: _calendarRow(
+                  calendar,
+                  l.readOnly,
+                  l.calendarUnavailable,
+                ),
+              ),
           ],
         ),
       ),
@@ -2925,13 +3031,17 @@ class _Sidebar extends StatelessWidget {
     String readOnly,
     String unavailable,
   ) => TextButton(
+    focusNode: calendar.available ? rowFocus(calendar.href) : null,
+    onFocusChange: (focused) {
+      if (focused) onRowFocused(calendar.href);
+    },
     onPressed: calendar.available
         ? () => onToggle(calendar.href, !calendar.visible)
         : null,
     style: TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
       alignment: Alignment.centerLeft,
-    ),
+    ).copyWith(foregroundBuilder: withoutFocusLayer),
     child: Row(
       children: [
         Icon(

@@ -85,7 +85,9 @@ EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápov�
 | Ctrl+Enter, Ctrl+S | Uložení v editoru události |
 | Ctrl++, Ctrl+−, Ctrl+0 | Přiblížení měsíce či týdne, nebo jeho obnovení |
 | F5, Ctrl+R | Synchronizace |
-| F8, F9, F10 | Správa kalendářů, postranní panel, hlavní menu |
+| F8, F10 | Správa kalendářů, hlavní menu |
+| F9 | Přejít do postranního panelu / skrýt ho |
+| ↑ / ↓, Home / End, Space / Enter, Esc | V postranním panelu: pohyb, zobrazit či skrýt kalendář, zpět do kalendáře (v úzkém okně se panel zavře) |
 | Ctrl+W, Ctrl+Q | Zavření horního dialogu nebo okna; ukončení |
 
 Editor události se zeptá, než jeho změny zahodí Esc, Ctrl+W nebo ukončení aplikace.

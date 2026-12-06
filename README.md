@@ -85,7 +85,9 @@ EasyCalendar can be used without a mouse. Tooltips and the main menu name the ke
 | Ctrl+Enter, Ctrl+S | Save in the event editor |
 | Ctrl++, Ctrl+−, Ctrl+0 | Zoom the month or week, or reset it |
 | F5, Ctrl+R | Sync |
-| F8, F9, F10 | Manage calendars, sidebar, main menu |
+| F8, F10 | Manage calendars, main menu |
+| F9 | Go to the sidebar / hide it |
+| ↑ / ↓, Home / End, Space / Enter, Esc | In the sidebar: move, show or hide a calendar, back to the calendar (closes the sidebar overlay in narrow windows) |
 | Ctrl+W, Ctrl+Q | Close the top dialog or the window; quit |
 
 The event editor asks before Esc, Ctrl+W or quitting discards its changes.

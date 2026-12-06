@@ -74,6 +74,8 @@
   "week": "Week",
   "agenda": "Agenda",
   "sidebar": "Toggle sidebar",
+  "focusSidebar": "Go to the sidebar / hide it",
+  "sidebarNavigation": "In the sidebar: move, show or hide a calendar, back to the calendar",
   "previous": "Previous period",
   "next": "Next period",
   "menu": "Main menu",

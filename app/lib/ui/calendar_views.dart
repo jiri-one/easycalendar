@@ -1075,7 +1075,7 @@ class _MoreButtonState extends State<_MoreButton> {
     child: TextButton(
       focusNode: widget.focusNode,
       style: (widget.style ?? const ButtonStyle()).copyWith(
-        foregroundBuilder: (_, _, child) => child ?? const SizedBox(),
+        foregroundBuilder: withoutFocusLayer,
       ),
       onPressed: _open,
       child: widget.child,
