@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
+import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
@@ -30,6 +31,188 @@ const planEnd = 'medication_plan_end';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+
+  test(
+    'evening alarms follow converted plans through CalDAV and undo',
+    () async {
+      final proxy = await DavTestProxy.start();
+      final (profile, mcp, calendar) = await _session(proxy);
+      final zone = tz.getLocation('Europe/Prague');
+      final cases = [
+        (
+          MedicationPlan(
+            name: 'Imunor',
+            unit: 'vial',
+            unitPreset: MedicationUnit.vial,
+            start: DateTime.utc(2026, 12, 3, 6, 30),
+            zone: zone,
+            packs: const [
+              MedicationPack(4, 1, [390], weekdays: [1, 4]),
+              MedicationPack(4, 1, [390], weekdays: [1]),
+            ],
+            callLead: 13,
+          ),
+          '2026-12-03T06:30',
+          '06:30',
+          '-PT9H',
+          8,
+        ),
+        (
+          isoprinosin(
+            packs: const [
+              MedicationPack(50, 2, [420, 720, 1140]),
+              MedicationPack(50, 1, [
+                420,
+                720,
+                1140,
+              ], continuesPreviousPack: true),
+            ],
+            callLead: 4,
+          ),
+          '2026-12-05T07:00',
+          '07:00',
+          '-PT9H30M',
+          23,
+        ),
+      ];
+      for (final (plan, cutoff, firstTime, trigger, count) in cases) {
+        final created = await mcp.call(planSave, {
+          'plan': _planInput(plan, calendar),
+          'effectiveAt': '2026-12-02T18:00:00Z',
+        });
+        final id = created['planId'];
+        final lookup = {'planId': id, 'at': cutoff};
+        final original = await mcp.call(planGet, lookup);
+        final originalRaw = await _raw(
+          mcp,
+          (original['hrefs'] as List).cast<String>(),
+        );
+        final request = map(original['saveInput']);
+        final input = {
+          ...request,
+          'effectiveAt': cutoff,
+          'plan': {
+            ...map(request['plan']),
+            'eveningReminder': {'time': '21:30'},
+          },
+        };
+        final dry = await mcp.call(planSave, {...input, 'dryRun': true});
+        expect(
+          map(dry['summary'])['text'],
+          contains('Reminder the evening before at'),
+        );
+        expect((await mcp.call(planGet, lookup))['revision'], 1);
+        final saved = await mcp.call(planSave, input);
+        expect(saved['summary'], dry['summary']);
+
+        final cold = await McpProcess.start(profile);
+        await cold.initialize();
+        final loaded = await cold.call(planGet, lookup);
+        expect(loaded['revision'], 2);
+        expect(map(map(loaded['saveInput'])['plan'])['eveningReminder'], {
+          'enabled': true,
+          'time': '21:30',
+        });
+        final raw = await _raw(cold, (loaded['hrefs'] as List).cast<String>());
+        final window = {
+          'calendar': calendar.toString(),
+          'from': '2026-12-02',
+          'until': '2027-01-12',
+        };
+        final events = maps((await cold.call('event_list', window))['events']);
+        var marked = 0;
+        for (final event in events) {
+          final start = wallIn(
+            DateTime.parse(event['start'] as String),
+            zone,
+          ).toIso8601String();
+          final expected =
+              event['planRole'] == 'dose' &&
+              start.compareTo(cutoff) >= 0 &&
+              start.substring(11, 16) == firstTime;
+          final master = IcalDocument.parse(raw[event['href']]!)
+              .calendars
+              .single
+              .components('VEVENT')
+              .single;
+          final alarms = master.components('VALARM');
+          expect(alarms.map((alarm) => alarm.property('TRIGGER')!.rawValue), [
+            'PT0S',
+            if (expected) trigger,
+          ], reason: '${plan.name} ${event['planRole']} $start');
+          expect(alarms.where(isEveningAlarm).length, expected ? 1 : 0);
+          if (expected) marked++;
+        }
+        expect(marked, count);
+
+        final ended = await cold.call(planEnd, {
+          'planId': id,
+          'expectedRevision': 2,
+          'effectiveAt': '2026-12-13T00:00',
+        });
+        expect((await cold.call(planGet, lookup))['ended'], true);
+        await undo(cold, ended);
+        final deleted = await cold.call(planEnd, {
+          'planId': id,
+          'expectedRevision': 2,
+          'deleteWhole': true,
+        });
+        await cold.call(planGet, lookup, 'not_found');
+        await undo(cold, deleted);
+        await undo(mcp, saved);
+        final restored = await mcp.call(planGet, lookup);
+        expect(map(restored['saveInput']), map(original['saveInput']));
+        expect(
+          await _raw(mcp, (restored['hrefs'] as List).cast<String>()),
+          originalRaw,
+        );
+        await undo(mcp, created);
+      }
+      final today = dayOf(wallIn(DateTime.now(), zone));
+      final single = MedicationPlan(
+        name: 'Single morning dose',
+        unit: 'vial',
+        start: today.add(const Duration(hours: 6, minutes: 30)),
+        zone: zone,
+        packs: const [
+          MedicationPack(1, 1, [390]),
+        ],
+        eveningReminderTime: defaultEveningReminderTime,
+        callLead: null,
+      );
+      final created = await mcp.call(planSave, {
+        'plan': _planInput(single, calendar),
+        'effectiveAt': today.toIso8601String().substring(0, 19),
+      });
+      final href = (created['hrefs'] as List).single as String;
+      Future<List<IcalComponent>> alarms() async =>
+          IcalDocument.parse((await _raw(mcp, [href]))[href]!).calendars.single
+              .components('VEVENT')
+              .single
+              .components('VALARM')
+              .toList();
+      Future<Map<String, Object?>> record(bool taken) async => mcp.call(
+        'medication_dose_taken',
+        {...key(await get(mcp, href)), 'taken': taken},
+      );
+      final marked = await record(true);
+      expect(map(marked['event'])['takenAt'], isNotNull);
+      expect(await alarms(), isEmpty);
+      final cleared = await record(false);
+      final restored = await alarms();
+      expect(restored.map((alarm) => alarm.property('TRIGGER')!.rawValue), [
+        'PT0S',
+        '-PT9H',
+      ]);
+      expect(restored.where(isEveningAlarm), hasLength(1));
+      await undo(mcp, cleared);
+      expect(await alarms(), isEmpty);
+      await undo(mcp, marked);
+      expect((await alarms()).where(isEveningAlarm), hasLength(1));
+      await undo(mcp, created);
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
   test(
     'taken dose tool verifies CalDAV, retries once and journals undo',
