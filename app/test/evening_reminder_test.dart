@@ -4,7 +4,6 @@ import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_index.dart';
-import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
@@ -40,7 +39,7 @@ void main() {
       CalendarSnapshot([medicationCalendar], medicationResources(change)),
       plan.zone,
     ).between(DateTime.utc(2026, 12, 2), DateTime.utc(2027, 1, 30));
-    final doseReminders = <(int, int, String)>[];
+    final packs = <int>{};
     for (final event in events) {
       final node = event.source!.component;
       final pack = MedicationDetail.read(node)?.pack;
@@ -55,9 +54,7 @@ void main() {
       expect(marked.map((alarm) => alarm.property('TRIGGER')!.rawValue), [
         ?expected,
       ]);
-      if (expected != null) {
-        doseReminders.add((pack!, time, expected));
-      }
+      if (expected != null) packs.add(pack!);
       if (pack != null) {
         expect(
           dayOf(wallIn(event.start, plan.zone)),
@@ -65,7 +62,7 @@ void main() {
         );
       }
     }
-    expect(doseReminders.map((dose) => dose.$1).toSet(), {0, 1, 2});
+    expect(packs, {0, 1, 2});
   });
 
   test('clock changes use elapsed duration and midnight uses PT24H', () {
@@ -186,16 +183,18 @@ void main() {
             checkedAt: null,
             visible: visible,
           );
-      expect(due(start), alarms);
+      final before = start.subtract(reminderTick);
+      expect(due(before), [evening]);
+      expect(due(start), [dose]);
       marks[evening.key] = ReminderMark(
         ReminderDisposition.snoozed,
-        until: start.add(reminderTick),
+        until: start.subtract(reminderTick ~/ 2),
       );
-      expect(due(start), [dose]);
-      expect(due(start.add(reminderTick)), [dose, evening]);
+      expect(due(before), isEmpty);
+      expect(due(start.subtract(reminderTick ~/ 2)), [evening]);
       expect(due(dose.event.end, visible: {evening.key}), [dose]);
       marks[evening.key] = ReminderMark.dismissed;
-      expect(due(start), [dose]);
+      expect(due(before), isEmpty);
       for (final (language, title, tomorrow, today) in [
         ('cs', 'Připomenutí léku', 'zítra 19:00', 'dnes 19:00'),
         ('en', 'Medicine reminder', 'tomorrow 19:00', 'today 19:00'),
@@ -226,59 +225,80 @@ void main() {
     },
   );
 
-  for (final (count, doseAlarm) in [(1, true), (1, false), (2, true)]) {
-    test(
-      'taking and clearing a dose in a series of $count with doseAlarm=$doseAlarm',
-      () {
-        final plan = isoprinosin(
-          eveningReminderTime: defaultEveningReminderTime,
-          callLead: null,
-          doseAlarm: doseAlarm,
-          packs: [
-            MedicationPack(count, 1, [1140]),
-          ],
-        );
-        final resource = medicationResources(medicationChange(plan)).single;
-        final zone = plan.zone;
-        final calendar = medicationCalendar;
-        final start = DateTime.utc(2026, 12, 2, 18);
-        final end = DateTime.utc(2026, 12, 3);
-        List<Reminder> alarms(CalendarResource value) => scheduleReminders(
-          CalendarSnapshot([calendar], [value]),
-          zone,
-          from: DateTime.utc(2026, 12, 1),
-          until: end,
-        ).where((alarm) => alarm.event.start.isAtSameMomentAs(start)).toList();
-        CalendarResource record(CalendarResource value, bool taken) {
-          final node = EventIndex(
-            CalendarSnapshot([calendar], [value]),
-            zone,
-          ).between(DateTime.utc(2026, 12, 2), end).single.source!;
-          return CalendarResource(
-            calendar: calendar.href,
-            href: value.href,
-            etag: '"edited"',
-            raw: EventResource(
-              value,
-              node,
-              zone,
-            ).setMedicationDoseTaken(taken, start),
-          );
-        }
+  test('the heads-up gives way to the reminder of its own dose', () {
+    for (final doseAlarm in [true, false]) {
+      final plan = isoprinosin(
+        eveningReminderTime: defaultEveningReminderTime,
+        doseAlarm: doseAlarm,
+        callLead: null,
+        packs: const [
+          MedicationPack(1, 1, [1140]),
+        ],
+      );
+      final start = DateTime.utc(2026, 12, 2, 18);
+      final alarms = scheduleReminders(
+        CalendarSnapshot([
+          medicationCalendar,
+        ], medicationResources(medicationChange(plan))),
+        plan.zone,
+        from: reminderSearchStart(start, {}),
+        until: start.add(reminderTick),
+      );
+      List<Reminder> due(DateTime now) => dueReminders(
+        alarms,
+        {},
+        zone: plan.zone,
+        now: now,
+        checkedAt: null,
+        visible: {},
+      );
+      expect(due(start.subtract(reminderTick)).map((a) => a.isEvening), [true]);
+      expect(due(start).map((alarm) => alarm.isEvening), [!doseAlarm]);
+    }
+  });
 
-        final original = alarms(resource);
-        expect(original.length, doseAlarm ? 2 : 1);
-        expect(original.first.isEvening, isTrue);
-        final taken = record(resource, true);
-        expect(alarms(taken), isEmpty);
-        final restored = record(taken, false);
-        expect(
-          alarms(restored).map((alarm) => alarm.key),
-          original.map((alarm) => alarm.key),
-        );
-      },
-    );
-  }
+  test(
+    'without its marker an alarm on a dose is an ordinary dose reminder',
+    () {
+      final plan = isoprinosin(
+        eveningReminderTime: defaultEveningReminderTime,
+        callLead: null,
+        packs: const [
+          MedicationPack(1, 1, [1140]),
+        ],
+      );
+      final start = DateTime.utc(2026, 12, 2, 18);
+      final resources = medicationResources(medicationChange(plan));
+      List<Reminder> alarms(List<CalendarResource> resources) =>
+          scheduleReminders(
+            CalendarSnapshot([medicationCalendar], resources),
+            plan.zone,
+            from: reminderSearchStart(start, {}),
+            until: start.add(reminderTick),
+          );
+      final stripped = [
+        for (final resource in resources)
+          CalendarResource(
+            calendar: resource.calendar,
+            href: resource.href,
+            etag: resource.etag,
+            raw: resource.raw.replaceAll(
+              '$medicationEveningProperty:TRUE\r\n',
+              '',
+            ),
+          ),
+      ];
+      expect(
+        stripped.map((resource) => resource.raw),
+        isNot(resources.map((r) => r.raw)),
+      );
+      final marked = alarms(resources);
+      final unmarked = alarms(stripped);
+      expect(marked.map((alarm) => alarm.isEvening), [true, false]);
+      expect(unmarked.map((alarm) => alarm.isEvening), [false, false]);
+      expect(unmarked.map((alarm) => alarm.isDose), [true, true]);
+    },
+  );
 
   test(
     'MCP evening input defaults, validation, summary and save round trip',

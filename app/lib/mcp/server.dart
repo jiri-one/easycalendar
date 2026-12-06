@@ -222,15 +222,13 @@ final _medicationPlan = Schema.object(
       description: 'Reminder at each dose. Defaults to true.',
     ),
     'eveningReminder': Schema.object(
-      description: 'Remind the evening before the first dose of each day in each dosing entry, independently of doseReminder. Omit to keep it off.',
+      description: 'Remind the evening before the first dose of each day in each dosing entry, independently of doseReminder. Omitted means off, also when changing a plan, so start from saveInput. The time is in the plan time zone and defaults to 21:30.',
       additionalProperties: false,
       properties: {
         'enabled': Schema.bool(
           description: 'Defaults to true when this object is supplied.',
         ),
-        'time': Schema.string(
-          description: 'HH:mm in the plan time zone. Defaults to 21:30.',
-        ),
+        'time': _planClock,
       },
     ),
     'callReminder': Schema.object(

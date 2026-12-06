@@ -36,8 +36,7 @@ class ReminderClock {
 
 DateTime reminderSearchStart(DateTime now, Map<String, ReminderMark> marks) {
   final recent = now.subtract(reminderCatchUp);
-  // An evening alarm can precede a dose by nearly 48 hours.
-  var start = now.subtract(const Duration(hours: 49));
+  var start = recent.subtract(const Duration(hours: 1));
   for (final entry in marks.entries) {
     final until = entry.value.until;
     if (until == null || until.isBefore(recent)) continue;
@@ -45,6 +44,56 @@ DateTime reminderSearchStart(DateTime now, Map<String, ReminderMark> marks) {
     if (trigger != null && trigger.isBefore(start)) start = trigger;
   }
   return start;
+}
+
+Reminder? nextReminder(
+  List<Reminder> candidates,
+  Map<String, ReminderMark> marks, {
+  required tz.Location zone,
+  required DateTime now,
+}) {
+  final doses = _doseTriggers(candidates);
+  Reminder? next;
+  DateTime? nextTime;
+  for (final reminder in candidates) {
+    final mark = marks[reminder.key];
+    if (mark?.disposition == ReminderDisposition.dismissed) continue;
+    final at = mark?.until ?? reminder.trigger;
+    if (!at.isAfter(now) ||
+        nextTime != null && !at.isBefore(nextTime) ||
+        _outlived(reminder, at, zone, doses)) {
+      continue;
+    }
+    next = reminder;
+    nextTime = at;
+  }
+  return next;
+}
+
+Map<String, DateTime> _doseTriggers(List<Reminder> reminders) {
+  final first = <String, DateTime>{};
+  for (final reminder in reminders) {
+    if (reminder.isEvening) continue;
+    first.update(
+      reminder.occurrence,
+      (known) => reminder.trigger.isBefore(known) ? reminder.trigger : known,
+      ifAbsent: () => reminder.trigger,
+    );
+  }
+  return first;
+}
+
+// A heads-up ends with its dose, or when the dose's own reminder arrives.
+bool _outlived(
+  Reminder reminder,
+  DateTime at,
+  tz.Location zone,
+  Map<String, DateTime> doses,
+) {
+  if (!reminder.isEvening) return false;
+  if (!at.isBefore(reminder.eventEnd(zone))) return true;
+  final dose = doses[reminder.occurrence];
+  return dose != null && !dose.isAfter(at);
 }
 
 List<Reminder> dueReminders(
@@ -62,6 +111,7 @@ List<Reminder> dueReminders(
           now.difference(checkedAt) <= reminderTick * 2
       ? checkedAt
       : null;
+  final doses = _doseTriggers(reminders);
   return [
     for (final reminder in reminders)
       if (_isDue(
@@ -72,6 +122,7 @@ List<Reminder> dueReminders(
         recent,
         liveSince,
         visible,
+        doses,
       ))
         reminder,
   ]..sort((a, b) {
@@ -90,11 +141,12 @@ bool _isDue(
   DateTime recent,
   DateTime? liveSince,
   Set<String> visible,
+  Map<String, DateTime> doses,
 ) {
   if (mark?.disposition == ReminderDisposition.dismissed) return false;
   final at = mark?.until ?? reminder.trigger;
   if (at.isAfter(now)) return false;
-  if (reminder.isEvening) return reminder.eventEnd(zone).isAfter(now);
+  if (reminder.isEvening) return !_outlived(reminder, now, zone, doses);
   if (at.isBefore(recent)) return false;
   return mark?.disposition == ReminderDisposition.snoozed ||
       visible.contains(reminder.key) ||

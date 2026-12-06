@@ -165,11 +165,6 @@ class EventDraft {
   );
 }
 
-const eveningAlarmProperty = 'X-EASYCALENDAR-EVENING-REMINDER';
-
-bool isEveningAlarm(IcalComponent alarm) =>
-    alarm.property(eveningAlarmProperty)?.rawValue.toUpperCase() == 'TRUE';
-
 class EventAlarm {
   const EventAlarm.before(this.before, {this.evening = false})
     : original = null;
@@ -194,7 +189,7 @@ class EventAlarm {
       IcalProperty.value('ACTION', 'DISPLAY'),
       IcalProperty.value('DESCRIPTION', escapeIcalText(title)),
       IcalProperty.value('TRIGGER', duration),
-      if (evening) IcalProperty.value(eveningAlarmProperty, 'TRUE'),
+      if (evening) IcalProperty.value(medicationEveningProperty, 'TRUE'),
     ]);
   }
 }

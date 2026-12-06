@@ -5,7 +5,6 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar.dart';
 import 'calendar_time.dart';
-import 'event_edit.dart' show isEveningAlarm;
 import 'event_index.dart';
 import 'icalendar.dart';
 import 'invitation.dart' show calendarAddress;
@@ -26,11 +25,17 @@ class Reminder {
   final String alarmIdentity;
   final bool isEvening;
 
-  late final String key = jsonEncode([
+  late final List<String?> _occurrence = [
     event.calendar.href.toString(),
     event.source?.resource.href.toString(),
     event.source?.uid,
     (event.source?.anchor ?? event.start).toUtc().toIso8601String(),
+  ];
+
+  late final String occurrence = jsonEncode(_occurrence);
+
+  late final String key = jsonEncode([
+    ..._occurrence,
     alarmIdentity,
     trigger.toUtc().toIso8601String(),
   ]);
@@ -62,6 +67,8 @@ const _maxSeriesOccurrences = 10000;
 const _maxSeriesFirings = 10000;
 const _maxWindowSpan = Duration(days: 32);
 const _maxComponentAlarms = 256;
+// An evening alarm can precede its dose by nearly 48 hours, a day beyond the catch-up window.
+const _eveningReach = Duration(hours: 24);
 
 List<Reminder> scheduleReminders(
   CalendarSnapshot snapshot,
@@ -88,9 +95,18 @@ List<Reminder> scheduleReminders(
             ?_Alarm.read(alarm),
         ],
     };
+    final reach =
+        alarms.values.any((nodeAlarms) => nodeAlarms.any((a) => a.evening))
+        ? _eveningReach
+        : Duration.zero;
+    final seriesFrom = from.subtract(reach);
+    final seriesLocalFrom = localFrom.subtract(reach);
     var firings = _maxSeriesFirings;
     void add(CalendarEvent event, _Alarm alarm, DateTime trigger) {
-      if (trigger.isBefore(from) || !trigger.isBefore(until)) return;
+      if (trigger.isBefore(alarm.evening ? seriesFrom : from) ||
+          !trigger.isBefore(until)) {
+        return;
+      }
       final evening = alarm.evening && isMedicationDose(event.source!.master);
       final reminder = Reminder(
         event: event,
@@ -108,7 +124,10 @@ List<Reminder> scheduleReminders(
       for (final alarm in entry.value) {
         if (alarm.absolute case final anchor?) {
           if (alarm
-              .offsetsIn(from.difference(anchor), until.difference(anchor))
+              .offsetsIn(
+                seriesFrom.difference(anchor),
+                until.difference(anchor),
+              )
               .isNotEmpty) {
             absolute.putIfAbsent(entry.key, () => []).add(alarm);
           }
@@ -133,7 +152,7 @@ List<Reminder> scheduleReminders(
         for (final alarm in absoluteAlarms) {
           final anchor = alarm.absolute!;
           for (final offset in alarm.offsetsIn(
-            from.difference(anchor),
+            seriesFrom.difference(anchor),
             until.difference(anchor),
           )) {
             add(event, alarm, anchor.add(offset));
@@ -147,7 +166,7 @@ List<Reminder> scheduleReminders(
     final ranges = _mergeWindows({
       for (final offset in offsets)
         (
-          shiftDays(dayOf(localFrom.subtract(offset)), -1),
+          shiftDays(dayOf(seriesLocalFrom.subtract(offset)), -1),
           shiftDays(dayOf(localUntil.subtract(offset)), 2),
         ),
     });
@@ -162,7 +181,7 @@ List<Reminder> scheduleReminders(
         for (final alarm in alarms[event.source!.component] ?? <_Alarm>[]) {
           if (alarm.absolute != null) continue;
           final base = alarm.relatedEnd ? event.end : event.start;
-          final earliest = event.allDay ? wallFrom : from;
+          final earliest = event.allDay ? wallFrom : seriesFrom;
           final latest = event.allDay ? wallUntil : until;
           for (final offset in alarm.offsetsIn(
             earliest.difference(base),

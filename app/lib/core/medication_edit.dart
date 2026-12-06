@@ -498,6 +498,7 @@ List<EventDraft> medicationDrafts(
       }
       final dose = lane[first];
       final pack = plan.packs[dose.pack];
+      final alarms = plan.doseAlarms(dose.pack, time);
       final physicalPack = packNumbers[dose.pack];
       final end = lastByPack[physicalPack]!;
       final fromNextPack = dose.fromNextPack(packNumbers);
@@ -524,13 +525,9 @@ List<EventDraft> medicationDrafts(
           ].join('\n'),
           rule: count == 1 ? null : 'FREQ=$frequency;COUNT=$count',
           alarms: [
-            if (plan.doseAlarm) const EventAlarm.before(Duration.zero),
-            if (plan.eveningReminderTime case final evening?
-                when time == pack.times.reduce(min))
-              EventAlarm.before(
-                Duration(minutes: 1440 - evening + time),
-                evening: true,
-              ),
+            if (alarms.atDose) const EventAlarm.before(Duration.zero),
+            if (alarms.evening case final offset?)
+              EventAlarm.before(offset, evening: true),
           ],
           kind: EventKind.medication,
           medication: state,

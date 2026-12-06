@@ -103,7 +103,7 @@ void main() {
   test('a snoozed reminder keeps its delivery time across later ticks', () {
     final event = alarm(
       'snoozed',
-      const Duration(hours: 50),
+      const Duration(hours: 26),
       const Duration(hours: 1),
     );
     final delivery = now.subtract(const Duration(minutes: 5));
@@ -136,6 +136,82 @@ void main() {
       ),
       [event],
     );
+  });
+
+  test('the next reminder skips a heads-up that its dose has outlived', () {
+    final dose = CalendarEvent(
+      calendar: calendar,
+      start: now.add(const Duration(hours: 3)),
+      end: now.add(const Duration(hours: 3, minutes: 30)),
+      allDay: false,
+      title: 'Dose',
+    );
+    Reminder evening(Duration trigger) => Reminder(
+      event: dose,
+      trigger: now.add(trigger),
+      alarmIdentity: 'evening',
+      isEvening: true,
+    );
+    final ahead = evening(const Duration(hours: 2));
+    final snoozed = evening(const Duration(hours: -1));
+    final ordinary = alarm(
+      'ordinary',
+      const Duration(hours: -5),
+      const Duration(hours: 6),
+    );
+    final marks = {
+      snoozed.key: ReminderMark(
+        ReminderDisposition.snoozed,
+        until: now.add(const Duration(hours: 4)),
+      ),
+    };
+    Reminder? next(List<Reminder> candidates) =>
+        nextReminder(candidates, marks, zone: tz.UTC, now: now);
+    expect(next([snoozed, ordinary]), ordinary);
+    expect(next([snoozed, ahead, ordinary]), ahead);
+    expect(next([snoozed]), isNull);
+  });
+
+  test('the list and the preview end a heads-up when its dose arrives', () {
+    final dose = CalendarEvent(
+      calendar: calendar,
+      start: now.add(const Duration(hours: 3)),
+      end: now.add(const Duration(hours: 3, minutes: 30)),
+      allDay: false,
+      title: 'Dose',
+    );
+    final own = Reminder(
+      event: dose,
+      trigger: dose.start,
+      alarmIdentity: 'own',
+    );
+    final evening = Reminder(
+      event: dose,
+      trigger: now.subtract(const Duration(hours: 9)),
+      alarmIdentity: 'evening',
+      isEvening: true,
+    );
+    final marks = {
+      evening.key: ReminderMark(
+        ReminderDisposition.snoozed,
+        until: dose.start.add(const Duration(minutes: 3)),
+      ),
+    };
+    final later = dose.start.add(const Duration(minutes: 4));
+    List<Reminder> due(List<Reminder> candidates) => dueReminders(
+      candidates,
+      marks,
+      zone: tz.UTC,
+      now: later,
+      checkedAt: null,
+      visible: {},
+    );
+    Reminder? next(List<Reminder> candidates) =>
+        nextReminder(candidates, marks, zone: tz.UTC, now: now);
+    expect(due([evening, own]), [own]);
+    expect(due([evening]), [evening]);
+    expect(next([evening, own]), own);
+    expect(next([evening]), evening);
   });
 
   test('the wall clock detects suspend, a rewind and an overdue timer', () {

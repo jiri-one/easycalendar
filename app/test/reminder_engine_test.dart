@@ -3,6 +3,7 @@ import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
+import 'package:easycalendar/core/reminder_history.dart';
 import 'package:easycalendar/core/reminders.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
@@ -123,6 +124,40 @@ void main() {
     expect(
       reminders.singleWhere((entry) => entry.event.title == 'Ordinary').trigger,
       DateTime.utc(2026, 12, 3, 10),
+    );
+  });
+
+  test('the key keeps the format that stored marks were written with', () {
+    final reminder = _schedule(
+      vevent('stored', [
+        'DTSTART:20261203T100000Z',
+        ..._alarm('-PT10M', extra: ['UID:ring']),
+      ]),
+      until: DateTime.utc(2026, 12, 4),
+    ).single;
+    expect(
+      reminder.key,
+      '["https://fixture.invalid/reminders/",'
+      '"https://fixture.invalid/reminders/events.ics","stored",'
+      '"2026-12-03T10:00:00.000Z","uid:ring","2026-12-03T09:50:00.000Z"]',
+    );
+  });
+
+  test('a dense ordinary series keeps its current trigger in the window', () {
+    final now = DateTime.utc(2026, 12, 4, 12);
+    final reminders = _schedule(
+      vevent('dense-ordinary', [
+        'SUMMARY:Dense',
+        'DTSTART:20261201T000000Z',
+        'RRULE:FREQ=MINUTELY',
+        ..._alarm('PT0S', extra: ['REPEAT:4', 'DURATION:PT10S']),
+      ]),
+      from: reminderSearchStart(now, {}),
+      until: now.add(const Duration(minutes: 1)),
+    );
+    expect(
+      reminders.any((entry) => entry.trigger.isAtSameMomentAs(now)),
+      isTrue,
     );
   });
 

@@ -6,6 +6,7 @@ import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/core/medication_text.dart';
+import 'package:easycalendar/core/reminders.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
@@ -133,50 +134,6 @@ void main() {
     }
   });
 
-  test(
-    'a plan rewrite keeps the original alarm of a taken standalone dose',
-    () {
-      const packs = [
-        MedicationPack(1, 1, [1140]),
-      ];
-      final original = medicationResources(
-        medicationChange(isoprinosin(packs: packs, callLead: null)),
-      ).single;
-      final marked = record(doses([original]).single, medicationNow);
-      final history = MedicationHistory.find(
-        snapshot([marked]),
-        'medication-fixture',
-      )!;
-      final cutoff = DateTime.utc(2026, 12, 3);
-      final next = MedicationState(
-        history.state.id,
-        2,
-        isoprinosin(
-          packs: packs,
-          callLead: null,
-          doseAlarm: false,
-          eveningReminderTime: defaultEveningReminderTime,
-        ),
-        null,
-        null,
-      );
-      final raw = history.records.single.endAt(
-        marked,
-        cutoff,
-        cutoff,
-        plan: next.encode(),
-      )!;
-      final rewritten = doses([withRaw(marked, raw)]).single;
-      final restored = doses([record(rewritten, cutoff, taken: false)]).single;
-      expect(
-        restored.source!.component
-            .components('VALARM')
-            .map((alarm) => alarm.property('TRIGGER')?.rawValue),
-        ['PT0S'],
-      );
-    },
-  );
-
   test('a moved occurrence keeps its time and custom data, with master alarms on unmark', () {
     final event = doses(
       medicationResources(
@@ -231,6 +188,40 @@ void main() {
       hasLength(1),
     );
   });
+
+  for (final (count, doseAlarm) in [(1, true), (1, false), (2, true)]) {
+    test(
+      'taking and clearing a dose in a series of $count with doseAlarm=$doseAlarm',
+      () {
+        final plan = isoprinosin(
+          eveningReminderTime: defaultEveningReminderTime,
+          callLead: null,
+          doseAlarm: doseAlarm,
+          packs: [
+            MedicationPack(count, 1, [1140]),
+          ],
+        );
+        final start = DateTime.utc(2026, 12, 2, 18);
+        List<Reminder> alarms(CalendarResource value) => scheduleReminders(
+          snapshot([value]),
+          plan.zone,
+          from: DateTime.utc(2026, 12, 1),
+          until: DateTime.utc(2026, 12, 3),
+        ).where((alarm) => alarm.event.start.isAtSameMomentAs(start)).toList();
+        final resource = medicationResources(medicationChange(plan)).single;
+        final original = alarms(resource);
+        expect(original.length, doseAlarm ? 2 : 1);
+        expect(original.first.isEvening, isTrue);
+        final taken = record(doses([resource]).first, start);
+        expect(alarms(taken), isEmpty);
+        final restored = record(doses([taken]).first, start, taken: false);
+        expect(
+          alarms(restored).map((alarm) => alarm.key),
+          original.map((alarm) => alarm.key),
+        );
+      },
+    );
+  }
 
   test('only doses today or earlier in their own zone qualify', () {
     final plan = isoprinosin();

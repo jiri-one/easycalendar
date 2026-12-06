@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_time.dart';
 import 'package:easycalendar/core/event_index.dart';
-import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';

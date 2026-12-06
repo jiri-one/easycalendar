@@ -73,6 +73,17 @@ class MedicationPlan {
 
   bool get hasDoseChanges => packs.any((pack) => pack.continuesPreviousPack);
 
+  ({bool atDose, Duration? evening}) doseAlarms(int entry, int time) {
+    final evening = eveningReminderTime;
+    final times = entry < packs.length ? packs[entry].times : const <int>[];
+    return (
+      atDose: doseAlarm,
+      evening: evening != null && times.isNotEmpty && time == times.reduce(min)
+          ? Duration(minutes: 1440 - evening + time)
+          : null,
+    );
+  }
+
   List<int> get packNumbers =>
       medicationPackNumbers(packs.map((pack) => pack.continuesPreviousPack));
 

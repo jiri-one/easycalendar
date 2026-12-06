@@ -469,22 +469,6 @@ class _ReminderService {
     await _findPreview();
   }
 
-  Reminder? _next(List<Reminder> candidates, DateTime now) {
-    Reminder? next;
-    DateTime? nextTime;
-    for (final reminder in candidates) {
-      final mark = _marks[reminder.key];
-      if (mark?.disposition == ReminderDisposition.dismissed) continue;
-      final at = mark?.until ?? reminder.trigger;
-      if (!at.isAfter(now) || nextTime != null && !at.isBefore(nextTime)) {
-        continue;
-      }
-      next = reminder;
-      nextTime = at;
-    }
-    return next;
-  }
-
   Future<void> _findPreview() async {
     if (_closing ||
         _lookingForPreview ||
@@ -499,7 +483,7 @@ class _ReminderService {
     final revision = _revision;
     try {
       final now = DateTime.now();
-      var upcoming = _next(_candidates, now);
+      var upcoming = nextReminder(_candidates, _marks, zone: _zone, now: now);
       var from = _expandedAt?.add(_horizon) ?? now;
       for (final span in const [Duration(days: 366), Duration(days: 3660)]) {
         if (upcoming != null || !_focusPending) break;
@@ -511,7 +495,12 @@ class _ReminderService {
             !_focusPending) {
           return;
         }
-        upcoming = _next(farther, DateTime.now());
+        upcoming = nextReminder(
+          farther,
+          _marks,
+          zone: _zone,
+          now: DateTime.now(),
+        );
         from = until;
       }
       if (upcoming == null) {

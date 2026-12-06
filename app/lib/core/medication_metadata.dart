@@ -13,6 +13,7 @@ const medicationPlanProperty = 'X-EASYCALENDAR-MEDICATION-PLAN';
 const medicationDoseProperty = 'X-EASYCALENDAR-MEDICATION-DOSE';
 const medicationWriteProperty = 'X-EASYCALENDAR-MEDICATION-WRITE-ID';
 const medicationTakenProperty = 'X-EASYCALENDAR-MEDICATION-TAKEN';
+const medicationEveningProperty = 'X-EASYCALENDAR-MEDICATION-EVENING-REMINDER';
 const medicationCallMarker = 'call';
 const doseTitlePrefix = '✓ ';
 
@@ -66,6 +67,9 @@ extension MedicationDoseEvent on CalendarEvent {
 bool isMedicationDose(IcalComponent master) =>
     medicationIdOf(master)?.isNotEmpty == true &&
     MedicationDetail.read(master) != null;
+
+bool isEveningAlarm(IcalComponent alarm) =>
+    alarm.property(medicationEveningProperty)?.rawValue.toUpperCase() == 'TRUE';
 
 bool isMedicationCategory(String value) =>
     const {'medication', 'lék'}.contains(value.trim().toLowerCase());

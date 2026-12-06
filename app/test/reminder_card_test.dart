@@ -3,10 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
-import 'package:easycalendar/core/medication_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
-import 'package:easycalendar/core/medication_text.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/reminders.dart';
 import 'package:easycalendar/platform/desktop.dart';
@@ -266,8 +264,14 @@ void main() {
   });
 
   for (final (language, title, relativeTime, done, doseTitle) in [
-    ('cs', 'Připomenutí léku', 'dnes 07:00', 'Hotovo', 'Čas na lék'),
-    ('en', 'Medicine reminder', 'today 07:00', 'Done', 'Time for medicine'),
+    ('cs', 'Připomenutí léku', 'Dnes, 07:00–07:30', 'Hotovo', 'Čas na lék'),
+    (
+      'en',
+      'Medicine reminder',
+      'Today, 07:00–07:30',
+      'Done',
+      'Time for medicine',
+    ),
   ]) {
     testWidgets('evening reminder uses generic actions and text in $language', (
       tester,
@@ -276,15 +280,9 @@ void main() {
         contacts: true,
         eveningReminderTime: defaultEveningReminderTime,
       );
-      final change = MedicationChange.save(
+      final change = medicationChange(
         plan,
-        medicationCalendar.href,
-        previewMedication(
-          plan,
-          usage: const MedicationUsage(),
-          now: medicationNow,
-        ),
-        MedicationText(language, language == 'en' ? 'en_GB' : 'cs'),
+        czech: language == 'cs',
         id: 'evening-card',
       );
       final reminders = scheduleReminders(
@@ -302,7 +300,7 @@ void main() {
       await card.paint(tester, points: 18);
       await _nativeFocus(tester, card, true);
       expect(find.text(title), findsOneWidget);
-      expect(find.text(relativeTime), findsOneWidget);
+      expect(find.text(relativeTime), findsNWidgets(2));
       expect(find.text(doseTitle), findsOneWidget);
       expect(find.textContaining(done), findsOneWidget);
       expect(find.byKey(const Key('reminder-dismiss')), findsNothing);
