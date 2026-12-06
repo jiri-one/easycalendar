@@ -12,7 +12,6 @@ import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:timezone/data/latest_all.dart' as zones;
 
-import '../test/support/invitations.dart' show sample;
 import '../test/support/medication.dart';
 import 'fixtures.dart';
 import 'mcp_support.dart';
@@ -37,7 +36,7 @@ void main() {
     expect(await mcp.request('ping'), isEmpty);
   });
 
-  test('settles a pending scheduling rewrite against DAViCal Go', () async {
+  test('settles a pending scheduling rewrite over CalDAV', () async {
     final proxy = await DavTestProxy.start();
     final profile = await McpProfile.create(proxy.uri);
     final mcp = await McpProcess.start(profile);
@@ -64,8 +63,8 @@ BEGIN:VEVENT
 UID:easycalendar-scheduling-settle-$since
 DTSTAMP:20261001T120000Z
 DTSTART:20261219T180000Z
-ORGANIZER:mailto:attendee@example.invalid
-ATTENDEE;PARTSTAT=ACCEPTED:mailto:organizer@example.invalid
+ORGANIZER:mailto:$attendeeAddress
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:$organizerAddress
 SUMMARY:Meeting for journal settlement
 END:VEVENT
 END:VCALENDAR
@@ -86,21 +85,11 @@ END:VCALENDAR
     journal.close();
     final uncertain = {'changeId': interrupted.id};
     final href = member.toString();
-    final put = await remote.put(
-      testDav.resolve(member.path),
-      body: encodeIcalendar(ics),
-      headers: {
-        'Authorization': basicAuthorization(),
-        'If-None-Match': '*',
-        'Content-Type': 'text/calendar; charset=utf-8',
-      },
-    );
-    expect(put.statusCode, 201);
+    await putNewEvent(remote, testDav.resolve(member.path), ics);
     final stored = await mcp.call('event_get', {'href': href, 'raw': true});
-    final scheduled = Platform.environment['ENABLE_SCHEDULING'] == 'true';
     expect(
       (stored['icalendar'] as String).contains('SCHEDULE-STATUS='),
-      scheduled,
+      davicalScheduling,
     );
 
     proxy.reject = (request) => request.method == 'GET' ? 503 : null;
@@ -152,7 +141,9 @@ END:VCALENDAR
     });
     expect(
       rescheduled['icalendar'],
-      contains(scheduled ? 'PARTSTAT=NEEDS-ACTION' : 'PARTSTAT=ACCEPTED'),
+      contains(
+        davicalScheduling ? 'PARTSTAT=NEEDS-ACTION' : 'PARTSTAT=ACCEPTED',
+      ),
     );
     final settledMove = maps((await mcp.call('changes_list'))['changes'])
         .singleWhere((entry) => entry['changeId'] == move.id);
@@ -162,7 +153,7 @@ END:VCALENDAR
     expect(restored['start'], '2026-12-19T18:00:00.000Z');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('stdio tools and conditional undo against DAViCal Go', () async {
+  test('stdio tools and conditional undo over CalDAV', () async {
     final proxy = await DavTestProxy.start();
     final profile = await McpProfile.create(proxy.uri);
     final mcp = await McpProcess.start(profile);
@@ -218,15 +209,23 @@ END:VCALENDAR
       );
       expect(result.statusCode, 204);
     });
-    await mcp.call('change_undo', {
-      'changeId': createdCalendar['changeId'],
-    }, 'unsupported_precondition');
+    if (isStalwart) {
+      final empty = await mcp.call('calendar_create', {'name': 'Undo empty'});
+      await undo(mcp, empty);
+    } else {
+      await mcp.call('change_undo', {
+        'changeId': createdCalendar['changeId'],
+      }, 'unsupported_precondition');
+    }
     final rename = await mcp.call('calendar_update', {
       'calendar': calendar,
       'name': 'MCP Renamed',
       'color': '#123456',
     });
-    expect(map(rename['calendar'])['color'], '#123456');
+    expect(
+      comparableCalendarColor(map(rename['calendar'])['color'] as String?),
+      '#123456',
+    );
     expect(map(rename['calendar'])['name'], 'MCP Renamed');
     final clear = await mcp.call('calendar_update', {
       'calendar': calendar,
@@ -747,36 +746,28 @@ END:VCALENDAR
       isNot(contains('Imported one')),
     );
 
-    final schedule = Platform.environment['ENABLE_SCHEDULING'] == 'true';
-    final outlook = sample('outlook');
+    final outlook = testInvitation('outlook');
     final uid = outlook.uid;
     await removeEvent(remote, realCalendar, uid);
-    if (schedule) {
-      final organizer = connect(
-        alternate,
-        url: testDav,
-        user: 'easycalendar-organizer',
-        password: 'easycalendar-organizer-local',
-      );
-      final inbox = testDav.resolve('/easycalendar-organizer/.in/');
+    if (davicalScheduling) {
+      final organizer = connectDavicalOrganizer(alternate, base: testDav);
+      final inbox = davicalOrganizerInbox(base: testDav);
       final item = inbox.resolve('easycalendar$uid.ics');
       addTearDown(() async {
         final reply = await organizer.getResource(inbox, item);
         if (reply != null) await organizer.deleteResource(reply);
       });
     }
-    final fixture = File(path.absolute('test/fixtures/invitations/outlook.ics'))
-        .path;
     final request = {
-      'path': fixture,
+      'path': await profile.createIcs('outlook.ics', invitationIcs('outlook')),
       'calendar': calendar,
       'response': 'accept',
       'save_to': path.join(profile.directory.path, 'reply.ics'),
     };
     var accept = await mcp.call('invitation_respond', request);
-    expect(accept['delivery'], schedule ? 'server' : 'draft');
+    expect(accept['delivery'], davicalScheduling ? 'server' : 'draft');
     expect(accept['schedulingMayNotify'], true);
-    if (schedule) {
+    if (davicalScheduling) {
       final reversal = await undo(mcp, accept);
       final notice = map(reversal['invitationReply']);
       expect(notice['message'], contains('organizer already has'));
@@ -811,9 +802,7 @@ END:VCALENDAR
     expect(decline['reply'], contains('PARTSTAT=DECLINED'));
     await undo(mcp, decline);
 
-    final cancellation = await File(
-      'test/fixtures/invitations/outlook-cancelled.ics',
-    ).readAsString();
+    final cancellation = invitationIcs('outlook-cancelled');
     final cancelled = await mcp.call('invitation_respond', {
       'ics': cancellation,
       'response': 'keep_cancelled',
@@ -840,35 +829,10 @@ END:VCALENDAR
     await mcp.call('change_undo', {
       'changeId': createdCalendar['changeId'],
     }, 'calendar_not_empty');
+    expect((await get(mcp, href))['title'], 'MCP průběh');
     expect(await profile.hasOwner('one.jiri.easycalendar'), false);
   }, timeout: const Timeout(Duration(minutes: 3)));
 }
-
-Future<Map<String, Object?>> get(McpProcess mcp, String href) async =>
-    map((await mcp.call('event_get', {'href': href}))['event']);
-
-Map<String, Object?> key(
-  Map<String, Object?> event, {
-  bool etag = true,
-  bool recurrenceId = true,
-}) => {
-  'href': event['href'],
-  if (etag) 'etag': event['etag'],
-  if (recurrenceId && event['recurrenceId'] != null)
-    'recurrenceId': event['recurrenceId'],
-};
-
-Future<Map<String, Object?>> updateEvent(
-  McpProcess mcp,
-  Map<String, Object?> event,
-  String scope,
-  Map<String, Object?> fields, {
-  String? error,
-}) => mcp.call('event_update', {
-  ...key(event),
-  'scope': scope,
-  'changes': fields,
-}, error);
 
 Future<List<Map<String, Object?>>> occurrences(
   McpProcess mcp, {

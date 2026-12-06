@@ -37,6 +37,16 @@ Uri accountUri(String input) {
   return uri;
 }
 
+String _withoutTrailingSlash(String path) =>
+    path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+
+bool _sameCollection(Uri a, Uri b) =>
+    _withoutTrailingSlash(a.path) == _withoutTrailingSlash(b.path);
+
+Uri calendarMemberUri(Uri parent, String name) => parent.replace(
+  path: '${_withoutTrailingSlash(parent.path)}/${Uri.encodeComponent(name)}',
+);
+
 String _escape(String text) =>
     const HtmlEscape(HtmlEscapeMode.element).convert(text);
 
@@ -367,14 +377,13 @@ class CalDavClient {
     final calendars = <Uri, CalendarInfo>{};
     for (final home in homes) {
       final (actual, listing) = await _props(home, _discoveryProperties, 1);
-      final homePath = _withoutTrailingSlash(actual.path);
       for (final item in listing.entries) {
-        final path = _withoutTrailingSlash(_resolve(actual, item.href).path);
+        final home = _sameCollection(_resolve(actual, item.href), actual);
         final status = item.status;
         final successful = item.propertyStatuses.any(
           (code) => code >= 200 && code < 300,
         );
-        if (path == homePath && status == null && !successful) {
+        if (home && status == null && !successful) {
           throw DavFailure(
             'calendar discovery',
             status: item.propertyStatuses.firstOrNull,
@@ -382,7 +391,7 @@ class CalDavClient {
           );
         }
         if (status != null && status != 200) {
-          if (path != homePath && const [403, 404, 410].contains(status)) {
+          if (!home && const [403, 404, 410].contains(status)) {
             continue;
           }
           throw DavFailure(
@@ -397,9 +406,6 @@ class CalDavClient {
     }
     return calendars.values.toList();
   }
-
-  String _withoutTrailingSlash(String path) =>
-      path.endsWith('/') ? path.substring(0, path.length - 1) : path;
 
   Future<Set<Uri>> _homeUrls(Uri base, DavEntry entry) async {
     final homes = <Uri>{};
@@ -518,14 +524,8 @@ class CalDavClient {
     void Function(Uri)? beforeCreate,
   ) {
     final id = 'easycalendar-${randomCalendarUid()}';
-    final segments = home.pathSegments.toList();
-    if (segments.lastOrNull == '') segments.removeLast();
-    final target = Uri(
-      scheme: home.scheme,
-      host: home.host,
-      port: home.port,
-      pathSegments: ['', ...segments, id, ''],
-    );
+    final member = calendarMemberUri(home, id);
+    final target = member.replace(path: '${member.path}/');
 
     beforeCreate?.call(target);
     return createCalendarAt(target, name, null);
@@ -663,7 +663,10 @@ class CalDavClient {
         problem: DavProblem.unverified,
       );
     }
-    if (saved.name != updatedName || saved.color != updatedColor) {
+    if (!sameCalendarMetadata(
+      (saved.name, saved.color),
+      (updatedName, updatedColor),
+    )) {
       throw const ResourceConflict();
     }
     return saved;
@@ -798,8 +801,9 @@ class CalDavClient {
     }
     final changes = <DavChange>[];
     for (final entry in result.entries) {
-      final href = _resourceHref(calendar, base, entry.href);
+      if (_sameCollection(_resolve(base, entry.href), calendar)) continue;
       final status = entry.status;
+      final href = _resourceHref(calendar, base, entry.href);
       if (status == 404 || status == 410) {
         changes.add(DavChange(href, deleted: true));
       } else if (status != null && (status < 200 || status >= 300) ||
@@ -833,10 +837,7 @@ class CalDavClient {
           when status < 200 || status >= 300) {
         throw DavFailure('ETag listing', status: status);
       }
-      if (href == calendar ||
-          href == base ||
-          href.path == '${calendar.path}/' ||
-          '${href.path}/' == calendar.path) {
+      if (_sameCollection(href, calendar) || _sameCollection(href, base)) {
         foundCollection = true;
         continue;
       }

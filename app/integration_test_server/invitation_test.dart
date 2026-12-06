@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/calendar_file.dart';
 import 'package:easycalendar/core/icalendar.dart';
@@ -13,38 +11,27 @@ import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../test/support/ical_fixtures.dart';
-import '../test/support/invitations.dart' show identities, sample;
 import 'fixtures.dart';
 
 void main() {
   setUpAll(zones.initializeTimeZones);
 
-  test('round-trips attendee actions against DAViCal Go', () async {
+  test('round-trips attendee actions over CalDAV', () async {
     final httpClient = http.Client();
     addTearDown(httpClient.close);
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);
     final client = connect(httpClient);
-    final scheduling = Platform.environment['ENABLE_SCHEDULING'] == 'true';
-    final organizer = connect(
-      httpClient,
-      user: 'easycalendar-organizer',
-      password: 'easycalendar-organizer-local',
-    );
-    if (scheduling) {
-      expect(
-        await organizer.calendarAddresses(),
-        contains('organizer@example.invalid'),
-      );
+    final organizer = connectDavicalOrganizer(httpClient);
+    if (davicalScheduling) {
+      expect(await organizer.calendarAddresses(), contains(organizerAddress));
     }
-    final calendar = endpoint.resolve('/easycalendar/personal/');
+    final calendar = testCalendar('personal');
     await CalendarSync(cache, client).run();
-    expect(
-      await client.calendarAddresses(),
-      contains('attendee@example.invalid'),
-    );
+    expect(await client.calendarAddresses(), contains(attendeeAddress));
     final writer = EventWriter(cache, client, tz.UTC);
-    final original = sample('outlook');
+    final identities = {attendeeAddress};
+    final original = testInvitation('outlook');
     final identity = original.invitees(identities).single;
     addTearDown(() => removeEvent(client, calendar, original.uid));
     await removeEvent(client, calendar, original.uid);
@@ -66,13 +53,13 @@ void main() {
       'ACCEPTED',
     );
     expect(eventUid(root), original.uid);
-    if (scheduling) {
+    if (davicalScheduling) {
       final status = invitationMaster(root)
           .property('ORGANIZER')!
           .parameter('SCHEDULE-STATUS');
       expect(status, '1.2');
       expect(accepted.serverScheduled, isTrue);
-      final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+      final inbox = davicalOrganizerInbox();
       final replyHref = inbox.resolve('easycalendar${original.uid}.ics');
       addTearDown(() async {
         final reply = await organizer.getResource(inbox, replyHref);
@@ -85,7 +72,7 @@ void main() {
       expect(accepted.serverScheduled, isFalse);
     }
 
-    final updated = sample('outlook-updated');
+    final updated = testInvitation('outlook-updated');
     await writer.respond(
       updated,
       InvitationAction.update,
@@ -106,7 +93,7 @@ void main() {
       'preserve',
     );
 
-    final instance = sample('outlook-instance');
+    final instance = testInvitation('outlook-instance');
     final response = await writer.respond(
       instance,
       InvitationAction.tentative,
@@ -127,7 +114,7 @@ void main() {
       'TENTATIVE',
     );
 
-    final cancelled = sample('outlook-cancelled');
+    final cancelled = testInvitation('outlook-cancelled');
     await writer.respond(
       cancelled,
       InvitationAction.keepCancelled,
@@ -248,8 +235,8 @@ void main() {
     expect(existingDeclined.reply, contains('PARTSTAT=DECLINED'));
     expect(existingDeclined.serverScheduled, isFalse);
     expect(await client.getResource(calendar, stored.href), isNull);
-    if (scheduling) {
-      final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+    if (davicalScheduling) {
+      final inbox = davicalOrganizerInbox();
       final replyHref = inbox.resolve('easycalendar${original.uid}.ics');
       expect(
         (await organizer.getResource(inbox, replyHref))!.raw,
@@ -261,8 +248,8 @@ void main() {
     String importMeeting(String uid) => vcalendar(
       vevent(uid, [
         'DTSTART:20270101T140000Z',
-        'ORGANIZER:mailto:attendee@example.invalid',
-        'ATTENDEE:mailto:organizer@example.invalid',
+        'ORGANIZER:mailto:$attendeeAddress',
+        'ATTENDEE:mailto:$organizerAddress',
         'SUMMARY:Import scheduling check',
       ]),
     );
@@ -294,8 +281,8 @@ void main() {
           event.property('ORGANIZER')!.parameter('SCHEDULE-AGENT'),
           'CLIENT',
         );
-        if (scheduling) {
-          final inbox = endpoint.resolve('/easycalendar-organizer/.in/');
+        if (davicalScheduling) {
+          final inbox = davicalOrganizerInbox();
           expect(await organizer.findEvent(inbox, uid), isNull);
         }
       }

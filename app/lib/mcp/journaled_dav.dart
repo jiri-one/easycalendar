@@ -230,8 +230,45 @@ class JournaledDav extends CalDavClient {
     if (verified.name != saved.name || verified.color != saved.color) {
       throw const ResourceConflict();
     }
-    batch.applied(step, etag: afterEtag);
+    batch.applied(
+      step,
+      etag: afterEtag,
+      stored: calendarMetadata(verified.name, verified.color),
+    );
     return saved;
+  }
+
+  Future<List<int>> _restoreEventBytes(
+    List<int> bytes,
+    CalendarResource current,
+  ) async {
+    final stored = {
+      for (final event in current.parse().calendars.single.components('VEVENT'))
+        event.property('RECURRENCE-ID')?.rawValue: eventSequence(event),
+    };
+    final document = IcalDocument.parse(decodeIcalendar(bytes));
+    final root = document.calendars.single;
+    var updated = root;
+    Set<String>? addresses;
+    for (final event in root.components('VEVENT')) {
+      final sequence = stored[event.property('RECURRENCE-ID')?.rawValue] ?? 0;
+      final organizer = event.property('ORGANIZER');
+      final address = calendarAddress(organizer?.rawValue)?.toLowerCase();
+      if (sequence <= eventSequence(event) ||
+          address == null ||
+          organizer?.parameter('SCHEDULE-AGENT')?.toUpperCase() == 'CLIENT') {
+        continue;
+      }
+      addresses ??= await calendarAddresses();
+      if (!addresses.contains(address)) continue;
+      // Undoing a reschedule is a new revision for attendees.
+      updated = updated.replacing(
+        event,
+        event.setting('SEQUENCE', '${sequence + 1}'),
+      );
+    }
+    if (identical(updated, root)) return bytes;
+    return encodeIcalendar(document.replacing(root, updated).serialize());
   }
 
   Future<void> restoreResource(
@@ -243,7 +280,9 @@ class JournaledDav extends CalDavClient {
       await putResource(
         step.calendar,
         step.href,
-        bytes,
+        current == null || !step.hasParticipants
+            ? bytes
+            : await _restoreEventBytes(bytes, current),
         current == null
             ? const ResourcePrecondition.newResource()
             : ResourcePrecondition.existing(current),
@@ -297,10 +336,14 @@ class JournaledDav extends CalDavClient {
       () => createCalendarAt(href, name, color, retryAfterUncertain: false),
     );
     final (saved, etag) = await calendarRevision(href);
-    if (saved.name != name || saved.color != color) {
+    if (!sameCalendarMetadata((saved.name, saved.color), (name, color))) {
       throw const ResourceConflict();
     }
-    batch.applied(step, etag: etag);
+    batch.applied(
+      step,
+      etag: etag,
+      stored: calendarMetadata(saved.name, saved.color),
+    );
   }
 
   Future<CalendarInfo?> verifyCalendar(ChangeStep step) async {
@@ -315,7 +358,8 @@ class JournaledDav extends CalDavClient {
     }
     if (step.after == null) throw const ResourceConflict();
     final (info, etag) = current;
-    if ((info.name, info.color) != decodeCalendarMetadata(step.after!) ||
+    final after = decodeCalendarMetadata(step.after!);
+    if (!sameCalendarMetadata((info.name, info.color), after) ||
         step.afterEtag != null && etag != step.afterEtag) {
       throw const ResourceConflict();
     }

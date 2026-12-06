@@ -108,6 +108,41 @@ class _Passwords implements PasswordStore {
 }
 
 void main() {
+  test('calendar member keeps the percent-encoded parent path', () {
+    final calendar = _root.resolve('/dav/cal/attendee%40example.test/default/');
+    expect(
+      calendarMemberUri(calendar, 'event.ics').path,
+      '/dav/cal/attendee%40example.test/default/event.ics',
+    );
+  });
+
+  test(
+    'sync-collection skips the collection self-entry without an ETag',
+    () async {
+      final httpClient = MockClient((request) async {
+        expect(request.method, 'REPORT');
+        expect(request.url, _cal);
+        return _response(
+          _multi(
+            _entry('/cal', '<d:getetag/>', status: 404) +
+                _entry('/cal/event.ics', '<d:getetag>"event"</d:getetag>') +
+                _token('next'),
+          ),
+        );
+      });
+      addTearDown(httpClient.close);
+      final changes = await CalDavClient(
+        httpClient,
+        _account,
+        _password,
+      ).syncCollection(_cal, null);
+      expect(changes.token, 'next');
+      final member = changes.items.single;
+      expect(member.href, _cal.resolve('event.ics'));
+      expect(member.etag, '"event"');
+    },
+  );
+
   test('a discovered calendar missing from the home remains exportable but unavailable', () async {
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);

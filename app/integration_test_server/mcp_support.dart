@@ -13,12 +13,6 @@ import 'package:path/path.dart' as path;
 import 'fixtures.dart';
 
 const testSecretKey = 'mcp-test-profile';
-final testDav = Uri.parse(
-  Platform.environment['EASYCALENDAR_CADDY'] == 'true'
-      ? 'http://127.0.0.1:18143'
-      : endpoint.toString(),
-);
-
 typedef DesktopTestWindow = ({
   int id,
   int x,
@@ -125,9 +119,7 @@ if credentials:
 ''',
       ],
       seedAccount
-          ? jsonEncode({
-              '$calendarAppId.account.$testSecretKey': 'easycalendar-local',
-            })
+          ? jsonEncode({'$calendarAppId.account.$testSecretKey': testPassword})
           : '',
     );
 
@@ -139,7 +131,7 @@ if credentials:
     try {
       final caldav = connect(client, url: uri);
       await cache.setAccount(
-        Account(secretKey: testSecretKey, url: uri, username: 'easycalendar'),
+        Account(secretKey: testSecretKey, url: uri, username: testUser),
         await caldav.discover(),
         replace: false,
       );
@@ -193,7 +185,7 @@ if credentials:
     '-c',
     _desktopInput,
     'sign-in',
-  ], jsonEncode([uri.toString(), 'easycalendar', 'easycalendar-local']));
+  ], jsonEncode([uri.toString(), testUser, testPassword]));
 
   Future<List<DesktopTestWindow>> windows() async {
     final result = await run('python3', ['-I', '-c', _desktopInput, 'windows']);
@@ -393,7 +385,7 @@ else:
             raise SystemExit("EasyCalendar window is not visible on the test display")
         time.sleep(0.06)
     focus(child)
-    lookup = {":": "Shift_L+semicolon", "/": "slash", ".": "period", "-": "minus"}
+    lookup = {"@": "Shift_L+2", ":": "Shift_L+semicolon", "/": "slash", ".": "period", "-": "minus"}
     for index, value in enumerate(json.load(sys.stdin)):
         if index:
             press("Tab")
@@ -507,7 +499,7 @@ class DavTestProxy {
   Uri get uri => Uri.parse('http://127.0.0.1:${server.port}');
 
   static Future<DavTestProxy> start() async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 18149);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final client = http.Client();
     final proxy = DavTestProxy(server, client);
     server.listen(proxy._route);
@@ -577,3 +569,29 @@ Future<Map<String, Object?>> undo(
   McpProcess mcp,
   Map<String, Object?> change,
 ) => mcp.call('change_undo', {'changeId': change['changeId']});
+
+Future<Map<String, Object?>> get(McpProcess mcp, String href) async =>
+    map((await mcp.call('event_get', {'href': href}))['event']);
+
+Map<String, Object?> key(
+  Map<String, Object?> event, {
+  bool etag = true,
+  bool recurrenceId = true,
+}) => {
+  'href': event['href'],
+  if (etag) 'etag': event['etag'],
+  if (recurrenceId && event['recurrenceId'] != null)
+    'recurrenceId': event['recurrenceId'],
+};
+
+Future<Map<String, Object?>> updateEvent(
+  McpProcess mcp,
+  Map<String, Object?> event,
+  String scope,
+  Map<String, Object?> fields, {
+  String? error,
+}) => mcp.call('event_update', {
+  ...key(event),
+  'scope': scope,
+  'changes': fields,
+}, error);

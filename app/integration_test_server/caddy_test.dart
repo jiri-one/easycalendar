@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/data/cache.dart';
@@ -13,11 +11,10 @@ import 'fixtures.dart';
 
 void main() {
   test('writes and deletes through gzip Caddy using the CalDAV ETag', () async {
-    final proxy = Uri.parse('http://127.0.0.1:18143');
     final httpClient = http.Client();
     addTearDown(httpClient.close);
-    final client = connect(httpClient, url: proxy);
-    final calendar = proxy.resolve('/easycalendar/personal/');
+    final client = connect(httpClient, url: testDav);
+    final calendar = testCalendar('personal', base: testDav);
     final cache = await CalendarCache.open(':memory:');
     addTearDown(cache.close);
     await CalendarSync(cache, client).run();
@@ -79,5 +76,5 @@ void main() {
     );
     await writer.edit(fresh.source!, null, EditScope.all);
     expect(await client.getResource(calendar, href), isNull);
-  }, skip: Platform.environment['EASYCALENDAR_CADDY'] != 'true');
+  }, skip: !useCaddy);
 }

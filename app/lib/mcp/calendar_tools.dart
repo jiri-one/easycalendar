@@ -1487,15 +1487,17 @@ class _Session {
       );
     }
     if (active.isNotEmpty) {
-      final dav = await _dav;
-      final calendars = await _discover(dav);
-      final inverses = [
-        for (final step in active) await _reverse(step, dav, calendars),
-      ];
-      for (final (index, inverse) in inverses.indexed) {
-        batch.reversing = active[index];
-        await inverse();
-      }
+      await _usingCache((cache, dav) async {
+        final calendars = await _discover(dav);
+        final inverses = [
+          for (final step in active) await _reverse(step, dav, calendars),
+        ];
+        await _invalidateReversedCalendars(cache, active);
+        for (final (index, inverse) in inverses.indexed) {
+          batch.reversing = active[index];
+          await inverse();
+        }
+      });
     }
     if (delivery != null) batch.acknowledgeDelivery(id);
     if (pendingPlan != null) batch.journal.discardPlannerCall(id);
@@ -1533,6 +1535,19 @@ class _Session {
     }
   }
 
+  Future<void> _invalidateReversedCalendars(
+    CalendarCache cache,
+    List<ChangeStep> steps,
+  ) async {
+    // A delta can omit an event created and removed since the last sync.
+    for (final calendar in {
+      for (final step in steps)
+        if (step.kind == ChangeKind.event) step.calendar,
+    }) {
+      await cache.apply(calendar, null, {});
+    }
+  }
+
   Future<List<String>?> rollback() async {
     final active = batch.steps.reversed
         .where((step) => step.state == 'applied')
@@ -1541,17 +1556,19 @@ class _Session {
     final conflicts = <String>[];
     batch.rollingBack = true;
     try {
-      final dav = await _dav;
-      final calendars = await _discover(dav);
-      for (final step in active) {
-        try {
-          final inverse = await _reverse(step, dav, calendars);
-          batch.reversing = step;
-          await inverse();
-        } catch (_) {
-          conflicts.add(step.href.toString());
+      await _usingCache((cache, dav) async {
+        final calendars = await _discover(dav);
+        await _invalidateReversedCalendars(cache, active);
+        for (final step in active) {
+          try {
+            final inverse = await _reverse(step, dav, calendars);
+            batch.reversing = step;
+            await inverse();
+          } catch (_) {
+            conflicts.add(step.href.toString());
+          }
         }
-      }
+      });
     } catch (_) {
       conflicts.addAll(active.map((step) => step.href.toString()));
     }

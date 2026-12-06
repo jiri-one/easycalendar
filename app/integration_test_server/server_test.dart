@@ -8,6 +8,7 @@ import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/icalendar.dart';
+import 'package:easycalendar/core/invitation.dart' show invitationMaster;
 import 'package:easycalendar/data/cache.dart';
 import 'package:easycalendar/data/caldav.dart';
 import 'package:easycalendar/data/event_writer.dart';
@@ -21,8 +22,8 @@ import 'package:xml/xml.dart';
 import '../test/support/ical_fixtures.dart';
 import 'fixtures.dart';
 
-final personal = endpoint.resolve('/easycalendar/personal/');
-final work = endpoint.resolve('/easycalendar/work/');
+final personal = testCalendar('personal');
+final work = testCalendar('work');
 
 class FixtureClient {
   final http.Client _http = http.Client();
@@ -115,7 +116,7 @@ void main() {
         '#517D91',
       );
       expect(renamed.name, 'After private');
-      expect(renamed.color, '#517D91');
+      expect(comparableCalendarColor(renamed.color), '#517D91');
       expect(methods, ['PROPFIND', 'PROPPATCH', 'PROPFIND']);
       methods.clear();
       await expectLater(
@@ -180,34 +181,42 @@ void main() {
     },
   );
 
-  test('documents DAViCal Go ignoring collection If-Match', () async {
-    final created = await client.createCalendar('Precondition probe');
-    fixture.written.add(created.href);
-    final response = await fixture.request(
-      'PROPPATCH',
-      created.href,
-      headers: {'If-Match': '"intentionally-obsolete"'},
-      body:
-          '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
-          '<D:displayname>Guard was ignored</D:displayname>'
-          '</D:prop></D:set></D:propertyupdate>',
-    );
-    expect(response.statusCode, 207);
-    expect((await client.readCalendar(created.href)).name, 'Guard was ignored');
-    final escaped = await fixture.request(
-      'PROPPATCH',
-      created.href,
-      body:
-          '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
-          '<D:displayname>Planning &amp; review</D:displayname>'
-          '</D:prop></D:set></D:propertyupdate>',
-    );
-    expect(escaped.statusCode, 207);
-    expect(
-      (await client.readCalendar(created.href)).name,
-      'Planning &amp; review',
-    );
-  });
+  test(
+    'reports collection preconditions and round-trips an escaped name',
+    () async {
+      final created = await client.createCalendar('Precondition probe');
+      fixture.written.add(created.href);
+      final (original, etag) = await client.calendarRevision(created.href);
+      expect(etag, isStalwart ? isNotNull : isNull);
+      final precondition = await fixture.request(
+        'PROPPATCH',
+        created.href,
+        headers: {'If-Match': '"intentionally-obsolete"'},
+        body:
+            '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+            '<D:displayname>Stale update</D:displayname>'
+            '</D:prop></D:set></D:propertyupdate>',
+      );
+      expect(precondition.statusCode, etag == null ? 207 : 412);
+      expect(
+        (await client.readCalendar(created.href)).name,
+        etag == null ? 'Stale update' : original.name,
+      );
+      final escaped = await fixture.request(
+        'PROPPATCH',
+        created.href,
+        body:
+            '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+            '<D:displayname>Planning &amp; review</D:displayname>'
+            '</D:prop></D:set></D:propertyupdate>',
+      );
+      expect(escaped.statusCode, 207);
+      expect(
+        (await client.readCalendar(created.href)).name,
+        isStalwart ? 'Planning & review' : 'Planning &amp; review',
+      );
+    },
+  );
 
   test('creates an empty calendar with MKCALENDAR and discovers it', () async {
     const name = 'Nový pracovní kalendář';
@@ -351,7 +360,7 @@ void main() {
   });
 
   test(
-    'detects DAViCal Go returning a full listing for a stale numeric token',
+    'recovers from an invalid sync token',
     () async {
       final href = await fixture.put(
         personal,
@@ -381,10 +390,13 @@ void main() {
         isNot('data:,999999999'),
       );
     },
+    skip: isStalwart
+        ? 'Stalwart accepts invalid sync tokens and can omit deletions.'
+        : false,
   );
 
   test(
-    'matches DAViCal expansion for zoned, UTC, floating and all-day rules',
+    'matches server expansion for zoned, UTC, floating and all-day rules',
     () async {
       final corpus = {
         'spring': [
@@ -454,7 +466,7 @@ void main() {
             );
             expected.putIfAbsent(title, () => []).add((
               title == 'floating' ? date.wall : date.instant()!,
-              date.allDay,
+              date.allDay || isStalwart && title == 'date',
             ));
           }
         }
@@ -509,6 +521,7 @@ void main() {
         final stored = await client.getResource(calendar, href);
         if (stored == null) continue;
         final overrides = <DateTime>{};
+        final resourceOverrides = <(String, DateTime, bool)>[];
         final root = stored.parse().calendars.single;
         final zones = CalendarZones(root);
         for (final node in root.components('VEVENT')) {
@@ -517,17 +530,29 @@ void main() {
           if (id == null || !title.startsWith(prefix)) continue;
           overrides.add(zones.date(id, prague).instant()!);
           final start = zones.date(node.property('DTSTART')!, prague);
-          explicit.add((title, start.instant()!, start.allDay));
+          resourceOverrides.add((title, start.instant()!, start.allDay));
         }
-        // DAViCal Go expands the master and EXDATEs, but ignores explicit overrides.
         final expanded = IcalDocument.parse(data).calendars.single;
         final expandedZones = CalendarZones(expanded);
+        final master = invitationMaster(root);
+        final allDay = zones.date(master.property('DTSTART')!, prague).allDay;
+        explicit.addAll(resourceOverrides);
         for (final event in expanded.components('VEVENT')) {
           final title = event.property('SUMMARY')?.text ?? '';
           if (!title.startsWith(prefix)) continue;
           final start = expandedZones.date(event.property('DTSTART')!, prague);
-          if (overrides.contains(start.instant())) continue;
-          oracle.add((title, start.instant()!, start.allDay));
+          // DAViCal Go leaves explicit overrides out of the expansion. Stalwart
+          // includes them and can return an all-day occurrence as UTC midnight.
+          final occurrence = (
+            title,
+            start.instant()!,
+            isStalwart ? allDay : start.allDay,
+          );
+          if (overrides.contains(start.instant()) ||
+              isStalwart && resourceOverrides.contains(occurrence)) {
+            continue;
+          }
+          oracle.add(occurrence);
         }
       }
     }
@@ -650,7 +675,10 @@ void main() {
     () async {
       final options = await fixture.request('OPTIONS', personal);
       expect(options.statusCode, 200);
-      expect(options.headers['dav'], isNot(contains('calendar-no-timezone')));
+      expect(options.headers['dav'], contains('calendar-access'));
+      if (!isStalwart) {
+        expect(options.headers['dav'], isNot(contains('calendar-no-timezone')));
+      }
       await sync.run();
       final writer = EventWriter(cache, client, prague);
       for (final allDay in [false, true]) {
@@ -944,8 +972,8 @@ void main() {
       everyElement(uid),
     );
     expect(
-      events[0].property('RRULE')?.rawValue,
-      'FREQ=WEEKLY;BYDAY=TU;COUNT=4',
+      events[0].property('RRULE')?.rawValue.split(';'),
+      unorderedEquals(['FREQ=WEEKLY', 'BYDAY=TU', 'COUNT=4']),
     );
     expect(events[0].property('X-MOZ-GENERATION')?.rawValue, '7');
     expect(events[1].property('RECURRENCE-ID')?.rawValue, '20260331T090000Z');

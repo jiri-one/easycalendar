@@ -6,7 +6,7 @@ import 'calendar_zones.dart';
 import 'event_edit.dart';
 import 'icalendar.dart';
 import 'medication_metadata.dart';
-import 'invitation.dart' show MeetingInvitation, calendarAddress;
+import 'invitation.dart' show MeetingInvitation, calendarAddress, eventSequence;
 import 'recurrence.dart';
 
 class EventPatch {
@@ -418,9 +418,7 @@ IcalComponent _stamp(
   final stamp = icalDateValue(now.toUtc(), utc: true);
   node = node.setting('DTSTAMP', stamp).setting('LAST-MODIFIED', stamp);
   if (timing) {
-    final sequence =
-        int.tryParse(node.property('SEQUENCE')?.rawValue ?? '0') ?? 0;
-    node = node.setting('SEQUENCE', '${sequence + 1}');
+    node = node.setting('SEQUENCE', '${eventSequence(node) + 1}');
   }
   return created ? node.setting('CREATED', stamp) : node;
 }

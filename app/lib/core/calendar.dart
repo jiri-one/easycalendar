@@ -70,6 +70,16 @@ bool validCalendarMarker(String marker) =>
 bool validCalendarColor(String color) =>
     RegExp(r'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(color);
 
+String? comparableCalendarColor(String? color) {
+  if (color == null || !validCalendarColor(color)) return color;
+  final hex = color.toUpperCase();
+  return hex.length == 9 && hex.endsWith('FF') ? hex.substring(0, 7) : hex;
+}
+
+bool sameCalendarMetadata((String, String?) a, (String, String?) b) =>
+    a.$1 == b.$1 &&
+    comparableCalendarColor(a.$2) == comparableCalendarColor(b.$2);
+
 class CalendarResource {
   const CalendarResource({
     required Uri calendar,

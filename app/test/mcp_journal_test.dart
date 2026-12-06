@@ -163,6 +163,41 @@ void main() {
     expect(restore.steps.single.afterEtag, '"restored"');
   });
 
+  test('confirmed restoration gives the earlier step its new ETag', () {
+    final journal = ChangeJournal(':memory:');
+    addTearDown(journal.close);
+    final create = journal.batch('event_create');
+    create.applied(
+      create.begin(ChangeKind.event, calendar, href, after: [1]),
+      etag: '"original"',
+    );
+    final update = journal.batch('event_update');
+    update.applied(
+      update.begin(
+        ChangeKind.event,
+        calendar,
+        href,
+        before: [1],
+        beforeEtag: '"original"',
+        after: [2],
+      ),
+      etag: '"updated"',
+    );
+    final undo = journal.batch('change_undo')..reversing = update.steps.single;
+    undo.begin(
+      ChangeKind.event,
+      calendar,
+      href,
+      before: [2],
+      beforeEtag: '"updated"',
+      after: [1],
+    );
+    expect(create.steps.single.afterEtag, '"original"');
+    expect(journal.settle(journal.pending().single, [1], '"restored"'), isTrue);
+    expect(create.steps.single.afterEtag, '"restored"');
+    expect(update.steps.single.reversedBy, undo.id);
+  });
+
   test('cancelled calls do not evict an undoable change', () async {
     final directory = await Directory.systemTemp.createTemp(
       'easycalendar-journal-',

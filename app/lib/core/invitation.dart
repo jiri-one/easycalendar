@@ -56,10 +56,11 @@ IcalComponent invitationMaster(IcalComponent root) => root
 String? eventUid(IcalComponent root) =>
     invitationMaster(root).property('UID')?.rawValue;
 
+int eventSequence(IcalComponent event) =>
+    int.tryParse(event.property('SEQUENCE')?.rawValue ?? '') ?? 0;
+
 int compareEventRevision(IcalComponent a, IcalComponent b) {
-  int sequence(IcalComponent node) =>
-      int.tryParse(node.property('SEQUENCE')?.rawValue ?? '') ?? 0;
-  final result = sequence(a).compareTo(sequence(b));
+  final result = eventSequence(a).compareTo(eventSequence(b));
   if (result != 0) return result;
   DateTime stamp(IcalComponent node) {
     final raw = node.property('DTSTAMP')?.rawValue;

@@ -1051,11 +1051,8 @@ class EventWriter {
     return fresh;
   }
 
-  Uri _href(Uri calendar, String uid) {
-    final parts = calendar.pathSegments.toList();
-    if (parts.lastOrNull == '') parts.removeLast();
-    return calendar.replace(pathSegments: [...parts, '$uid.ics'], query: null);
-  }
+  Uri _href(Uri calendar, String uid) =>
+      calendarMemberUri(calendar, '$uid.ics');
 
   Future<CalendarResource?> _refresh(
     Uri calendar,

@@ -204,8 +204,17 @@ CREATE TABLE IF NOT EXISTS planner_call (
               (expected != null && etag == expected ||
                   !exact &&
                       (journalBytesEqual(current, value) ||
-                          step.kind == ChangeKind.event &&
-                              sameDavCalendarContent(current, value)));
+                          switch (step.kind) {
+                            ChangeKind.event => sameDavCalendarContent(
+                              current,
+                              value,
+                            ),
+                            ChangeKind.calendar => sameCalendarMetadata(
+                              decodeCalendarMetadata(current),
+                              decodeCalendarMetadata(value),
+                            ),
+                            ChangeKind.visibility => false,
+                          }));
     // Once the server acknowledged a strong ETag, an identical copy under
     // another ETag is someone else's write, and undoing it would destroy it.
     final acknowledged = ResourcePrecondition.usableEtag(step.afterEtag);
@@ -262,6 +271,21 @@ CREATE TABLE IF NOT EXISTS planner_call (
           changeId,
           original,
         ]);
+      }
+      final reverted = compensates ?? original;
+      if (reverted != null && etag != null && stored != null) {
+        // A confirmed restoration can assign a new ETag to the same bytes.
+        _db.execute(
+          """
+UPDATE step SET after_etag = ?
+WHERE state = 'applied' AND reversed_by IS NULL
+  AND (kind, calendar, href, after_etag, after_value) = (
+    SELECT kind, calendar, href, before_etag, before_value FROM step
+    WHERE id = ? AND before_value = ?
+  )
+""",
+          [etag, reverted, Uint8List.fromList(stored)],
+        );
       }
       _db.execute('COMMIT');
     } catch (_) {
