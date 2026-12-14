@@ -103,7 +103,8 @@ class _Card {
     Reminder? preview,
     bool canUndo = false,
     String language = 'cs',
-    bool busy = false,
+    bool saving = false,
+    bool undoing = false,
     Object? error,
     int maxHeight = 1048,
   }) : state = ValueNotifier(
@@ -114,7 +115,8 @@ class _Card {
            due: due,
            preview: preview,
            canUndo: canUndo,
-           busy: busy,
+           saving: saving,
+           undoing: undoing,
            error: error,
            maxHeight: maxHeight,
          ),
@@ -173,7 +175,8 @@ Future<void> _nativeFocus(WidgetTester tester, _Card card, bool focused) async {
     due: current.due,
     preview: current.preview,
     canUndo: current.canUndo,
-    busy: current.busy,
+    saving: current.saving,
+    undoing: current.undoing,
     error: current.error,
     focused: focused,
     maxHeight: current.maxHeight,
@@ -549,32 +552,138 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('busy prevents duplicate actions and shows a static error', (
+  testWidgets(
+    'background saving keeps remaining reminders actionable without shifting buttons',
+    (tester) async {
+      final dose = _medication().first;
+      final event = _event();
+      final card = _Card(
+        due: [dose, event],
+        canUndo: true,
+        saving: true,
+        error: const ResourceConflict(),
+      );
+      await card.paint(tester, points: 18);
+      await _nativeFocus(tester, card, true);
+      final primaryRect = tester.getRect(
+        find.byKey(const Key('reminder-primary')),
+      );
+      expect(find.text('Ukládání…'), findsOneWidget);
+      expect(
+        find.text('Změnu se nepodařilo uložit. Zkuste to znovu.'),
+        findsOneWidget,
+      );
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _press(tester, LogicalKeyboardKey.digit1);
+      await _press(tester, LogicalKeyboardKey.arrowUp);
+      await _press(tester, LogicalKeyboardKey.delete);
+      await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+      await _press(tester, LogicalKeyboardKey.escape);
+      await tester.tap(find.byKey(const Key('reminder-primary')));
+      await tester.pumpAndSettle();
+      expect(card.primary, [event, dose]);
+      expect(card.snoozed, [(event, const Duration(minutes: 5))]);
+      expect(card.dismissed, [dose]);
+      expect(card.undone, 1);
+      expect(card.escaped, 1);
+
+      card.state.value = ReminderCardState(
+        now: _now,
+        zone: _zone,
+        preferences: card.state.value.preferences,
+        due: [dose, event],
+        canUndo: true,
+        saving: false,
+        error: const ResourceConflict(),
+        focused: true,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.byKey(const Key('reminder-primary'))),
+        primaryRect,
+      );
+      expect(find.text('Ukládání…'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'in-flight undo prevents duplicate undo while leaving other actions enabled',
+    (tester) async {
+      final event = _event();
+      final card = _Card(
+        due: [event],
+        canUndo: true,
+        saving: true,
+        undoing: true,
+      );
+      await card.paint(tester);
+      await _nativeFocus(tester, card, true);
+      await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+      await tester.tap(find.byKey(const Key('reminder-undo')));
+      await tester.pumpAndSettle();
+      expect(card.undone, 0);
+
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(card.primary, [event]);
+      expect(card.escaped, 1);
+      expect(find.text('Ukládání…'), findsOneWidget);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    },
+  );
+
+  testWidgets('saving keeps an empty card visible until cleared or closed', (
     tester,
   ) async {
-    final card = _Card(
-      due: [_medication().first],
-      busy: true,
-      error: const ResourceConflict(),
-    );
+    final card = _Card(saving: true, canUndo: true);
     await card.paint(tester);
     await _nativeFocus(tester, card, true);
-    await _press(tester, LogicalKeyboardKey.enter);
-    await _press(tester, LogicalKeyboardKey.delete);
-    await _press(tester, LogicalKeyboardKey.digit1);
-    await _press(tester, LogicalKeyboardKey.escape);
-    await tester.tap(find.byKey(const Key('reminder-primary')));
-    await tester.pumpAndSettle();
-    expect(card.primary, isEmpty);
-    expect(card.dismissed, isEmpty);
-    expect(card.snoozed, isEmpty);
-    expect(card.escaped, 0);
+    final undoRect = tester.getRect(find.byKey(const Key('reminder-undo')));
     expect(find.text('Ukládání…'), findsOneWidget);
-    expect(
-      find.text('Změnu se nepodařilo uložit. Zkuste to znovu.'),
-      findsOneWidget,
+    expect(find.text('Poslední akce'), findsNothing);
+    expect(card.surfaces.last.$1, isTrue);
+
+    await _press(tester, LogicalKeyboardKey.keyZ, control: true);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(card.undone, 1);
+    expect(card.escaped, 1);
+
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      preferences: card.state.value.preferences,
+      saving: false,
+      canUndo: true,
+      focused: true,
     );
-    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('Ukládání…'), findsNothing);
+    expect(find.text('Poslední akce'), findsOneWidget);
+    expect(tester.getRect(find.byKey(const Key('reminder-undo'))), undoRect);
+
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      preferences: card.state.value.preferences,
+      saving: true,
+      canUndo: false,
+      focused: true,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Ukládání…'), findsOneWidget);
+    expect(find.byKey(const Key('reminder-undo')), findsNothing);
+    expect(card.surfaces.last.$1, isTrue);
+
+    card.state.value = ReminderCardState(
+      now: _now,
+      zone: _zone,
+      preferences: card.state.value.preferences,
+    );
+    await tester.pumpAndSettle();
+    expect(card.surfaces.last, (false, 1));
   });
 
   testWidgets('a future dose explains when it can be recorded', (tester) async {

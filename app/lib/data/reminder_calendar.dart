@@ -71,11 +71,17 @@ Future<String> openReminderDirectory(String directory) async {
 typedef ReminderSnapshot = ({CalendarSnapshot calendar, Set<String> addresses});
 
 class ReminderCalendar {
-  ReminderCalendar(this.directory, this.passwords, this.httpClient);
+  ReminderCalendar(
+    this.directory,
+    this.passwords,
+    this.httpClient, {
+    this.now = DateTime.now,
+  });
 
   final String directory;
   final PasswordStore passwords;
   final http.Client httpClient;
+  final DateTime Function() now;
   CalendarCache? _cache;
   Set<String> _principalAddresses = {};
 
@@ -165,7 +171,7 @@ class ReminderCalendar {
     Account account,
     tz.Location zone,
     Future<T> Function(EventWriter) change,
-  ) async => change(EventWriter(_cache!, await _dav(account), zone));
+  ) async => change(EventWriter(_cache!, await _dav(account), zone, now: now));
 
   Future<void> close() async => _cache?.close();
 }

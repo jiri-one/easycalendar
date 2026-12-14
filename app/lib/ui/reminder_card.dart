@@ -26,7 +26,8 @@ class ReminderCardState {
     this.due = const [],
     this.preview,
     this.canUndo = false,
-    this.busy = false,
+    this.saving = false,
+    this.undoing = false,
     this.error,
     this.focused = false,
     this.maxHeight = 1048,
@@ -38,12 +39,13 @@ class ReminderCardState {
   final List<Reminder> due;
   final Reminder? preview;
   final bool canUndo;
-  final bool busy;
+  final bool saving;
+  final bool undoing;
   final Object? error;
   final bool focused;
   final int maxHeight;
 
-  bool get visible => due.isNotEmpty || preview != null || canUndo;
+  bool get visible => due.isNotEmpty || preview != null || canUndo || saving;
 }
 
 class ReminderApp extends StatelessWidget {
@@ -184,11 +186,11 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
   }
 
   void _act(void Function(Reminder) action) {
-    if (_current case final reminder? when !state.busy) action(reminder);
+    if (_current case final reminder?) action(reminder);
   }
 
   void _key(VoidCallback action) {
-    if (state.focused && _visible && !state.busy) action();
+    if (state.focused && _visible) action();
   }
 
   void _move(int step) {
@@ -249,7 +251,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
       control: true,
       includeRepeats: false,
     ): () => _key(() {
-      if (state.canUndo && !_preview) {
+      if (state.canUndo && !state.undoing && !_preview) {
         widget.app.onUndo();
       }
     }),
@@ -297,7 +299,8 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     final l = AppLocalizations.of(context);
     final current = _current;
     final items = _preview ? [state.preview!] : state.due;
-    final enabled = !state.busy;
+    final showUndo = state.canUndo && !_preview;
+    final showSaving = state.saving && !_preview;
     // Doses of one plan differ only by time, so a list names the chosen one.
     final doseTime = current != null && current.isDose && items.length > 1
         ? Dates(context)
@@ -352,11 +355,6 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                   : l.reminderActionError,
             ),
           ),
-        if (state.busy)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(l.reminderSaving),
-          ),
         if (current != null) ...[
           const Divider(height: 1),
           Padding(
@@ -367,7 +365,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
               children: [
                 FilledButton(
                   key: const Key('reminder-primary'),
-                  onPressed: enabled ? () => _act(widget.app.onPrimary) : null,
+                  onPressed: () => _act(widget.app.onPrimary),
                   child: Text(
                     withKeys(
                       doseTime != null
@@ -382,9 +380,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                 if (current.isDose)
                   OutlinedButton(
                     key: const Key('reminder-dismiss'),
-                    onPressed: enabled
-                        ? () => _act(widget.app.onDismiss)
-                        : null,
+                    onPressed: () => _act(widget.app.onDismiss),
                     child: Text(
                       withKeys(
                         doseTime != null
@@ -416,14 +412,12 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                           vertical: 6,
                         ),
                       ),
-                      onPressed: enabled
-                          ? () => _act(
-                              (reminder) => widget.app.onSnooze(
-                                reminder,
-                                Duration(minutes: minutes),
-                              ),
-                            )
-                          : null,
+                      onPressed: () => _act(
+                        (reminder) => widget.app.onSnooze(
+                          reminder,
+                          Duration(minutes: minutes),
+                        ),
+                      ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -444,19 +438,24 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
             ),
           ),
         ],
-        if (state.canUndo && !_preview)
+        if (showUndo || showSaving)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Wrap(
               spacing: 12,
+              runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (items.isEmpty) Text(l.reminderUndoAvailable),
-                OutlinedButton(
-                  key: const Key('reminder-undo'),
-                  onPressed: enabled ? widget.app.onUndo : null,
-                  child: Text(withKeys(l.undo, 'Ctrl+Z')),
-                ),
+                if (showUndo)
+                  OutlinedButton(
+                    key: const Key('reminder-undo'),
+                    onPressed: state.undoing ? null : widget.app.onUndo,
+                    child: Text(withKeys(l.undo, 'Ctrl+Z')),
+                  ),
+                if (showSaving)
+                  Text(l.reminderSaving)
+                else if (items.isEmpty && showUndo)
+                  Text(l.reminderUndoAvailable),
               ],
             ),
           ),
@@ -464,7 +463,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
           child: TextButton(
             key: const Key('reminder-escape'),
-            onPressed: enabled ? widget.app.onEscape : null,
+            onPressed: widget.app.onEscape,
             child: Text(
               withKeys(current == null ? l.close : l.reminderHide, 'Esc'),
             ),
