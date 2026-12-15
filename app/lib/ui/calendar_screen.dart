@@ -3085,7 +3085,7 @@ class _MiniMonthState extends State<_MiniMonth> {
     final ring = current && picked ? 3.0 : 0.0;
     final label = holiday == null
         ? dates.fullDay(day)
-        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
+        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
     final button = DayNumberButton(
       day,
       label: label,
@@ -3129,7 +3129,7 @@ class _MiniMonthState extends State<_MiniMonth> {
     return holiday == null
         ? cell
         : calendarTooltip(
-            holidayFullLabel(holiday, dates.l10n),
+            dates.holidayFull(holiday),
             announce: false,
             child: cell,
           );

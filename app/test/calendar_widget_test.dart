@@ -7387,7 +7387,7 @@ void main() {
     'handles today on a public holiday and narrow month cells without overflow',
     (tester) async {
       await _size(tester, const Size(640, 900));
-      final desktop = const DesktopAppearance(
+      const mixedDesktop = DesktopAppearance(
         family: 'Liberation Sans',
         points: 18,
         messages: 'en_US.UTF-8',
@@ -7399,12 +7399,13 @@ void main() {
         tester,
         screen(sample: decemberSample(), now: DateTime.utc(2026, 12, 24, 10)),
         locale: const Locale('en'),
-        desktop: desktop,
+        desktop: mixedDesktop,
       );
       expect(tester.takeException(), isNull);
       await _shot(tester, 'non-working-month-narrow-18pt');
 
-      // Switch to Week view on a wide window with Today == Christmas Eve.
+      // Mixed locale (English UI + Czech date format) keeps holiday labels in Czech
+      // to match the Czech month/weekday names.
       await _size(tester, const Size(1440, 900));
       await _press(
         tester,
@@ -7419,6 +7420,33 @@ void main() {
         ),
       );
       expect(todayBadge, findsOneWidget);
+      expect(
+        find.descendant(of: dayHeader, matching: find.text('Štědrý den')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await _shot(tester, 'non-working-week-today-holiday-mixed');
+
+      // Pure English date locale renders English holiday names alongside English weekdays.
+      const englishDesktop = DesktopAppearance(
+        family: 'Liberation Sans',
+        points: 18,
+        messages: 'en_US.UTF-8',
+        timeLocale: 'en_US.UTF-8',
+        firstWeekday: DateTime.monday,
+        minimumDays: 4,
+      );
+      await _paint(
+        tester,
+        screen(sample: decemberSample(), now: DateTime.utc(2026, 12, 24, 10)),
+        locale: const Locale('en'),
+        desktop: englishDesktop,
+      );
+      await _press(
+        tester,
+        LogicalKeyboardKey.digit2,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
       expect(
         find.descendant(of: dayHeader, matching: find.text('Christmas Eve')),
         findsOneWidget,

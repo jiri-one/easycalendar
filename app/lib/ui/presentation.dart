@@ -288,6 +288,13 @@ class Dates {
   String weekday(DateTime date) => _format('EEE', date);
   String fullDay(DateTime date) => _format('MMMMEEEEd', date);
   String shortDay(DateTime date) => _format('MMMd', date);
+  AppLocalizations get _holidayL10n => Intl.shortLocale(locale) == 'cs'
+      ? lookupAppLocalizations(const Locale('cs'))
+      : lookupAppLocalizations(const Locale('en'));
+  String holidayShort(CzechHoliday holiday) =>
+      holidayShortLabel(holiday, _holidayL10n);
+  String holidayFull(CzechHoliday holiday) =>
+      holidayFullLabel(holiday, _holidayL10n);
   int weekNumber(DateTime date) =>
       calendarWeekNumber(date, firstWeekday, minimumDays);
   DateTime monthGridStart(DateTime date) =>
@@ -704,9 +711,9 @@ class HolidayBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final fullLabel = holidayFullLabel(holiday, l10n);
-    final label = full ? fullLabel : holidayShortLabel(holiday, l10n);
+    final dates = Dates(context);
+    final fullLabel = dates.holidayFull(holiday);
+    final label = full ? fullLabel : dates.holidayShort(holiday);
     final borderColor = inverted
         ? Colors.white
         : muted

@@ -980,7 +980,7 @@ class _DayBackground extends StatelessWidget {
     };
     final dayLabel = holiday == null
         ? dates.fullDay(day)
-        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
+        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
     final dayButton = DayNumberButton(
       day,
       label: dayLabel,
@@ -1595,7 +1595,7 @@ class WeekViewState extends State<WeekView> {
     final label = '${dates.capitalized(dates.weekday(day))} ${day.day}';
     final semantics = holiday == null
         ? null
-        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
+        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
     final title = Text(
       label,
       textAlign: TextAlign.center,
@@ -2222,7 +2222,7 @@ class AgendaViewState extends State<AgendaView> {
     final nonWorking = isWeekend(day) || holiday != null;
     final tooltip = holiday == null
         ? dates.fullDay(day)
-        : '${dates.fullDay(day)} · ${holidayFullLabel(holiday, dates.l10n)}';
+        : '${dates.fullDay(day)} · ${dates.holidayFull(holiday)}';
     final button = TextButton(
       onPressed: () => widget.onSelect(day),
       style: TextButton.styleFrom(
