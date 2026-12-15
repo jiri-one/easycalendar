@@ -218,6 +218,8 @@ class _InstantPageTransition extends PageTransitionsBuilder {
 }
 
 final _formats = <(String, String), DateFormat>{};
+final _csHolidays = lookupAppLocalizations(const Locale('cs'));
+final _enHolidays = lookupAppLocalizations(const Locale('en'));
 
 // Each chip formats dates on every build, and building a DateFormat parses its pattern.
 DateFormat _cachedFormat(String pattern, String locale) =>
@@ -288,13 +290,19 @@ class Dates {
   String weekday(DateTime date) => _format('EEE', date);
   String fullDay(DateTime date) => _format('MMMMEEEEd', date);
   String shortDay(DateTime date) => _format('MMMd', date);
-  AppLocalizations get _holidayL10n => Intl.shortLocale(locale) == 'cs'
-      ? lookupAppLocalizations(const Locale('cs'))
-      : lookupAppLocalizations(const Locale('en'));
+  AppLocalizations get _holidayL10n =>
+      Intl.shortLocale(locale) == 'cs' ? _csHolidays : _enHolidays;
   String holidayShort(CzechHoliday holiday) =>
-      holidayShortLabel(holiday, _holidayL10n);
+      _holidayShortLabel(holiday, _holidayL10n);
   String holidayFull(CzechHoliday holiday) =>
-      holidayFullLabel(holiday, _holidayL10n);
+      _holidayFullLabel(holiday, _holidayL10n);
+  String dayWithHoliday(
+    DateTime day,
+    CzechHoliday? holiday, {
+    String separator = ', ',
+  }) => holiday == null
+      ? fullDay(day)
+      : '${fullDay(day)}$separator${holidayFull(holiday)}';
   int weekNumber(DateTime date) =>
       calendarWeekNumber(date, firstWeekday, minimumDays);
   DateTime monthGridStart(DateTime date) =>
@@ -625,6 +633,7 @@ class DayNumberButton extends StatelessWidget {
     required this.padding,
     required this.fontSize,
     this.fontWeight,
+    this.textHeight,
   });
 
   final DateTime day;
@@ -637,6 +646,7 @@ class DayNumberButton extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final double fontSize;
   final FontWeight? fontWeight;
+  final double? textHeight;
 
   @override
   Widget build(BuildContext context) => TextButton(
@@ -652,13 +662,17 @@ class DayNumberButton extends StatelessWidget {
       minimumSize: minimumSize,
       padding: padding,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      textStyle: controlText(context, fontSize, fontWeight),
+      textStyle: controlText(
+        context,
+        fontSize,
+        fontWeight,
+      )?.copyWith(height: textHeight),
     ),
     child: Text('${day.day}', semanticsLabel: label),
   );
 }
 
-String holidayShortLabel(CzechHoliday holiday, AppLocalizations l10n) =>
+String _holidayShortLabel(CzechHoliday holiday, AppLocalizations l10n) =>
     switch (holiday) {
       CzechHoliday.newYear => l10n.holidayNewYearShort,
       CzechHoliday.goodFriday => l10n.holidayGoodFriday,
@@ -676,7 +690,7 @@ String holidayShortLabel(CzechHoliday holiday, AppLocalizations l10n) =>
       CzechHoliday.christmasSecondDay => l10n.holidayChristmasSecondDay,
     };
 
-String holidayFullLabel(CzechHoliday holiday, AppLocalizations l10n) =>
+String _holidayFullLabel(CzechHoliday holiday, AppLocalizations l10n) =>
     switch (holiday) {
       CzechHoliday.newYear => l10n.holidayNewYear,
       CzechHoliday.goodFriday => l10n.holidayGoodFriday,
@@ -736,8 +750,8 @@ class HolidayBadge extends StatelessWidget {
       ),
       child: Text(
         label,
-        maxLines: 1,
-        softWrap: false,
+        maxLines: full ? 2 : 1,
+        softWrap: full,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: full ? 12 : 10,

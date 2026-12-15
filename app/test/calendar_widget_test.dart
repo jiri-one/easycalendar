@@ -7424,6 +7424,10 @@ void main() {
         find.descendant(of: dayHeader, matching: find.text('Štědrý den')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const Key('mini-today-holiday-underline')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
       await _shot(tester, 'non-working-week-today-holiday-mixed');
 
@@ -7453,6 +7457,162 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       await _shot(tester, 'non-working-week-today-holiday-en');
+    },
+  );
+
+  testWidgets(
+    'month holiday underline never overlaps the first all-day event bar at 12pt, 18pt and 24pt',
+    (tester) async {
+      final cal = CalendarInfo(
+        href: _local.resolve('personal/'),
+        name: 'Kalendář',
+      );
+      final sample = CalendarSnapshot(
+        [cal],
+        [
+          CalendarResource(
+            calendar: cal.href,
+            href: cal.href.resolve('eve.ics'),
+            etag: '"e1"',
+            raw: vcalendar(
+              vevent('eve', [
+                'SUMMARY:Celodenní akce',
+                'DTSTART;VALUE=DATE:20261224',
+                'DTEND;VALUE=DATE:20261225',
+              ]),
+            ),
+          ),
+        ],
+      );
+      for (final points in [12.0, 18.0, 24.0]) {
+        await _size(tester, const Size(1568, 900));
+        await _paint(
+          tester,
+          screen(sample: sample, now: DateTime.utc(2026, 12, 15, 10)),
+          desktop: DesktopAppearance(
+            family: 'Liberation Sans',
+            points: points,
+            messages: 'cs_CZ.UTF-8',
+            timeLocale: 'cs_CZ.UTF-8',
+            firstWeekday: DateTime.monday,
+            minimumDays: 4,
+          ),
+        );
+        final holidayHeader = find.byKey(
+          const Key('month-holiday-header-2026-12-24'),
+        );
+        final eventBar = chip('Celodenní akce');
+        expect(holidayHeader, findsOneWidget);
+        expect(eventBar, findsOneWidget);
+        expect(
+          tester.getRect(holidayHeader).bottom,
+          lessThanOrEqualTo(tester.getRect(eventBar).top + 0.01),
+          reason: 'overlap at ${points}pt',
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'week view keeps hourly grid visible at 24pt on a holiday week with all-day bars',
+    (tester) async {
+      final cal = CalendarInfo(
+        href: _local.resolve('personal/'),
+        name: 'Kalendář',
+      );
+      for (final (size, count) in [
+        (const Size(640, 480), 2),
+        (const Size(640, 510), 3),
+      ]) {
+        final sample = CalendarSnapshot(
+          [cal],
+          [
+            for (var i = 0; i < count; i++)
+              CalendarResource(
+                calendar: cal.href,
+                href: cal.href.resolve('allday-$i.ics'),
+                etag: '"a$i"',
+                raw: vcalendar(
+                  vevent('allday-$i', [
+                    'SUMMARY:Celodenní $i',
+                    'DTSTART;VALUE=DATE:20261224',
+                    'DTEND;VALUE=DATE:20261225',
+                  ]),
+                ),
+              ),
+          ],
+        );
+        await _size(tester, size);
+        await _paint(
+          tester,
+          screen(sample: sample, now: DateTime.utc(2026, 12, 24, 10)),
+          desktop: const DesktopAppearance(
+            family: 'Liberation Sans',
+            points: 24,
+            messages: 'cs_CZ.UTF-8',
+            timeLocale: 'cs_CZ.UTF-8',
+            firstWeekday: DateTime.monday,
+            minimumDays: 4,
+          ),
+        );
+        await _press(
+          tester,
+          LogicalKeyboardKey.digit2,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        expect(tester.takeException(), isNull);
+        final dayHeader = find.byKey(const Key('week-day-header'));
+        // Compact holiday header omits the badge so the hourly grid keeps space.
+        expect(
+          find.descendant(of: dayHeader, matching: find.byType(HolidayBadge)),
+          findsNothing,
+        );
+        expect(tester.getSize(grid(WeekView)).height, greaterThan(0));
+      }
+    },
+  );
+
+  testWidgets(
+    'selecting a holiday with Enter in the agenda week strip preserves keyboard focus',
+    (tester) async {
+      await _size(tester, const Size(1440, 900));
+      await _paint(
+        tester,
+        screen(sample: decemberSample(), now: DateTime.utc(2026, 12, 23, 10)),
+        desktop: const DesktopAppearance(
+          family: 'Liberation Sans',
+          points: 12,
+          messages: 'cs_CZ.UTF-8',
+          timeLocale: 'cs_CZ.UTF-8',
+          firstWeekday: DateTime.monday,
+          minimumDays: 4,
+        ),
+      );
+      await _press(
+        tester,
+        LogicalKeyboardKey.digit3,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      final strip = find.byKey(const Key('agenda-week-days'));
+      FocusNode dayFocus(String day) => Focus.of(
+        tester.element(find.descendant(of: strip, matching: find.text(day))),
+      );
+
+      dayFocus('23').requestFocus();
+      await tester.pumpAndSettle();
+      expect(dayFocus('23').hasPrimaryFocus, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(dayFocus('23').hasPrimaryFocus, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(dayFocus('24').hasPrimaryFocus, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(dayFocus('24').hasPrimaryFocus, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(dayFocus('25').hasPrimaryFocus, isTrue);
     },
   );
 }

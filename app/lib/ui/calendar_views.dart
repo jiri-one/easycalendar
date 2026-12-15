@@ -284,8 +284,30 @@ class _CalendarGridState extends State<_CalendarGrid> {
   );
 }
 
+const _monthDayTextHeight = 1.15;
+
+double _dayHeaderHeight(BuildContext context) {
+  final line = TextPainter(
+    text: TextSpan(
+      text: '28',
+      style: controlText(
+        context,
+        14,
+        FontWeight.w700,
+      )?.copyWith(height: _monthDayTextHeight),
+    ),
+    textScaler: MediaQuery.textScalerOf(context),
+    textDirection: Directionality.of(context),
+    maxLines: 1,
+  )..layout();
+  final buttonHeight = math.max(scaledExtent(context, 16), line.height);
+  line.dispose();
+  // Day button + top padding (2) + holiday bottom padding (1.5) + underline (1.5) + 1px gap.
+  return (buttonHeight + 6).ceilToDouble();
+}
+
 double _stripHeader(BuildContext context, {required bool month}) =>
-    month ? scaledExtent(context, 22) : 6;
+    month ? _dayHeaderHeight(context) : 6;
 
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
@@ -978,12 +1000,9 @@ class _DayBackground extends StatelessWidget {
             !(day.isAfter(from) && day.isAfter(to)),
       null => false,
     };
-    final dayLabel = holiday == null
-        ? dates.fullDay(day)
-        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
     final dayButton = DayNumberButton(
       day,
-      label: dayLabel,
+      label: dates.dayWithHoliday(day, holiday),
       today: current,
       marked: marked,
       muted: outside,
@@ -992,6 +1011,7 @@ class _DayBackground extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       fontSize: 14,
       fontWeight: outside && !current ? FontWeight.w400 : FontWeight.w700,
+      textHeight: _monthDayTextHeight,
     );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -1030,6 +1050,9 @@ class _DayBackground extends StatelessWidget {
                     final showBadge =
                         constraints.maxWidth >= scaledExtent(context, 62);
                     return Container(
+                      key: Key(
+                        'month-holiday-header-${day.year}-${day.month}-${day.day}',
+                      ),
                       margin: const EdgeInsets.symmetric(horizontal: 4),
                       padding: const EdgeInsets.fromLTRB(1, 2, 0, 1.5),
                       decoration: BoxDecoration(
@@ -1389,197 +1412,222 @@ class WeekViewState extends State<WeekView> {
             ? _overflowHeight(context)
             : 6);
     return outsideTabOrder(
-      Column(
-        children: [
-          IntrinsicHeight(
-            key: const Key('week-day-header'),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(width: gutter),
-                for (final day in days)
-                  Expanded(
-                    child: _weekDayHeader(context, dates, day, day == today),
-                  ),
-              ],
-            ),
-          ),
-          if (layout.items.isNotEmpty)
-            SizedBox(
-              height: barHeight,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: gutter,
-                    child: Center(
-                      child: Text(
-                        dates.l10n.allDay,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: secondaryInk,
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final columnWidth = (constraints.maxWidth - gutter) / 7;
+          final allDaySpace = layout.items.isEmpty ? 0.0 : barHeight;
+          final showHolidayBadge =
+              columnWidth >= scaledExtent(context, 62) &&
+              constraints.maxHeight - allDaySpace >= scaledExtent(context, 140);
+          return Column(
+            children: [
+              IntrinsicHeight(
+                key: const Key('week-day-header'),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(width: gutter),
+                    for (final day in days)
+                      Expanded(
+                        child: _weekDayHeader(
+                          context,
+                          dates,
+                          day,
+                          day == today,
+                          showBadge: showHolidayBadge,
                         ),
                       ),
-                    ),
-                  ),
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (strip, constraints) => _moveTarget(
-                        strip,
-                        _DayStrip(
-                          first: widget.first,
-                          events: bars,
-                          layout: layout,
-                          laneHeight: laneHeight,
-                          onEvent: widget.onEvent,
-                          canDrag: widget.onMove != null,
-                          cursor: widget.cursor,
-                          cursorNode: widget.cursorNode,
-                        ),
-                        widget.onMove,
-                        (point) => shiftDays(
-                          widget.first,
-                          (point.dx * 7 ~/ constraints.maxWidth).clamp(0, 6),
-                        ),
-                        dateOnly: true,
-                        allDay: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: _CalendarGrid(
-              extent: hourHeight,
-              navigation: (widget.navigation, widget.first),
-              reveal: (position) => _reveal(position, hourHeight),
-              onZoom: widget.onZoom,
-              child: SizedBox(
-                height: 24 * hourHeight,
-                child: LayoutBuilder(
-                  builder: (grid, constraints) {
-                    final create = widget.onCreate;
-                    int at(Offset point) {
-                      final width = (constraints.maxWidth - gutter) / 7;
-                      return ((point.dx - gutter) ~/ width).clamp(0, 6) * 48 +
-                          (point.dy ~/ (hourHeight / 2)).clamp(0, 47);
-                    }
-
-                    void open(int start, int end, Offset location) {
-                      create?.call(
-                        grid,
-                        EventTimes(
-                          widget.first.add(
-                            Duration(minutes: math.min(start, end) * 30),
-                          ),
-                          widget.first.add(
-                            Duration(minutes: (math.max(start, end) + 1) * 30),
-                          ),
-                          allDay: false,
-                        ),
-                        location,
-                      );
-                    }
-
-                    _createAt = create == null
-                        ? null
-                        : (start, end) {
-                            final index = dayOf(start)
-                                .difference(widget.first)
-                                .inDays;
-                            if (index < 0 || index > 6) return;
-                            final width = (constraints.maxWidth - gutter) / 7;
-                            final minutes = _minuteOfDay(start);
-                            final box = grid.findRenderObject()! as RenderBox;
-                            // The popover opens beside the selected slots, not over them.
-                            create(
-                              grid,
-                              EventTimes(start, end, allDay: false),
-                              box.localToGlobal(
-                                Offset(
-                                  gutter + index * width + 4,
-                                  minutes * hourHeight / 60,
-                                ),
-                              ),
-                              anchorHeight:
-                                  math.min(
-                                    end.difference(start).inMinutes,
-                                    1440 - minutes,
-                                  ) *
-                                  hourHeight /
-                                  60,
-                            );
-                          };
-
-                    final surface = _DragSelect<int>(
-                      at: at,
-                      gutter: gutter,
-                      tapSelects: true,
-                      onSelect: create == null ? null : open,
-                      builder: (drag) => Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(
-                            width: gutter,
-                            child: Column(
-                              children: [
-                                for (var hour = 0; hour < 24; hour++)
-                                  SizedBox(
-                                    height: hourHeight,
-                                    child: Align(
-                                      alignment: Alignment.topCenter,
-                                      child: Text(
-                                        dates.twelveHour
-                                            ? dates.time(
-                                                DateTime(2000, 1, 1, hour),
-                                              )
-                                            : '${'$hour'.padLeft(2, '0')}:00',
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          color: secondaryInk,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          for (var i = 0; i < days.length; i++)
-                            Expanded(
-                              child: _HourColumn(
-                                hourHeight: hourHeight,
-                                chipHeight: chipHeight,
-                                day: days[i],
-                                selection: _slots(i, drag),
-                                canDrag: widget.onMove != null,
-                                now: widget.now,
-                                events: timedEvents[i],
-                                layout: timed[i],
-                                onEvent: widget.onEvent,
-                                cursor: widget.cursor,
-                                cursorNode: widget.cursorNode,
-                              ),
-                            ),
-                        ],
-                      ),
-                    );
-                    return _moveTarget(
-                      grid,
-                      surface,
-                      widget.onMove,
-                      (point) => point.dx < gutter
-                          ? null
-                          : widget.first.add(Duration(minutes: at(point) * 30)),
-                      dateOnly: false,
-                      allDay: false,
-                    );
-                  },
+                  ],
                 ),
               ),
-            ),
-          ),
-        ],
+              if (layout.items.isNotEmpty)
+                SizedBox(
+                  height: barHeight,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: gutter,
+                        child: Center(
+                          child: Text(
+                            dates.l10n.allDay,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: secondaryInk,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (strip, constraints) => _moveTarget(
+                            strip,
+                            _DayStrip(
+                              first: widget.first,
+                              events: bars,
+                              layout: layout,
+                              laneHeight: laneHeight,
+                              onEvent: widget.onEvent,
+                              canDrag: widget.onMove != null,
+                              cursor: widget.cursor,
+                              cursorNode: widget.cursorNode,
+                            ),
+                            widget.onMove,
+                            (point) => shiftDays(
+                              widget.first,
+                              (point.dx * 7 ~/ constraints.maxWidth).clamp(
+                                0,
+                                6,
+                              ),
+                            ),
+                            dateOnly: true,
+                            allDay: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: _CalendarGrid(
+                  extent: hourHeight,
+                  navigation: (widget.navigation, widget.first),
+                  reveal: (position) => _reveal(position, hourHeight),
+                  onZoom: widget.onZoom,
+                  child: SizedBox(
+                    height: 24 * hourHeight,
+                    child: LayoutBuilder(
+                      builder: (grid, constraints) {
+                        final create = widget.onCreate;
+                        int at(Offset point) {
+                          final width = (constraints.maxWidth - gutter) / 7;
+                          return ((point.dx - gutter) ~/ width).clamp(0, 6) *
+                                  48 +
+                              (point.dy ~/ (hourHeight / 2)).clamp(0, 47);
+                        }
+
+                        void open(int start, int end, Offset location) {
+                          create?.call(
+                            grid,
+                            EventTimes(
+                              widget.first.add(
+                                Duration(minutes: math.min(start, end) * 30),
+                              ),
+                              widget.first.add(
+                                Duration(
+                                  minutes: (math.max(start, end) + 1) * 30,
+                                ),
+                              ),
+                              allDay: false,
+                            ),
+                            location,
+                          );
+                        }
+
+                        _createAt = create == null
+                            ? null
+                            : (start, end) {
+                                final index = dayOf(start)
+                                    .difference(widget.first)
+                                    .inDays;
+                                if (index < 0 || index > 6) return;
+                                final width =
+                                    (constraints.maxWidth - gutter) / 7;
+                                final minutes = _minuteOfDay(start);
+                                final box =
+                                    grid.findRenderObject()! as RenderBox;
+                                // The popover opens beside the selected slots, not over them.
+                                create(
+                                  grid,
+                                  EventTimes(start, end, allDay: false),
+                                  box.localToGlobal(
+                                    Offset(
+                                      gutter + index * width + 4,
+                                      minutes * hourHeight / 60,
+                                    ),
+                                  ),
+                                  anchorHeight:
+                                      math.min(
+                                        end.difference(start).inMinutes,
+                                        1440 - minutes,
+                                      ) *
+                                      hourHeight /
+                                      60,
+                                );
+                              };
+
+                        final surface = _DragSelect<int>(
+                          at: at,
+                          gutter: gutter,
+                          tapSelects: true,
+                          onSelect: create == null ? null : open,
+                          builder: (drag) => Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(
+                                width: gutter,
+                                child: Column(
+                                  children: [
+                                    for (var hour = 0; hour < 24; hour++)
+                                      SizedBox(
+                                        height: hourHeight,
+                                        child: Align(
+                                          alignment: Alignment.topCenter,
+                                          child: Text(
+                                            dates.twelveHour
+                                                ? dates.time(
+                                                    DateTime(2000, 1, 1, hour),
+                                                  )
+                                                : '${'$hour'.padLeft(2, '0')}:00',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: secondaryInk,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              for (var i = 0; i < days.length; i++)
+                                Expanded(
+                                  child: _HourColumn(
+                                    hourHeight: hourHeight,
+                                    chipHeight: chipHeight,
+                                    day: days[i],
+                                    selection: _slots(i, drag),
+                                    canDrag: widget.onMove != null,
+                                    now: widget.now,
+                                    events: timedEvents[i],
+                                    layout: timed[i],
+                                    onEvent: widget.onEvent,
+                                    cursor: widget.cursor,
+                                    cursorNode: widget.cursorNode,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                        return _moveTarget(
+                          grid,
+                          surface,
+                          widget.onMove,
+                          (point) => point.dx < gutter
+                              ? null
+                              : widget.first.add(
+                                  Duration(minutes: at(point) * 30),
+                                ),
+                          dateOnly: false,
+                          allDay: false,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1588,14 +1636,15 @@ class WeekViewState extends State<WeekView> {
     BuildContext context,
     Dates dates,
     DateTime day,
-    bool current,
-  ) {
+    bool current, {
+    required bool showBadge,
+  }) {
     final holiday = czechPublicHoliday(day);
     final nonWorking = isWeekend(day) || holiday != null;
     final label = '${dates.capitalized(dates.weekday(day))} ${day.day}';
     final semantics = holiday == null
         ? null
-        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
+        : dates.dayWithHoliday(day, holiday);
     final title = Text(
       label,
       textAlign: TextAlign.center,
@@ -1605,7 +1654,8 @@ class WeekViewState extends State<WeekView> {
         color: current ? Colors.white : ink,
       ),
     );
-    final content = holiday == null
+    final withBadge = holiday != null && showBadge;
+    final content = !withBadge
         ? title
         : Column(
             mainAxisSize: MainAxisSize.min,
@@ -1615,11 +1665,13 @@ class WeekViewState extends State<WeekView> {
               HolidayBadge(holiday, inverted: current, announce: false),
             ],
           );
+    // Keep Container.color directly set on today's header (no BoxDecoration).
+    Widget cell;
     if (current || holiday == null) {
-      return Container(
+      cell = Container(
         alignment: Alignment.center,
         padding: EdgeInsets.symmetric(
-          horizontal: holiday == null ? 0 : 4,
+          horizontal: withBadge ? 4 : 0,
           vertical: 4,
         ),
         color: current
@@ -1629,16 +1681,42 @@ class WeekViewState extends State<WeekView> {
             : Colors.white,
         child: content,
       );
+      if (current && holiday != null && !showBadge) {
+        cell = Stack(
+          fit: StackFit.passthrough,
+          children: [
+            cell,
+            const Positioned(
+              left: 6,
+              right: 6,
+              bottom: 2,
+              height: 2,
+              child: IgnorePointer(child: ColoredBox(color: Colors.white)),
+            ),
+          ],
+        );
+      }
+    } else {
+      cell = Container(
+        alignment: Alignment.center,
+        padding: EdgeInsets.symmetric(
+          horizontal: withBadge ? 4 : 0,
+          vertical: 4,
+        ),
+        decoration: const BoxDecoration(
+          color: nonWorkingWash,
+          border: Border(bottom: BorderSide(color: ink, width: 2)),
+        ),
+        child: content,
+      );
     }
-    return Container(
-      alignment: Alignment.center,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      decoration: const BoxDecoration(
-        color: nonWorkingWash,
-        border: Border(bottom: BorderSide(color: ink, width: 2)),
-      ),
-      child: content,
-    );
+    return holiday != null && !showBadge
+        ? calendarTooltip(
+            dates.holidayFull(holiday),
+            announce: false,
+            child: cell,
+          )
+        : cell;
   }
 }
 
@@ -2220,9 +2298,7 @@ class AgendaViewState extends State<AgendaView> {
     final selected = day == widget.selected;
     final holiday = czechPublicHoliday(day);
     final nonWorking = isWeekend(day) || holiday != null;
-    final tooltip = holiday == null
-        ? dates.fullDay(day)
-        : '${dates.fullDay(day)} · ${dates.holidayFull(holiday)}';
+    final tooltip = dates.dayWithHoliday(day, holiday, separator: ' · ');
     final button = TextButton(
       onPressed: () => widget.onSelect(day),
       style: TextButton.styleFrom(
@@ -2253,29 +2329,20 @@ class AgendaViewState extends State<AgendaView> {
         message: tooltip,
         child: holiday == null
             ? button
-            : selected
-            ? Stack(
-                alignment: Alignment.bottomCenter,
+            : Stack(
+                fit: StackFit.passthrough,
                 children: [
-                  SizedBox(width: double.infinity, child: button),
-                  const IgnorePointer(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(6, 0, 6, 2),
-                      child: SizedBox(
-                        height: 2,
-                        width: double.infinity,
-                        child: ColoredBox(color: Colors.white),
-                      ),
+                  button,
+                  Positioned(
+                    left: selected ? 6 : 0,
+                    right: selected ? 6 : 0,
+                    bottom: selected ? 2 : 0,
+                    height: 2,
+                    child: IgnorePointer(
+                      child: ColoredBox(color: selected ? Colors.white : ink),
                     ),
                   ),
                 ],
-              )
-            : DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: ink, width: 2)),
-                ),
-                child: button,
               ),
       ),
     );

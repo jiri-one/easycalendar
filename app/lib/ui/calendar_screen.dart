@@ -3083,12 +3083,9 @@ class _MiniMonthState extends State<_MiniMonth> {
     final nonWorking = isWeekend(day) || holiday != null;
     // Today is already filled with ink, so picking it draws a ring around it.
     final ring = current && picked ? 3.0 : 0.0;
-    final label = holiday == null
-        ? dates.fullDay(day)
-        : '${dates.fullDay(day)}, ${dates.holidayFull(holiday)}';
     final button = DayNumberButton(
       day,
-      label: label,
+      label: dates.dayWithHoliday(day, holiday),
       today: current,
       marked: picked,
       muted: outside,
@@ -3097,17 +3094,36 @@ class _MiniMonthState extends State<_MiniMonth> {
       padding: EdgeInsets.zero,
       fontSize: 13,
     );
+    final markedButton = holiday != null && current
+        ? Stack(
+            fit: StackFit.passthrough,
+            children: [
+              button,
+              const Positioned(
+                key: Key('mini-today-holiday-underline'),
+                left: 4,
+                right: 4,
+                bottom: 2,
+                height: 2,
+                child: IgnorePointer(child: ColoredBox(color: Colors.white)),
+              ),
+            ],
+          )
+        : button;
     final inner = FocusOutline(
       enabled: day == _cursor,
       child: ring == 0
-          ? button
+          ? markedButton
           : DecoratedBox(
               key: const Key('mini-picked-today'),
               decoration: BoxDecoration(
                 border: Border.all(color: ink),
                 borderRadius: BorderRadius.circular(4 + ring),
               ),
-              child: Padding(padding: EdgeInsets.all(ring), child: button),
+              child: Padding(
+                padding: EdgeInsets.all(ring),
+                child: markedButton,
+              ),
             ),
     );
     final cell = !nonWorking
@@ -3115,7 +3131,7 @@ class _MiniMonthState extends State<_MiniMonth> {
         : DecoratedBox(
             decoration: BoxDecoration(
               color: nonWorkingWash,
-              border: holiday != null
+              border: holiday != null && !current
                   ? Border(
                       bottom: BorderSide(
                         color: outside ? secondaryInk : ink,
