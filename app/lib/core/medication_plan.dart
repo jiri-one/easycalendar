@@ -3,6 +3,15 @@ import 'dart:math';
 import 'package:timezone/timezone.dart' as tz;
 
 import 'calendar_time.dart';
+import 'czech_holidays.dart';
+
+export 'czech_holidays.dart'
+    show
+        CzechHoliday,
+        czechPublicHoliday,
+        isCzechPublicHoliday,
+        isNonWorkingDay,
+        isWeekend;
 
 class MedicationPack {
   const MedicationPack(
@@ -269,7 +278,7 @@ MedicationSchedule scheduleMedication(
     if (call.isBefore(first) || today != null && call.isBefore(today)) {
       final threshold = today != null && today.isAfter(first) ? today : first;
       var next = shiftDays(threshold, 1);
-      while (next.weekday > DateTime.friday || isCzechPublicHoliday(next)) {
+      while (isNonWorkingDay(next)) {
         next = shiftDays(next, 1);
       }
       call = next.add(Duration(minutes: plan.callTime));
@@ -451,44 +460,7 @@ DateTime workingDayBefore(DateTime date, int count) {
   var day = dayOf(date);
   while (count > 0) {
     day = shiftDays(day, -1);
-    if (day.weekday <= DateTime.friday && !isCzechPublicHoliday(day)) count--;
+    if (!isNonWorkingDay(day)) count--;
   }
   return day;
-}
-
-bool isCzechPublicHoliday(DateTime date) {
-  if (const {
-    101,
-    501,
-    508,
-    705,
-    706,
-    928,
-    1028,
-    1117,
-    1224,
-    1225,
-    1226,
-  }.contains(date.month * 100 + date.day)) {
-    return true;
-  }
-  if (date.month < 3 || date.month > 4) return false;
-  final year = date.year;
-  final golden = year % 19;
-  final century = year ~/ 100;
-  final withinCentury = year % 100;
-  final correction = (century - (century + 8) ~/ 25 + 1) ~/ 3;
-  final moon = (19 * golden + century - century ~/ 4 - correction + 15) % 30;
-  final weekday =
-      (32 +
-          2 * (century % 4) +
-          2 * (withinCentury ~/ 4) -
-          moon -
-          withinCentury % 4) %
-      7;
-  final offset = (golden + 11 * moon + 22 * weekday) ~/ 451;
-  final march = moon + weekday - 7 * offset + 114;
-  final easter = DateTime.utc(year, march ~/ 31, march % 31 + 1);
-  return dayOf(date) == shiftDays(easter, -2) ||
-      dayOf(date) == shiftDays(easter, 1);
 }

@@ -412,6 +412,7 @@ class EventChip extends StatelessWidget {
     this.showTime = false,
     this.vertical = false,
     this.canDrag = false,
+    this.lightSurface = false,
     this.monthLabel,
     this.focusNode,
   });
@@ -422,6 +423,7 @@ class EventChip extends StatelessWidget {
   final bool showTime;
   final bool vertical;
   final bool canDrag;
+  final bool lightSurface;
   final Widget? monthLabel;
   final FocusNode? focusNode;
 
@@ -448,7 +450,9 @@ class EventChip extends StatelessWidget {
           onPressed: () => onTap(context, event),
           focusNode: focusNode,
           style: TextButton.styleFrom(
-            backgroundColor: bar ? wash : Colors.white,
+            backgroundColor: bar
+                ? (lightSurface ? Colors.white : wash)
+                : Colors.transparent,
             side: bar ? const BorderSide(color: ink) : BorderSide.none,
             minimumSize: Size.zero,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/calendar.dart';
 import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
+import '../core/czech_holidays.dart';
 import '../core/event_edit.dart';
 import 'event_popover.dart';
 import 'month_event_text.dart';
@@ -284,7 +285,7 @@ class _CalendarGridState extends State<_CalendarGrid> {
 }
 
 double _stripHeader(BuildContext context, {required bool month}) =>
-    month ? scaledExtent(context, 19) : 6;
+    month ? scaledExtent(context, 22) : 6;
 
 double _overflowHeight(BuildContext context) => scaledExtent(context, 18) + 4;
 
@@ -458,12 +459,19 @@ class MonthViewState extends State<MonthView> {
                   SizedBox(width: gutter),
                   for (var i = 0; i < 7; i++)
                     Expanded(
-                      child: Center(
-                        child: Text(
-                          dates.capitalized(dates.weekday(shiftDays(first, i))),
-                          style: const TextStyle(
-                            color: secondaryInk,
-                            fontWeight: FontWeight.w700,
+                      child: ColoredBox(
+                        color: isWeekend(shiftDays(first, i))
+                            ? nonWorkingWash
+                            : Colors.white,
+                        child: Center(
+                          child: Text(
+                            dates.capitalized(
+                              dates.weekday(shiftDays(first, i)),
+                            ),
+                            style: const TextStyle(
+                              color: secondaryInk,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),
@@ -862,10 +870,12 @@ class _DayStrip extends StatelessWidget {
                   for (var i = 0; i < 7; i++)
                     Expanded(
                       child: month == null
-                          ? const DecoratedBox(
+                          ? DecoratedBox(
                               decoration: BoxDecoration(
-                                color: Colors.white,
-                                border: Border(
+                                color: isNonWorkingDay(shiftDays(first, i))
+                                    ? nonWorkingWash
+                                    : Colors.white,
+                                border: const Border(
                                   top: BorderSide(color: rule),
                                   right: BorderSide(color: rule),
                                 ),
@@ -887,6 +897,7 @@ class _DayStrip extends StatelessWidget {
                   onTap: onEvent,
                   canDrag: canDrag,
                   bar: spansDays(item.event),
+                  lightSurface: _allNonWorking(first, item.from, item.to),
                   showTime: !item.event.allDay,
                   monthLabel: chips?[i].label,
                   focusNode: _cursorNode(
@@ -922,7 +933,7 @@ class _DayStrip extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       minimumSize: Size.zero,
                       alignment: Alignment.centerLeft,
-                      backgroundColor: Colors.white,
+                      backgroundColor: Colors.transparent,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       textStyle: controlText(context, 13, FontWeight.w700),
                     ),
@@ -940,6 +951,13 @@ class _DayStrip extends StatelessWidget {
   }
 }
 
+bool _allNonWorking(DateTime first, int from, int to) {
+  for (var i = from; i <= to; i++) {
+    if (!isNonWorkingDay(shiftDays(first, i))) return false;
+  }
+  return true;
+}
+
 class _DayBackground extends StatelessWidget {
   const _DayBackground(this.day, this.month);
 
@@ -948,15 +966,33 @@ class _DayBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dates = Dates(context);
     final current = day == month.today;
     final marked = month.markSelected && day == month.selected;
     final outside = day.month != month.selected.month;
+    final holiday = czechPublicHoliday(day);
+    final nonWorking = isWeekend(day) || holiday != null;
     final inRange = switch (month.range) {
       (final from, final to) =>
         !(day.isBefore(from) && day.isBefore(to)) &&
             !(day.isAfter(from) && day.isAfter(to)),
       null => false,
     };
+    final dayLabel = holiday == null
+        ? dates.fullDay(day)
+        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
+    final dayButton = DayNumberButton(
+      day,
+      label: dayLabel,
+      today: current,
+      marked: marked,
+      muted: outside,
+      onPressed: () => month.onSelect(day),
+      minimumSize: Size(scaledExtent(context, 28), scaledExtent(context, 16)),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      fontSize: 14,
+      fontWeight: outside && !current ? FontWeight.w400 : FontWeight.w700,
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
@@ -970,7 +1006,11 @@ class _DayBackground extends StatelessWidget {
       child: DecoratedBox(
         key: current ? const Key('month-today-cell') : null,
         decoration: BoxDecoration(
-          color: inRange || marked ? rule : Colors.white,
+          color: inRange || marked
+              ? rule
+              : nonWorking
+              ? nonWorkingWash
+              : Colors.white,
           border: current
               ? Border.all(color: ink, width: 3)
               : const Border(
@@ -980,26 +1020,44 @@ class _DayBackground extends StatelessWidget {
         ),
         child: Align(
           alignment: Alignment.topLeft,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(5, 2, 0, 0),
-            child: DayNumberButton(
-              day,
-              label: Dates(context).fullDay(day),
-              today: current,
-              marked: marked,
-              muted: outside,
-              onPressed: () => month.onSelect(day),
-              minimumSize: Size(
-                scaledExtent(context, 28),
-                scaledExtent(context, 16),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              fontSize: 14,
-              fontWeight: outside && !current
-                  ? FontWeight.w400
-                  : FontWeight.w700,
-            ),
-          ),
+          child: holiday == null
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(5, 2, 0, 0),
+                  child: dayButton,
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final showBadge =
+                        constraints.maxWidth >= scaledExtent(context, 62);
+                    return Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: const EdgeInsets.fromLTRB(1, 2, 0, 1.5),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: outside ? secondaryInk : ink,
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          dayButton,
+                          if (showBadge) ...[
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: HolidayBadge(
+                                holiday,
+                                muted: outside,
+                                announce: false,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
         ),
       ),
     );
@@ -1341,19 +1399,7 @@ class WeekViewState extends State<WeekView> {
                 SizedBox(width: gutter),
                 for (final day in days)
                   Expanded(
-                    child: Container(
-                      alignment: Alignment.center,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      color: day == today ? ink : Colors.white,
-                      child: Text(
-                        '${dates.capitalized(dates.weekday(day))} ${day.day}',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: day == today ? Colors.white : ink,
-                        ),
-                      ),
-                    ),
+                    child: _weekDayHeader(context, dates, day, day == today),
                   ),
               ],
             ),
@@ -1537,6 +1583,63 @@ class WeekViewState extends State<WeekView> {
       ),
     );
   }
+
+  Widget _weekDayHeader(
+    BuildContext context,
+    Dates dates,
+    DateTime day,
+    bool current,
+  ) {
+    final holiday = czechPublicHoliday(day);
+    final nonWorking = isWeekend(day) || holiday != null;
+    final label = '${dates.capitalized(dates.weekday(day))} ${day.day}';
+    final semantics = holiday == null
+        ? null
+        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
+    final title = Text(
+      label,
+      textAlign: TextAlign.center,
+      semanticsLabel: semantics,
+      style: TextStyle(
+        fontWeight: FontWeight.w700,
+        color: current ? Colors.white : ink,
+      ),
+    );
+    final content = holiday == null
+        ? title
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              title,
+              const SizedBox(height: 2),
+              HolidayBadge(holiday, inverted: current, announce: false),
+            ],
+          );
+    if (current || holiday == null) {
+      return Container(
+        alignment: Alignment.center,
+        padding: EdgeInsets.symmetric(
+          horizontal: holiday == null ? 0 : 4,
+          vertical: 4,
+        ),
+        color: current
+            ? ink
+            : nonWorking
+            ? nonWorkingWash
+            : Colors.white,
+        child: content,
+      );
+    }
+    return Container(
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      decoration: const BoxDecoration(
+        color: nonWorkingWash,
+        border: Border(bottom: BorderSide(color: ink, width: 2)),
+      ),
+      child: content,
+    );
+  }
 }
 
 bool _weekBar(CalendarEvent event) =>
@@ -1658,6 +1761,7 @@ class _HourColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final nonWorking = isNonWorkingDay(day);
     return LayoutBuilder(
       builder: (context, size) {
         final width = size.maxWidth;
@@ -1672,8 +1776,9 @@ class _HourColumn extends StatelessWidget {
                   for (var hour = 0; hour < 24; hour++)
                     Expanded(
                       child: Container(
-                        decoration: const BoxDecoration(
-                          border: Border(
+                        decoration: BoxDecoration(
+                          color: nonWorking ? nonWorkingWash : Colors.white,
+                          border: const Border(
                             top: BorderSide(color: rule),
                             left: BorderSide(color: rule),
                           ),
@@ -1701,6 +1806,7 @@ class _HourColumn extends StatelessWidget {
                   item.event,
                   onTap: onEvent,
                   bar: true,
+                  lightSurface: nonWorking,
                   showTime: true,
                   vertical: true,
                   canDrag: canDrag,
@@ -1729,7 +1835,7 @@ class _HourColumn extends StatelessWidget {
                     (cursorDay) => cursorDay == day,
                   ),
                   style: TextButton.styleFrom(
-                    backgroundColor: Colors.white,
+                    backgroundColor: nonWorking ? nonWorkingWash : Colors.white,
                     padding: const EdgeInsets.symmetric(horizontal: 1),
                     minimumSize: Size(0, scaledExtent(context, 20)),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1844,7 +1950,7 @@ class AgendaViewState extends State<AgendaView> {
       )
         if (byDay[day] case final items?)
           day: items..sort(_agendaOrder)
-        else if (day == widget.selected)
+        else if (day == widget.selected || isCzechPublicHoliday(day))
           day: <CalendarEvent>[],
     };
     _groups = (key: key, days: days);
@@ -1994,68 +2100,12 @@ class AgendaViewState extends State<AgendaView> {
                     children: [
                       for (final MapEntry(key: day, value: items)
                           in groups.entries)
-                        Padding(
-                          key: keys[day],
-                          padding: const EdgeInsets.only(bottom: 15),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(0, 13, 0, 7),
-                                child: Text(
-                                  day == widget.today ||
-                                          day == shiftDays(widget.today, 1)
-                                      ? '${dates.relative(day, widget.today)} · ${dates.fullDay(day)}'
-                                      : dates.capitalized(dates.fullDay(day)),
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(fontWeight: FontWeight.w800),
-                                ),
-                              ),
-                              const Divider(height: 1, color: ink),
-                              if (items.isEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10,
-                                  ),
-                                  child: Text(l.noEvents),
-                                ),
-                              for (final event in items.take(_dayPageSize))
-                                Builder(
-                                  builder: (anchor) => Column(
-                                    children: [
-                                      EventRow(
-                                        event,
-                                        showEnd: true,
-                                        focusNode: _cursorNode(
-                                          widget.cursor,
-                                          widget.cursorNode,
-                                          eventKey(event),
-                                          (cursorDay) => cursorDay == day,
-                                        ),
-                                        onPressed: () =>
-                                            widget.onEvent(anchor, event),
-                                      ),
-                                      const Divider(height: 1),
-                                    ],
-                                  ),
-                                ),
-                              if (items.length > _dayPageSize)
-                                _MoreButton(
-                                  day: day,
-                                  events: () => items,
-                                  onEvent: widget.onEvent,
-                                  focusNode: _cursorNode(
-                                    widget.cursor,
-                                    widget.cursorNode,
-                                    _moreKey(day),
-                                    (cursorDay) => cursorDay == day,
-                                  ),
-                                  child: Text(
-                                    '+${items.length - _dayPageSize}',
-                                  ),
-                                ),
-                            ],
-                          ),
+                        _agendaDaySection(
+                          context,
+                          dates,
+                          day,
+                          items,
+                          keys[day],
                         ),
                     ],
                   ),
@@ -2068,33 +2118,165 @@ class AgendaViewState extends State<AgendaView> {
     );
   }
 
+  Widget _agendaDaySection(
+    BuildContext context,
+    Dates dates,
+    DateTime day,
+    List<CalendarEvent> items,
+    GlobalKey? key,
+  ) {
+    final l = dates.l10n;
+    final holiday = czechPublicHoliday(day);
+    final nonWorking = isWeekend(day) || holiday != null;
+    final heading = day == widget.today || day == shiftDays(widget.today, 1)
+        ? '${dates.relative(day, widget.today)} · ${dates.fullDay(day)}'
+        : dates.capitalized(dates.fullDay(day));
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.only(bottom: 15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            margin: const EdgeInsets.only(top: 13),
+            padding: EdgeInsets.fromLTRB(
+              nonWorking ? 10 : 0,
+              nonWorking ? 6 : 0,
+              nonWorking ? 10 : 0,
+              7,
+            ),
+            decoration: nonWorking
+                ? const BoxDecoration(
+                    color: nonWorkingWash,
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(4),
+                    ),
+                  )
+                : null,
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                Text(
+                  heading,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                if (holiday != null) HolidayBadge(holiday, full: true),
+              ],
+            ),
+          ),
+          Divider(
+            height: holiday != null ? 2 : 1,
+            thickness: holiday != null ? 2 : 1,
+            color: ink,
+          ),
+          if (items.isEmpty && holiday == null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text(l.noEvents),
+            ),
+          for (final event in items.take(_dayPageSize))
+            Builder(
+              builder: (anchor) => Column(
+                children: [
+                  EventRow(
+                    event,
+                    showEnd: true,
+                    focusNode: _cursorNode(
+                      widget.cursor,
+                      widget.cursorNode,
+                      eventKey(event),
+                      (cursorDay) => cursorDay == day,
+                    ),
+                    onPressed: () => widget.onEvent(anchor, event),
+                  ),
+                  const Divider(height: 1),
+                ],
+              ),
+            ),
+          if (items.length > _dayPageSize)
+            _MoreButton(
+              day: day,
+              events: () => items,
+              onEvent: widget.onEvent,
+              focusNode: _cursorNode(
+                widget.cursor,
+                widget.cursorNode,
+                _moreKey(day),
+                (cursorDay) => cursorDay == day,
+              ),
+              child: Text('+${items.length - _dayPageSize}'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _weekDay(BuildContext context, Dates dates, DateTime day) {
     final current = day == widget.today;
     final selected = day == widget.selected;
+    final holiday = czechPublicHoliday(day);
+    final nonWorking = isWeekend(day) || holiday != null;
+    final tooltip = holiday == null
+        ? dates.fullDay(day)
+        : '${dates.fullDay(day)} · ${holidayFullLabel(holiday, dates.l10n)}';
+    final button = TextButton(
+      onPressed: () => widget.onSelect(day),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        foregroundColor: selected ? Colors.white : ink,
+        backgroundColor: selected
+            ? ink
+            : nonWorking
+            ? nonWorkingWash
+            : null,
+        side: current ? const BorderSide(color: ink) : BorderSide.none,
+      ),
+      child: Column(
+        children: [
+          Text(dates.capitalized(dates.weekday(day))),
+          Text(
+            '${day.day}',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+    );
     return Semantics(
       selected: selected,
       child: Tooltip(
-        message: dates.fullDay(day),
-        child: TextButton(
-          onPressed: () => widget.onSelect(day),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 3),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            foregroundColor: selected ? Colors.white : ink,
-            backgroundColor: selected ? ink : null,
-            side: current ? const BorderSide(color: ink) : BorderSide.none,
-          ),
-          child: Column(
-            children: [
-              Text(dates.capitalized(dates.weekday(day))),
-              Text(
-                '${day.day}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
+        message: tooltip,
+        child: holiday == null
+            ? button
+            : selected
+            ? Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  SizedBox(width: double.infinity, child: button),
+                  const IgnorePointer(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(6, 0, 6, 2),
+                      child: SizedBox(
+                        height: 2,
+                        width: double.infinity,
+                        child: ColoredBox(color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: const BoxDecoration(
+                  border: Border(bottom: BorderSide(color: ink, width: 2)),
+                ),
+                child: button,
               ),
-            ],
-          ),
-        ),
       ),
     );
   }

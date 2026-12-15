@@ -9,6 +9,7 @@ import 'package:path/path.dart' as path;
 import '../core/calendar.dart';
 import '../core/calendar_file.dart';
 import '../core/calendar_preferences.dart';
+import '../core/czech_holidays.dart';
 import '../core/icalendar.dart';
 import '../core/invitation.dart';
 import '../core/medication_edit.dart';
@@ -3019,13 +3020,21 @@ class _MiniMonthState extends State<_MiniMonth> {
             if (dates.weekNumbers) const Spacer(),
             for (var i = 0; i < 7; i++)
               Expanded(
-                child: Center(
-                  child: Text(
-                    dates.weekday(shiftDays(first, i)),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: secondaryInk,
-                      fontWeight: FontWeight.w700,
+                child: ColoredBox(
+                  color: isWeekend(shiftDays(first, i))
+                      ? nonWorkingWash
+                      : Colors.white,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        dates.weekday(shiftDays(first, i)),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: secondaryInk,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -3069,20 +3078,26 @@ class _MiniMonthState extends State<_MiniMonth> {
   Widget _miniDay(BuildContext context, DateTime day, Dates dates) {
     final current = day == widget.today;
     final picked = widget.markSelected && day == widget.selected;
+    final outside = day.month != _shown.month;
+    final holiday = czechPublicHoliday(day);
+    final nonWorking = isWeekend(day) || holiday != null;
     // Today is already filled with ink, so picking it draws a ring around it.
     final ring = current && picked ? 3.0 : 0.0;
+    final label = holiday == null
+        ? dates.fullDay(day)
+        : '${dates.fullDay(day)}, ${holidayFullLabel(holiday, dates.l10n)}';
     final button = DayNumberButton(
       day,
-      label: dates.fullDay(day),
+      label: label,
       today: current,
       marked: picked,
-      muted: day.month != _shown.month,
+      muted: outside,
       onPressed: () => widget.onSelect(day),
       minimumSize: Size(0, scaledExtent(context, 29) - 2 * ring),
       padding: EdgeInsets.zero,
       fontSize: 13,
     );
-    return FocusOutline(
+    final inner = FocusOutline(
       enabled: day == _cursor,
       child: ring == 0
           ? button
@@ -3095,6 +3110,29 @@ class _MiniMonthState extends State<_MiniMonth> {
               child: Padding(padding: EdgeInsets.all(ring), child: button),
             ),
     );
+    final cell = !nonWorking
+        ? inner
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              color: nonWorkingWash,
+              border: holiday != null
+                  ? Border(
+                      bottom: BorderSide(
+                        color: outside ? secondaryInk : ink,
+                        width: 2,
+                      ),
+                    )
+                  : null,
+            ),
+            child: inner,
+          );
+    return holiday == null
+        ? cell
+        : calendarTooltip(
+            holidayFullLabel(holiday, dates.l10n),
+            announce: false,
+            child: cell,
+          );
   }
 }
 

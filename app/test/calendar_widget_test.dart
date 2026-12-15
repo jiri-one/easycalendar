@@ -7150,4 +7150,281 @@ void main() {
       }
     });
   }
+
+  CalendarSnapshot decemberSample() {
+    final personal = CalendarInfo(
+      href: _local.resolve('personal/'),
+      name: 'Osobní',
+      color: '#2563EB',
+    );
+    final work = CalendarInfo(
+      href: _local.resolve('work/'),
+      name: 'Práce',
+      color: '#B45309',
+    );
+    final family = CalendarInfo(
+      href: _local.resolve('family/'),
+      name: 'Rodina',
+      color: '#15803D',
+    );
+    final items = <(CalendarInfo, String, List<String>)>[
+      (
+        work,
+        'Porada',
+        [
+          'DTSTART;TZID=Europe/Prague:20261215T093000',
+          'DTEND;TZID=Europe/Prague:20261215T103000',
+        ],
+      ),
+      (
+        personal,
+        'Knihovna',
+        [
+          'DTSTART;TZID=Europe/Prague:20261217T163000',
+          'DTEND;TZID=Europe/Prague:20261217T173000',
+        ],
+      ),
+      (
+        family,
+        'Výlet na hory',
+        ['DTSTART;VALUE=DATE:20261219', 'DTEND;VALUE=DATE:20261221'],
+      ),
+      (
+        work,
+        'Sprint',
+        [
+          'DTSTART;TZID=Europe/Prague:20261221T100000',
+          'DTEND;TZID=Europe/Prague:20261221T110000',
+        ],
+      ),
+      (
+        family,
+        'Nákup dárků',
+        [
+          'DTSTART;TZID=Europe/Prague:20261222T130000',
+          'DTEND;TZID=Europe/Prague:20261222T143000',
+        ],
+      ),
+      (
+        family,
+        'Štědrovečerní večeře',
+        [
+          'DTSTART;TZID=Europe/Prague:20261224T170000',
+          'DTEND;TZID=Europe/Prague:20261224T190000',
+        ],
+      ),
+      (
+        family,
+        'Oběd u babičky',
+        [
+          'DTSTART;TZID=Europe/Prague:20261225T120000',
+          'DTEND;TZID=Europe/Prague:20261225T140000',
+        ],
+      ),
+      (
+        work,
+        'Dovolená',
+        ['DTSTART;VALUE=DATE:20261228', 'DTEND;VALUE=DATE:20261231'],
+      ),
+    ];
+    return CalendarSnapshot(
+      [personal, work, family],
+      [
+        for (final (i, (cal, title, lines)) in items.indexed)
+          CalendarResource(
+            calendar: cal.href,
+            href: cal.href.resolve('dec-$i.ics'),
+            etag: '"d$i"',
+            raw: vcalendar(vevent('dec-$i', ['SUMMARY:$title', ...lines])),
+          ),
+      ],
+    );
+  }
+
+  for (final (tag, size, points) in [
+    ('12pt', const Size(1440, 900), 12.0),
+    ('18pt', const Size(1568, 846), 18.0),
+  ]) {
+    testWidgets(
+      'highlights weekends and Czech holidays across month, week, mini-month and agenda at $tag',
+      (tester) async {
+        await _size(tester, size);
+        final desktop = DesktopAppearance(
+          family: 'Liberation Sans',
+          points: points,
+          messages: 'cs_CZ.UTF-8',
+          timeLocale: 'cs_CZ.UTF-8',
+          firstWeekday: DateTime.monday,
+          minimumDays: 4,
+        );
+        final prefs = ValueNotifier(
+          CalendarPreferences(points == 18 ? {'monthZoom': '1'} : const {}),
+        );
+        addTearDown(prefs.dispose);
+        await _paint(
+          tester,
+          screen(sample: decemberSample(), now: DateTime.utc(2026, 12, 15, 10)),
+          desktop: desktop,
+          preferences: prefs,
+          savePreferences: _storeIn(prefs),
+        );
+
+        // Month view: holiday badges appear for Dec 24, 25, 26 and trailing Jan 1.
+        final month = find.byType(MonthView);
+        for (final label in [
+          'Štědrý den',
+          '1. svátek vánoční',
+          '2. svátek vánoční',
+          'Nový rok',
+        ]) {
+          expect(
+            find.descendant(of: month, matching: find.text(label)),
+            findsOneWidget,
+          );
+        }
+        // Weekend all-day bar uses crisp lightSurface while workday bar keeps wash.
+        expect(
+          tester.widget<EventChip>(chip('Výlet na hory')).lightSurface,
+          isTrue,
+        );
+        expect(
+          tester.widget<EventChip>(chip('Dovolená')).lightSurface,
+          isFalse,
+        );
+        // Non-working day cells (weekends + holidays) use nonWorkingWash.
+        final nonWorkingCells = find.descendant(
+          of: month,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is DecoratedBox &&
+                widget.decoration is BoxDecoration &&
+                (widget.decoration as BoxDecoration).color == nonWorkingWash,
+          ),
+        );
+        // 6 rows * 2 weekend days + Dec 24, Dec 25, Jan 1 (weekdays) = 15 cells.
+        expect(nonWorkingCells, findsNWidgets(15));
+        // Sidebar mini-month also highlights weekends and holidays with nonWorkingWash.
+        final sidebar = find.byKey(const Key('calendar-sidebar'));
+        final miniNonWorking = find.descendant(
+          of: sidebar,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is DecoratedBox &&
+                widget.decoration is BoxDecoration &&
+                (widget.decoration as BoxDecoration).color == nonWorkingWash,
+          ),
+        );
+        expect(miniNonWorking, findsNWidgets(15));
+        await _shot(tester, 'non-working-month-$tag');
+
+        // Selecting a holiday switches cell fill to rule while keeping its badge visible.
+        await tester.tap(
+          find.descendant(of: month, matching: find.text('24')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(of: month, matching: find.text('Štědrý den')),
+          findsOneWidget,
+        );
+        expect(nonWorkingCells, findsNWidgets(14));
+
+        // Switch to Week view (selected = Dec 24 -> Christmas week Dec 21-27).
+        await _press(
+          tester,
+          LogicalKeyboardKey.digit2,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        expect(find.byType(WeekView), findsOneWidget);
+        final header = find.byKey(const Key('week-day-header'));
+        for (final label in [
+          'Štědrý den',
+          '1. svátek vánoční',
+          '2. svátek vánoční',
+        ]) {
+          expect(
+            find.descendant(of: header, matching: find.text(label)),
+            findsOneWidget,
+          );
+        }
+        expect(
+          tester.widget<EventChip>(chip('Štědrovečerní večeře')).lightSurface,
+          isTrue,
+        );
+        expect(tester.widget<EventChip>(chip('Sprint')).lightSurface, isFalse);
+        await _shot(tester, 'non-working-week-$tag');
+
+        // Switch to Agenda view (shows holidays with full badge even when empty).
+        await _press(
+          tester,
+          LogicalKeyboardKey.digit3,
+          modifier: LogicalKeyboardKey.altLeft,
+        );
+        expect(find.byType(AgendaView), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AgendaView),
+            matching: find.text('Štědrý den'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AgendaView),
+            matching: find.text('2. svátek vánoční'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('V tomto období nejsou žádné nadcházející události'),
+          findsNothing,
+        );
+        await _shot(tester, 'non-working-agenda-$tag');
+      },
+    );
+  }
+
+  testWidgets(
+    'handles today on a public holiday and narrow month cells without overflow',
+    (tester) async {
+      await _size(tester, const Size(640, 900));
+      final desktop = const DesktopAppearance(
+        family: 'Liberation Sans',
+        points: 18,
+        messages: 'en_US.UTF-8',
+        timeLocale: 'cs_CZ.UTF-8',
+        firstWeekday: DateTime.monday,
+        minimumDays: 4,
+      );
+      await _paint(
+        tester,
+        screen(sample: decemberSample(), now: DateTime.utc(2026, 12, 24, 10)),
+        locale: const Locale('en'),
+        desktop: desktop,
+      );
+      expect(tester.takeException(), isNull);
+      await _shot(tester, 'non-working-month-narrow-18pt');
+
+      // Switch to Week view on a wide window with Today == Christmas Eve.
+      await _size(tester, const Size(1440, 900));
+      await _press(
+        tester,
+        LogicalKeyboardKey.digit2,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      final dayHeader = find.byKey(const Key('week-day-header'));
+      final todayBadge = find.descendant(
+        of: dayHeader,
+        matching: find.byWidgetPredicate(
+          (w) => w is HolidayBadge && w.inverted,
+        ),
+      );
+      expect(todayBadge, findsOneWidget);
+      expect(
+        find.descendant(of: dayHeader, matching: find.text('Christmas Eve')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await _shot(tester, 'non-working-week-today-holiday-en');
+    },
+  );
 }

@@ -4,11 +4,13 @@ import 'package:intl/intl.dart';
 import '../core/calendar.dart';
 import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
+import '../core/czech_holidays.dart';
 import '../l10n/app_localizations.dart';
 import 'calendar_display.dart';
 
 const ink = Color(0xff141414);
 const rule = Color(0xffd1d1d1);
+const nonWorkingWash = Color(0xffeeeeee);
 const wash = Color(0xfff3f3f3);
 const secondaryInk = Color(0xff484848);
 
@@ -647,6 +649,102 @@ class DayNumberButton extends StatelessWidget {
     ),
     child: Text('${day.day}', semanticsLabel: label),
   );
+}
+
+String holidayShortLabel(CzechHoliday holiday, AppLocalizations l10n) =>
+    switch (holiday) {
+      CzechHoliday.newYear => l10n.holidayNewYearShort,
+      CzechHoliday.goodFriday => l10n.holidayGoodFriday,
+      CzechHoliday.easterMonday => l10n.holidayEasterMonday,
+      CzechHoliday.labourDay => l10n.holidayLabourDay,
+      CzechHoliday.victoryDay => l10n.holidayVictoryDay,
+      CzechHoliday.cyrilAndMethodius => l10n.holidayCyrilAndMethodiusShort,
+      CzechHoliday.janHus => l10n.holidayJanHusShort,
+      CzechHoliday.czechStatehood => l10n.holidayCzechStatehoodShort,
+      CzechHoliday.independentCzechoslovakState =>
+        l10n.holidayIndependentStateShort,
+      CzechHoliday.freedomAndDemocracy => l10n.holidayFreedomAndDemocracyShort,
+      CzechHoliday.christmasEve => l10n.holidayChristmasEve,
+      CzechHoliday.christmasFirstDay => l10n.holidayChristmasFirstDay,
+      CzechHoliday.christmasSecondDay => l10n.holidayChristmasSecondDay,
+    };
+
+String holidayFullLabel(CzechHoliday holiday, AppLocalizations l10n) =>
+    switch (holiday) {
+      CzechHoliday.newYear => l10n.holidayNewYear,
+      CzechHoliday.goodFriday => l10n.holidayGoodFriday,
+      CzechHoliday.easterMonday => l10n.holidayEasterMonday,
+      CzechHoliday.labourDay => l10n.holidayLabourDay,
+      CzechHoliday.victoryDay => l10n.holidayVictoryDay,
+      CzechHoliday.cyrilAndMethodius => l10n.holidayCyrilAndMethodius,
+      CzechHoliday.janHus => l10n.holidayJanHus,
+      CzechHoliday.czechStatehood => l10n.holidayCzechStatehood,
+      CzechHoliday.independentCzechoslovakState => l10n.holidayIndependentState,
+      CzechHoliday.freedomAndDemocracy => l10n.holidayFreedomAndDemocracy,
+      CzechHoliday.christmasEve => l10n.holidayChristmasEve,
+      CzechHoliday.christmasFirstDay => l10n.holidayChristmasFirstDay,
+      CzechHoliday.christmasSecondDay => l10n.holidayChristmasSecondDay,
+    };
+
+class HolidayBadge extends StatelessWidget {
+  const HolidayBadge(
+    this.holiday, {
+    super.key,
+    this.full = false,
+    this.muted = false,
+    this.inverted = false,
+    this.announce = true,
+  });
+
+  final CzechHoliday holiday;
+  final bool full;
+  final bool muted;
+  final bool inverted;
+  final bool announce;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final fullLabel = holidayFullLabel(holiday, l10n);
+    final label = full ? fullLabel : holidayShortLabel(holiday, l10n);
+    final borderColor = inverted
+        ? Colors.white
+        : muted
+        ? secondaryInk
+        : ink;
+    final textColor = inverted
+        ? ink
+        : muted
+        ? secondaryInk
+        : ink;
+    final box = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: full ? 6 : 4,
+        vertical: full ? 1 : 0.5,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: borderColor),
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: full ? 12 : 10,
+          height: 1.15,
+          fontWeight: muted ? FontWeight.w600 : FontWeight.w700,
+          color: textColor,
+        ),
+      ),
+    );
+    final content = announce ? box : ExcludeSemantics(child: box);
+    return full
+        ? content
+        : calendarTooltip(fullLabel, announce: false, child: content);
+  }
 }
 
 class OutlinedPanel extends StatelessWidget {
