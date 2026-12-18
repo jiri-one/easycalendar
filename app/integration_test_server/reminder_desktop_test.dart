@@ -21,7 +21,7 @@ void main() {
   setUpAll(zones.initializeTimeZones);
 
   test(
-    'reminders run independently, preserve snoozes, and record a dose',
+    'reminders preserve snoozes, end a series, and record a dose',
     () async {
       final proxy = await DavTestProxy.start();
       final profile = await McpProfile.create(proxy.uri, seedAccount: false);
@@ -238,6 +238,68 @@ void main() {
       );
       expect(await soundLog.readAsLines(), hasLength(1));
 
+      final recurring = await mcp.call('event_create', {
+        'calendar': calendar.toString(),
+        'title': 'Recurring synthetic reminder',
+        'start': wallIn(
+          DateTime.now().subtract(const Duration(seconds: 5)),
+          zone,
+        ).toIso8601String().substring(0, 19),
+        'repeat': {'preset': 'daily', 'count': 5},
+        'reminders': [
+          {'secondsBefore': 0},
+        ],
+      });
+      final seriesPath = Uri.parse(changedHref(recurring)).path;
+      final seriesHref = testDav.resolve(seriesPath);
+      final original = (await dav.getResourceForWrite(
+        otherCalendar,
+        seriesHref,
+      ))!;
+      await profile.waitFor(
+        () async => await _card(profile) != null,
+        reason: 'The recurring reminder did not become due',
+      );
+      await _control(profile, 'Focus');
+      await profile.waitFor(
+        () async => (await _card(profile))?.focused == true,
+      );
+      await _capture(profile, evidence, 'recurring-card');
+      await profile.sendKeys(['Shift_L+Return']);
+      await profile.waitFor(
+        () async => (await dav.getResourceForWrite(
+          otherCalendar,
+          seriesHref,
+        ))!.raw.contains('RRULE:FREQ=DAILY;COUNT=1'),
+        reason: 'Shift+Enter did not end the series on the server',
+      );
+      await profile.waitFor(
+        () async => _rows(
+          profile.database,
+          'SELECT href FROM resource WHERE href LIKE ? AND instr(CAST(raw AS TEXT), ?) > 0',
+          ['%$seriesPath', 'RRULE:FREQ=DAILY;COUNT=1'],
+        ).isNotEmpty,
+        reason: 'The desktop did not refresh after the series ended',
+      );
+      await profile.sendKeys(['Control_L+z']);
+      await profile.waitFor(
+        () async =>
+            (await dav.getResourceForWrite(otherCalendar, seriesHref))?.raw ==
+            original.raw,
+        reason: 'Ctrl+Z did not restore the series on the server',
+      );
+      Future<bool> seriesDisposition(String disposition) async =>
+          _rows(
+            markDatabase,
+            'SELECT disposition FROM reminder_state WHERE key LIKE ?',
+            ['%$seriesPath%'],
+          ).singleOrNull?['disposition'] ==
+          disposition;
+      await profile.waitFor(() => seriesDisposition('shown'));
+      await profile.sendKeys(['Return']);
+      await profile.waitFor(() => seriesDisposition('dismissed'));
+      final soundsBeforeDose = (await soundLog.readAsLines()).length;
+
       final doseTime = wallIn(DateTime.now(), zone).toIso8601String();
       final doseStart = '${doseTime.substring(0, 16)}:00';
       final saved = await mcp.call('medication_plan_save', {
@@ -284,7 +346,7 @@ void main() {
         await profile.waitFor(
           () async =>
               await _card(profile) != null &&
-              (await soundLog.readAsLines()).length == 2,
+              (await soundLog.readAsLines()).length == soundsBeforeDose + 1,
           reason: 'A new unrecorded dose did not become due',
         );
       } catch (_) {
