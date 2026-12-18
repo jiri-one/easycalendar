@@ -264,6 +264,7 @@ void main() {
       await profile.waitFor(
         () async => (await _card(profile))?.focused == true,
       );
+      final seriesCardHeight = (await _card(profile))!.height;
       await _capture(profile, evidence, 'recurring-card');
       await profile.sendKeys(['Shift_L+Return']);
       await profile.waitFor(
@@ -295,7 +296,12 @@ void main() {
             ['%$seriesPath%'],
           ).singleOrNull?['disposition'] ==
           disposition;
-      await profile.waitFor(() => seriesDisposition('shown'));
+      await profile.waitFor(() async {
+        final restored = await _card(profile);
+        return restored != null &&
+            restored.height >= seriesCardHeight &&
+            await seriesDisposition('shown');
+      }, reason: 'Undo did not bring the recurring reminder back to the card');
       await profile.sendKeys(['Return']);
       await profile.waitFor(() => seriesDisposition('dismissed'));
       final soundsBeforeDose = (await soundLog.readAsLines()).length;
