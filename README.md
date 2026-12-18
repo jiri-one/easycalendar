@@ -63,7 +63,7 @@ Settings (Ctrl+,) offer independent interface language, date and time formats, f
 
 ## Keyboard
 
-EasyCalendar can be used without a mouse. Tooltips and the main menu name the keys, and Ctrl+? lists them all.
+EasyCalendar can be used without a mouse. Tooltips and the main menu show shortcuts. Ctrl+? opens the full list, which you can filter by typing.
 
 | Keys | Action |
 | --- | --- |

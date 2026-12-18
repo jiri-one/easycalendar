@@ -257,7 +257,7 @@ class EventSeries {
 }
 
 List<String> _searchTerms(String input) =>
-    _searchText(input.trim()).split(RegExp(r'\s+'));
+    folded(input.trim()).split(RegExp(r'\s+'));
 
 int _compare(CalendarEvent a, CalendarEvent b) {
   final day = dayOf(a.start).compareTo(dayOf(b.start));
@@ -350,7 +350,7 @@ class _Series {
             _duration(node, start) ?? IcalDuration(days: start.allDay ? 1 : 0),
           ),
   ];
-  late final String _searchable = _searchText(
+  late final String _searchable = folded(
     [?_master, ..._exceptions]
         .expand(
           (node) => [
@@ -397,7 +397,7 @@ class _Series {
   bool matches(IcalComponent node, List<String> terms) {
     final text = _folded.putIfAbsent(node, () {
       final texts = _textsOf(node);
-      return _searchText('${texts.title} ${texts.location} ${texts.notes}');
+      return folded('${texts.title} ${texts.location} ${texts.notes}');
     });
     return terms.every(text.contains);
   }
@@ -696,7 +696,7 @@ class _Series {
   }
 }
 
-String _searchText(String text) => text
+String folded(String text) => text
     .toLowerCase()
     .replaceAll(_combiningMarks, '')
     .replaceAllMapped(_accentedLetters, (match) => _baseLetters[match[0]]!);

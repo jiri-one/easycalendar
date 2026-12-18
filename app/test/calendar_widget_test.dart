@@ -45,6 +45,7 @@ import 'package:timezone/data/latest_all.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:window_manager/window_manager.dart';
 
+import 'support/gtk_keys.dart';
 import 'support/ical_fixtures.dart';
 import 'support/invitations.dart' show sample, identities;
 import 'support/medication.dart';
@@ -531,6 +532,7 @@ void main() {
     timeLocale: 'cs_CZ.UTF-8',
     firstWeekday: DateTime.monday,
   );
+  const linux = TargetPlatformVariant({TargetPlatform.linux});
   final leadingWeek = DateTime.utc(2026, 10, 26);
   final lastWeek = DateTime.utc(2026, 11, 30);
   Finder row(DateTime first) => find.byKey(ValueKey(first));
@@ -4610,6 +4612,7 @@ void main() {
     void Function(Uri, bool)? toggle,
     VoidCallback? sync,
     String? statusDetail,
+    Locale locale = const Locale('en'),
   }) async {
     await _size(tester, size);
     await _paint(
@@ -4622,7 +4625,7 @@ void main() {
         sync: sync,
         statusDetail: statusDetail,
       ),
-      locale: const Locale('en'),
+      locale: locale,
       desktop: feedbackDesktop,
       preferences: preferences,
       savePreferences: savePreferences,
@@ -4630,7 +4633,6 @@ void main() {
   }
 
   group('sidebar keyboard focus', () {
-    final linux = TargetPlatformVariant({TargetPlatform.linux});
     final sidebar = find.byKey(const Key('calendar-sidebar'));
     final toolbar = find.widgetWithIcon(
       IconButton,
@@ -7054,6 +7056,246 @@ void main() {
     await tester.pumpAndSettle();
     expect(editor, findsNothing);
     expect(created, hasLength(1));
+  });
+
+  group('shortcut list', () {
+    final table = find.byKey(const Key('shortcuts-table'));
+    final field = find.byType(TextField);
+    final title = find.descendant(
+      of: find.byType(DialogHeader),
+      matching: find.text('Keyboard shortcuts'),
+    );
+
+    EditableText editor(WidgetTester tester) =>
+        tester.widget<EditableText>(find.byType(EditableText));
+
+    Future<void> type(WidgetTester tester, String query) async {
+      expect(editor(tester).focusNode.hasPrimaryFocus, isTrue);
+      tester.testTextInput.enterText(query);
+      await tester.pumpAndSettle();
+    }
+
+    List<String> cells(WidgetTester tester) => tester
+        .widgetList<Text>(
+          find.descendant(of: table, matching: find.byType(Text)),
+        )
+        .map((cell) => cell.data!)
+        .toList();
+
+    Future<void> open(WidgetTester tester, {bool czech = false}) async {
+      await paintFeedback(
+        tester,
+        editing: canEdit,
+        size: const Size(1200, 720),
+        locale: Locale(czech ? 'cs' : 'en'),
+      );
+      await GtkKeyboard(tester).chord(GtkKey.enQuestion, shift: true);
+    }
+
+    group('Ctrl+? with the events GTK sends', () {
+      for (final (name, key, shift) in [
+        ('Shift+/ on the English layout', GtkKey.enQuestion, true),
+        ('Shift+, on the Czech layout', GtkKey.czQuestion, true),
+        ('Shift+ú, the Czech slash', GtkKey.czSlash, true),
+        ('a layout with ? on the base level', GtkKey.enQuestion, false),
+      ]) {
+        testWidgets(name, (tester) async {
+          await paintFeedback(tester);
+          final keyboard = GtkKeyboard(tester);
+          await keyboard.chord(key, shift: shift);
+          expect(table, findsOneWidget);
+          await type(tester, 'sync');
+          await keyboard.chord(key, shift: shift);
+          expect(field, findsNothing);
+          expect(table, findsNothing);
+        }, variant: linux);
+      }
+
+      testWidgets('ignores plain ?, Ctrl+/ and key repeats', (tester) async {
+        await paintFeedback(tester);
+        final keyboard = GtkKeyboard(tester);
+        await keyboard.chord(GtkKey.enQuestion, control: false, shift: true);
+        await keyboard.chord(GtkKey.czSlash);
+        expect(table, findsNothing);
+        await keyboard.chord(GtkKey.enQuestion, shift: true, repeats: 3);
+        expect(table, findsOneWidget);
+        await _press(tester, LogicalKeyboardKey.escape);
+        expect(table, findsNothing);
+      }, variant: linux);
+    });
+
+    testWidgets('typing matches labels and keys and hides empty sections', (
+      tester,
+    ) async {
+      await open(tester);
+      expect(find.text('Filter shortcuts'), findsOneWidget);
+      expect(editor(tester).controller.text, isEmpty);
+      final all = cells(tester);
+      await type(tester, 'sYnC');
+      expect(cells(tester), ['Sync calendars', 'F5 / Ctrl+R']);
+      await type(tester, 'ctrl+g');
+      expect(cells(tester), ['Go to date', 'Ctrl+G']);
+      await type(tester, '   ');
+      expect(cells(tester), all);
+      await type(tester, 'reminders');
+      expect(cells(tester), all.sublist(all.indexOf('Reminders')));
+      await type(tester, '  ctrl+z   reminders ');
+      expect(cells(tester), [
+        'Reminders',
+        '',
+        'Undo the last reminder action',
+        'Ctrl+Z',
+      ]);
+      await type(tester, '');
+      expect(cells(tester), all);
+    }, variant: linux);
+
+    testWidgets('Czech labels match without accents', (tester) async {
+      await open(tester, czech: true);
+      expect(find.text('Filtrovat zkratky'), findsOneWidget);
+      await type(tester, 'DATUM prejit');
+      expect(cells(tester), ['Přejít na datum', 'Ctrl+G']);
+    }, variant: linux);
+
+    testWidgets('the title and filter stay put as the list shrinks', (
+      tester,
+    ) async {
+      await open(tester);
+      final panel = find.ancestor(
+        of: table,
+        matching: find.byType(OutlinedPanel),
+      );
+      final bounds = tester.getRect(panel);
+      final heading = tester.getRect(title);
+      final filter = tester.getRect(field);
+      expect(bounds.width, scaledExtent(tester.element(panel), 545));
+      await _press(tester, LogicalKeyboardKey.pageDown);
+      expect(tester.getRect(field), filter);
+      await type(tester, 'sync');
+      expect(tester.getSize(panel).height, lessThan(bounds.height));
+      expect(tester.getRect(title), heading);
+      expect(tester.getRect(field), filter);
+      await type(tester, 'sync xyzzy');
+      expect(find.text('No matching shortcuts'), findsOneWidget);
+      expect(table, findsNothing);
+      expect(tester.getRect(title), heading);
+      expect(tester.getRect(field), filter);
+    }, variant: linux);
+
+    testWidgets('arrows and pages scroll while Home and End edit the filter', (
+      tester,
+    ) async {
+      await open(tester);
+      await type(tester, 'e');
+      final scroll = Scrollable.of(tester.element(table)).position;
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      final line = scroll.pixels;
+      expect(line, greaterThan(0));
+      await _press(tester, LogicalKeyboardKey.pageDown);
+      final page = scroll.pixels - line;
+      expect(page, greaterThan(scroll.viewportDimension / 2));
+      await _press(tester, LogicalKeyboardKey.home);
+      expect(editor(tester).controller.selection.extentOffset, 0);
+      await _press(tester, LogicalKeyboardKey.end);
+      expect(editor(tester).controller.selection.extentOffset, 1);
+      expect(scroll.pixels, closeTo(page + line, .01));
+      await _press(tester, LogicalKeyboardKey.pageUp);
+      expect(scroll.pixels, closeTo(line, .01));
+      await _press(tester, LogicalKeyboardKey.arrowUp);
+      expect(scroll.pixels, closeTo(0, .01));
+      expect(editor(tester).focusNode.hasPrimaryFocus, isTrue);
+    }, variant: linux);
+
+    testWidgets('Tab, Enter and the mouse work with the filter and Close', (
+      tester,
+    ) async {
+      await open(tester);
+      await submit(tester);
+      expect(editor(tester).focusNode.hasPrimaryFocus, isTrue);
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<CloseDialogButton>(),
+        isNotNull,
+      );
+      final scroll = Scrollable.of(tester.element(table)).position;
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expect(scroll.pixels, greaterThan(0));
+      await _press(tester, LogicalKeyboardKey.tab);
+      await type(tester, 'ctrl');
+      expect(scroll.pixels, 0);
+      await _wheel(tester, tester.getCenter(find.text('Ctrl+,')), 100);
+      expect(scroll.pixels, greaterThan(0));
+      await tester.tap(
+        find.byType(CloseDialogButton),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+    }, variant: linux);
+
+    testWidgets('one Escape closes a nonempty filter and it reopens empty', (
+      tester,
+    ) async {
+      await open(tester);
+      await type(tester, 'ctrl+g');
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(field, findsNothing);
+      await GtkKeyboard(tester).chord(GtkKey.enQuestion, shift: true);
+      expect(editor(tester).controller.text, isEmpty);
+    }, variant: linux);
+
+    testWidgets(
+      'clicks on the title and rows leave the filter ready for typing',
+      (tester) async {
+        await open(tester);
+        await tester.tap(title, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        await type(tester, 'sync');
+        await tester.tap(
+          find.text('Sync calendars'),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        await type(tester, 'ctrl+g');
+        expect(cells(tester), ['Go to date', 'Ctrl+G']);
+      },
+      variant: linux,
+    );
+
+    testWidgets('keys pressed before the list has the focus stay out', (
+      tester,
+    ) async {
+      await paintFeedback(tester, editing: canEdit);
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(focusedEvent(), 'Tankování');
+      final keyboard = GtkKeyboard(tester);
+      await keyboard.chord(GtkKey.enQuestion, shift: true, settle: false);
+      await keyboard.chord(GtkKey.delete, control: false);
+      expect(table, findsOneWidget);
+      expect(find.text('Event deleted'), findsNothing);
+    }, variant: linux);
+
+    testWidgets('large text in a short window still shows a row', (
+      tester,
+    ) async {
+      await _size(tester, const Size(640, 480));
+      await _paint(
+        tester,
+        // February has no holiday that overflows its day cell at this size.
+        screen(editing: canEdit, now: DateTime.utc(2026, 2, 10, 13, 30)),
+        desktop: const DesktopAppearance(
+          family: _fontName,
+          points: 18,
+          textScale: 2,
+        ),
+      );
+      await GtkKeyboard(tester).chord(GtkKey.czQuestion, shift: true);
+      expect(
+        Scrollable.of(tester.element(table)).position.viewportDimension,
+        greaterThanOrEqualTo(tester.getSize(find.text('Ctrl+N')).height),
+      );
+    }, variant: linux);
   });
 
   for (final (width, points) in [

@@ -112,6 +112,8 @@
   "cancel": "Cancel",
   "close": "Close",
   "shortcuts": "Keyboard shortcuts",
+  "filterShortcuts": "Filter shortcuts",
+  "noShortcuts": "No matching shortcuts",
   "about": "About EasyCalendar",
   "aboutBody": "A read-only CalDAV calendar for desktop and e-ink displays. Licensed under GPL-3.0.",
   "changeDays": "Select a day, or a time in the week",

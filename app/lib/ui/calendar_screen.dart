@@ -32,6 +32,7 @@ import 'event_popover.dart';
 import 'invitation_dialog.dart';
 import 'presentation.dart';
 import 'reminder_card.dart' show doneForGoodKeys;
+import 'shortcut_list.dart';
 import 'window_header.dart';
 
 class CalendarEditing {
@@ -88,6 +89,26 @@ bool _plainPress(KeyEvent event) {
       !keyboard.isControlPressed &&
       !keyboard.isAltPressed &&
       !keyboard.isMetaPressed;
+}
+
+class _ShortcutsKey extends ShortcutActivator {
+  const _ShortcutsKey();
+
+  // GTK reports Shift+/ as a question mark with Shift still held.
+  static const _question = CharacterActivator('?', control: true);
+  static const _slash = SingleActivator(
+    LogicalKeyboardKey.slash,
+    control: true,
+    shift: true,
+  );
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) =>
+      event is KeyDownEvent &&
+      (_question.accepts(event, state) || _slash.accepts(event, state));
+
+  @override
+  String debugDescribeKeys() => 'Ctrl+?';
 }
 
 const _headerGap = 12.0;
@@ -273,11 +294,13 @@ class CalendarScreenState extends State<CalendarScreen> {
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_whileCovered);
     _clock = Timer.periodic(const Duration(minutes: 1), (_) => setState(() {}));
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_whileCovered);
     _calendarFocus.dispose();
     _eventFocus.dispose();
     _sidebarFocus.dispose();
@@ -632,6 +655,12 @@ class CalendarScreenState extends State<CalendarScreen> {
     if (chip != null) _eventFocus.requestFocus();
     return chip;
   }
+
+  // A dialog or page pushed above takes the focus only in its first frame.
+  KeyEventResult _whileCovered(KeyEvent _) =>
+      _calendarFocus.hasFocus && ModalRoute.isCurrentOf(context) == false
+      ? KeyEventResult.handled
+      : KeyEventResult.ignored;
 
   // A focused button keeps Enter for itself, so the calendar only takes it when it has the focus.
   KeyEventResult _onCalendarKey(FocusNode node, KeyEvent event) {
@@ -1799,7 +1828,13 @@ class CalendarScreenState extends State<CalendarScreen> {
     (context) => Align(
       alignment: Alignment.topCenter,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 75, 18, 18),
+        padding: EdgeInsets.fromLTRB(
+          18,
+          // Large text in a short window still leaves room for the rows.
+          math.min(75, MediaQuery.sizeOf(context).height / 10),
+          18,
+          18,
+        ),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
           child: OutlinedPanel(child: panel(context)),
@@ -1887,7 +1922,7 @@ class CalendarScreenState extends State<CalendarScreen> {
         ),
       );
 
-  void _showShortcuts(Dates dates) {
+  Future<void> _showShortcuts(Dates dates) {
     final l = dates.l10n;
     final editing = widget.editing != null;
     final entries = [
@@ -1936,34 +1971,23 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.reminderEscapeShortcut, 'Esc'),
       (l.reminderUndoShortcut, 'Ctrl+Z'),
     ];
-    _dialog(
-      l.shortcuts,
-      Table(
-        key: const Key('shortcuts-table'),
-        columnWidths: const {
-          0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(0.5)),
-          1: FlexColumnWidth(),
-        },
-        defaultVerticalAlignment: TableCellVerticalAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
-        children: [
-          for (final (label, key) in entries)
-            TableRow(
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(0, key.isEmpty ? 20 : 5, 20, 5),
-                  child: Text(
-                    label,
-                    style: key.isEmpty
-                        ? const TextStyle(fontWeight: FontWeight.w700)
-                        : null,
-                  ),
-                ),
-                Text(key, style: const TextStyle(fontWeight: FontWeight.w700)),
-              ],
+    return _topPanel<void>(
+      (context) => CallbackShortcuts(
+        bindings: {const _ShortcutsKey(): () => Navigator.pop(context)},
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 10, 12, 22),
+          child: ShortcutList(
+            header: DialogHeader(
+              l.shortcuts,
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-        ],
+            entries: entries,
+            filterLabel: l.filterShortcuts,
+            emptyLabel: l.noShortcuts,
+          ),
+        ),
       ),
+      maxWidth: scaledExtent(context, 545),
     );
   }
 
@@ -2060,14 +2084,7 @@ class CalendarScreenState extends State<CalendarScreen> {
     const SingleActivator(LogicalKeyboardKey.keyG, control: true): _goToDate,
     if (widget.editing != null)
       const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undoLast,
-    const SingleActivator(
-      LogicalKeyboardKey.slash,
-      control: true,
-      shift: true,
-    ): () =>
-        _showShortcuts(dates),
-    const SingleActivator(LogicalKeyboardKey.question, control: true): () =>
-        _showShortcuts(dates),
+    const _ShortcutsKey(): () => _showShortcuts(dates),
     const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () =>
         _stepPeriod(-1),
     const SingleActivator(LogicalKeyboardKey.pageUp): () => _stepPeriod(-1),

@@ -63,7 +63,7 @@ Nastavení (Ctrl+,) nabízí nezávisle na sobě jazyk rozhraní, formát data a
 
 ## Klávesnice
 
-EasyCalendar se dá používat bez myši. Klávesy uvádějí bublinové nápovědy i hlavní menu a Ctrl+? je vypíše všechny.
+EasyCalendar se dá používat bez myši. Zkratky najdete v popiscích tlačítek i v hlavní nabídce. Klávesami Ctrl+? otevřete přehled všech zkratek a psaním ho můžete filtrovat (zkuste třeba „připomenutí“).
 
 | Klávesy | Akce |
 | --- | --- |

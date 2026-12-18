@@ -112,6 +112,8 @@
   "cancel": "Zrušit",
   "close": "Zavřít",
   "shortcuts": "Klávesové zkratky",
+  "filterShortcuts": "Filtrovat zkratky",
+  "noShortcuts": "Žádné odpovídající zkratky",
   "about": "O aplikaci EasyCalendar",
   "aboutBody": "Kalendář CalDAV pro počítače a displeje s elektronickým inkoustem. Pouze pro čtení, pod licencí GPL-3.0.",
   "changeDays": "Vybrat den, v týdnu i čas",
