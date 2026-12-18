@@ -47,13 +47,21 @@ CREATE TABLE IF NOT EXISTS reminder_progress (
   void save(
     String account,
     DateTime now,
-    Map<String, ReminderMark> changed, {
+    Map<String, ReminderMark?> changed, {
     bool checkpoint = false,
   }) {
     final until = now.millisecondsSinceEpoch;
     _db.execute('BEGIN');
     try {
       for (final change in changed.entries) {
+        final mark = change.value;
+        if (mark == null) {
+          _db.execute(
+            'DELETE FROM reminder_state WHERE account = ? AND key = ?',
+            [account, change.key],
+          );
+          continue;
+        }
         _db.execute(
           '''
 INSERT OR REPLACE INTO reminder_state
@@ -63,8 +71,8 @@ VALUES (?, ?, ?, ?, ?)
           [
             account,
             change.key,
-            change.value.disposition.name,
-            change.value.until?.millisecondsSinceEpoch,
+            mark.disposition.name,
+            mark.until?.millisecondsSinceEpoch,
             until,
           ],
         );

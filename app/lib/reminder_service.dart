@@ -42,6 +42,7 @@ Future<void> runReminderService() async {
       state: service.state,
       onSurfaceChanged: service.surface,
       onPrimary: service.primary,
+      onDoneForGood: service.doneForGood,
       onDismiss: service.dismiss,
       onSnooze: service.snooze,
       onEscape: service.escape,
@@ -75,8 +76,7 @@ Future<List<Reminder>> _expand(
 
 typedef _GateWaiter = ({bool exclusive, Completer<void> ready});
 
-/// Serializes exclusive operations (sync, shutdown) against shared dose writes,
-/// while allowing dose writes on distinct resources to run concurrently.
+/// Sync and shutdown need exclusive access to the cache while writes are active.
 class _OperationGate {
   bool _exclusiveActive = false;
   int _sharedActive = 0;
@@ -159,20 +159,53 @@ class _OperationGate {
   }
 }
 
-enum _DoseStatus { queued, saving, saved, undoing, done }
+enum _WriteStatus { queued, saving, saved, undoing, done }
 
-class _PendingDose {
-  _PendingDose(this.reminder, this.identity);
+typedef _UndoWrite = Future<void> Function(EventWriter);
+
+enum _WriteAction {
+  takeDose,
+  endSeries;
+
+  Future<_UndoWrite?> save(EventWriter writer, EventSource source) async {
+    switch (this) {
+      case takeDose:
+        final undo = await writer.setMedicationDoseTaken(source, true);
+        return undo == null
+            ? null
+            : (EventWriter writer) => writer.undoMedicationDose(undo);
+      case endSeries:
+        final undo = await writer.endSeriesAfter(source);
+        return undo == null
+            ? null
+            : (EventWriter writer) => writer.undoEndSeries(undo);
+    }
+  }
+}
+
+class _PendingWrite {
+  _PendingWrite(
+    this.reminder,
+    this.identity,
+    this.action,
+    this.visible,
+    this.keys,
+  );
 
   final Reminder reminder;
   final String identity;
-  _DoseStatus status = _DoseStatus.queued;
-  MedicationDoseUndo? undoResult;
+  final _WriteAction action;
+  final List<Reminder> visible;
+  final Set<String> keys;
+  late final restore = visible.map((reminder) => reminder.key).toSet();
+  _WriteStatus status = _WriteStatus.queued;
+  _UndoWrite? undoWrite;
+  Map<String, ReminderMark?> dismissedMarks = const {};
 }
 
 typedef _ReminderUndo = ({
   Map<String, ReminderMark> marks,
-  _PendingDose? dose,
+  _PendingWrite? write,
   bool showStrip,
 });
 
@@ -267,10 +300,11 @@ class ReminderService {
   List<Reminder> _due = [];
   Reminder? _preview;
   _ReminderUndo? _undo;
-  final _inFlightTaken = <String, _PendingDose>{};
-  final _committedTaken = <String, int>{};
-  final _activeJobs = <_PendingDose>{};
+  final _inFlightWrites = <String, _PendingWrite>{};
+  final _committedWrites = <String, int>{};
+  final _activeJobs = <_PendingWrite>{};
   final _pendingRestore = <String>{};
+  final _failedSeriesReminders = <String, Reminder>{};
   bool _savingDismissed = false;
   bool _deferredReload = false;
   bool _reloadRequested = false;
@@ -338,11 +372,11 @@ class ReminderService {
   bool get _focusPending => (_focusUntil ?? Duration.zero) > _stopwatch.elapsed;
 
   bool _isSuppressed(Reminder reminder) =>
-      _inFlightTaken.containsKey(reminder.occurrence) ||
-      _committedTaken.containsKey(reminder.occurrence);
+      _inFlightWrites.containsKey(reminder.occurrence) ||
+      _committedWrites.containsKey(reminder.occurrence);
 
   List<Reminder> _activeCandidates(List<Reminder> candidates) =>
-      _inFlightTaken.isEmpty && _committedTaken.isEmpty
+      _inFlightWrites.isEmpty && _committedWrites.isEmpty
       ? candidates
       : [
           for (final reminder in candidates)
@@ -492,9 +526,10 @@ class ReminderService {
     _candidates = [];
     _due = [];
     _marks = {};
-    _inFlightTaken.clear();
-    _committedTaken.clear();
+    _inFlightWrites.clear();
+    _committedWrites.clear();
     _pendingRestore.clear();
+    _failedSeriesReminders.clear();
     _savingDismissed = false;
     _deferredReload = false;
     _expandedAt = null;
@@ -518,7 +553,7 @@ class ReminderService {
       until,
     );
     if (_closing || _revision != revision) return;
-    _committedTaken.removeWhere((_, entryEpoch) => entryEpoch <= epoch);
+    _committedWrites.removeWhere((_, entryEpoch) => entryEpoch <= epoch);
     _expandedAt = now;
     _candidates = expanded;
     if (_preview case final preview? when preview.trigger.isBefore(until)) {
@@ -576,8 +611,18 @@ class ReminderService {
 
   void _evaluate(DateTime now, {Set<String> restore = const {}}) {
     if (_snapshot == null || _closing) return;
+    final recent = now.subtract(reminderCatchUp);
+    _failedSeriesReminders.removeWhere((key, reminder) {
+      return (_marks[key]?.until ?? reminder.trigger).isBefore(recent);
+    });
+    final candidates = _failedSeriesReminders.isEmpty
+        ? _candidates
+        : {
+            ..._failedSeriesReminders,
+            for (final reminder in _candidates) reminder.key: reminder,
+          }.values.toList();
     final next = dueReminders(
-      _activeCandidates(_candidates),
+      _activeCandidates(candidates),
       _marks,
       zone: _zone,
       now: now,
@@ -619,7 +664,7 @@ class ReminderService {
   }
 
   void _saveMarks(
-    Map<String, ReminderMark> changed,
+    Map<String, ReminderMark?> changed,
     DateTime now, {
     bool checkpoint = false,
   }) {
@@ -628,7 +673,17 @@ class ReminderService {
       _lastCheckpoint = now;
       _marks = _store!.marks(_identity!);
     } else {
-      _marks.addAll(changed);
+      _updateMarks(changed);
+    }
+  }
+
+  void _updateMarks(Map<String, ReminderMark?> changed) {
+    for (final MapEntry(key: key, value: mark) in changed.entries) {
+      if (mark == null) {
+        _marks.remove(key);
+      } else {
+        _marks[key] = mark;
+      }
     }
   }
 
@@ -636,7 +691,7 @@ class ReminderService {
     if (_closing) return;
     final previous = state.value;
     final canUndo = _undo?.showStrip == true;
-    final undoing = canUndo && _undo?.dose?.status == _DoseStatus.undoing;
+    final undoing = canUndo && _undo?.write?.status == _WriteStatus.undoing;
     final saving = _activeJobs.isNotEmpty && !_savingDismissed;
     if (_due.isEmpty && _preview == null && !canUndo && !saving) _error = null;
     final next = ReminderCardState(
@@ -701,8 +756,8 @@ class ReminderService {
       return;
     }
     _focusUntil = _stopwatch.elapsed + _previewDuration;
-    if (_undo case (marks: final marks, dose: final dose, showStrip: false)) {
-      _undo = (marks: marks, dose: dose, showStrip: true);
+    if (_undo case (marks: final marks, write: final write, showStrip: false)) {
+      _undo = (marks: marks, write: write, showStrip: true);
       _publish();
       return;
     }
@@ -782,12 +837,12 @@ class ReminderService {
 
   void _offerUndo({
     Map<String, ReminderMark> marks = const {},
-    _PendingDose? dose,
+    _PendingWrite? write,
     bool showStrip = true,
   }) {
     _clearUndo();
-    _undo = (marks: marks, dose: dose, showStrip: showStrip);
-    if (dose == null || dose.status == _DoseStatus.saved) _armUndoTimer();
+    _undo = (marks: marks, write: write, showStrip: showStrip);
+    if (write == null || write.status == _WriteStatus.saved) _armUndoTimer();
   }
 
   void _armUndoTimer() {
@@ -803,21 +858,49 @@ class ReminderService {
       dismiss(reminder);
       return;
     }
+    _startWrite(reminder, _WriteAction.takeDose);
+  }
+
+  void doneForGood(Reminder reminder) =>
+      _startWrite(reminder, _WriteAction.endSeries);
+
+  void _startWrite(Reminder reminder, _WriteAction action) {
     if (_closing || _quitRequested) return;
     final current = _due
         .where((entry) => entry.key == reminder.key)
         .firstOrNull;
     final identity = _identity;
-    if (current?.event.source == null || identity == null) return;
-    final job = _PendingDose(current!, identity);
-    _inFlightTaken[current.occurrence] = job;
+    if (current == null || current.event.source == null || identity == null) {
+      return;
+    }
+    final endsSeries = action == _WriteAction.endSeries;
+    if (endsSeries && !current.canEndSeries) return;
+    final job = _PendingWrite(
+      current,
+      identity,
+      action,
+      endsSeries
+          ? _due
+                .where((entry) => entry.occurrence == current.occurrence)
+                .toList()
+          : [current],
+      endsSeries ? _occurrenceKeys(current) : const {},
+    );
+    _inFlightWrites[current.occurrence] = job;
     _activeJobs.add(job);
     _error = null;
     _savingDismissed = false;
-    _offerUndo(dose: job);
+    _offerUndo(write: job);
     _evaluate(_now());
-    unawaited(_runDoseSave(job));
+    unawaited(_runWriteSave(job));
   }
+
+  Set<String> _occurrenceKeys(Reminder reminder) => {
+    reminder.key,
+    for (final entry in _candidates)
+      if (entry.occurrence == reminder.occurrence) entry.key,
+    ..._marks.keys.where(reminder.ownsAlarmKey),
+  };
 
   bool _isActive(Reminder reminder) =>
       !_closing &&
@@ -859,6 +942,7 @@ class ReminderService {
     List<Reminder> reminders,
     ReminderMark mark, {
     bool showStrip = true,
+    bool offerUndo = true,
   }) {
     final now = _now();
     try {
@@ -867,8 +951,10 @@ class ReminderService {
           reminder.key: _marks[reminder.key] ?? ReminderMark.shown,
       };
       _saveMarks({for (final key in previous.keys) key: mark}, now);
-      _error = null;
-      _offerUndo(marks: previous, showStrip: showStrip);
+      if (offerUndo) {
+        _error = null;
+        _offerUndo(marks: previous, showStrip: showStrip);
+      }
       _evaluate(now);
     } on Exception catch (error) {
       _error = error;
@@ -879,29 +965,30 @@ class ReminderService {
   void undo() {
     final current = _undo;
     if (current == null || _closing || _quitRequested) return;
-    if (current.dose case final job?) {
-      if (job.status == _DoseStatus.undoing || job.status == _DoseStatus.done) {
+    if (current.write case final job?) {
+      if (job.status == _WriteStatus.undoing ||
+          job.status == _WriteStatus.done) {
         return;
       }
       _undoTimer?.cancel();
       _undoTimer = null;
       _error = null;
       _savingDismissed = false;
-      if (job.status == _DoseStatus.queued) {
-        _abandonDose(job);
+      if (job.status == _WriteStatus.queued) {
+        _abandonWrite(job);
         _activeJobs.remove(job);
-        _evaluate(_now(), restore: {job.reminder.key});
+        _evaluate(_now(), restore: job.restore);
         return;
       }
-      if (job.status == _DoseStatus.saving) {
-        job.status = _DoseStatus.undoing;
+      if (job.status == _WriteStatus.saving) {
+        job.status = _WriteStatus.undoing;
         _publish();
         return;
       }
-      job.status = _DoseStatus.undoing;
+      job.status = _WriteStatus.undoing;
       _activeJobs.add(job);
       _publish();
-      unawaited(_runDoseUndo(job));
+      unawaited(_runWriteUndo(job));
       return;
     }
     try {
@@ -917,19 +1004,19 @@ class ReminderService {
     }
   }
 
-  void _clearInFlight(_PendingDose job) {
-    if (identical(_inFlightTaken[job.reminder.occurrence], job)) {
-      _inFlightTaken.remove(job.reminder.occurrence);
+  void _clearInFlight(_PendingWrite job) {
+    if (identical(_inFlightWrites[job.reminder.occurrence], job)) {
+      _inFlightWrites.remove(job.reminder.occurrence);
     }
   }
 
-  void _abandonDose(_PendingDose job) {
-    job.status = _DoseStatus.done;
+  void _abandonWrite(_PendingWrite job) {
+    job.status = _WriteStatus.done;
     _clearInFlight(job);
-    if (_undo?.dose == job) _clearUndo();
+    if (_undo?.write == job) _clearUndo();
   }
 
-  void _finishDoseJob(_PendingDose job) {
+  void _finishWriteJob(_PendingWrite job) {
     _activeJobs.remove(job);
     if (_activeJobs.isEmpty && _deferredReload) {
       _deferredReload = false;
@@ -938,7 +1025,7 @@ class ReminderService {
     _publish();
   }
 
-  Future<(ReminderProfile, Account)?> _doseProfile(_PendingDose job) async {
+  Future<(ReminderProfile, Account)?> _writeProfile(_PendingWrite job) async {
     final profile = await _readProfile(directory);
     final account = profile.account;
     if (account == null ||
@@ -949,60 +1036,95 @@ class ReminderService {
     return (profile, account);
   }
 
-  Future<void> _runDoseSave(_PendingDose job) async {
+  Future<void> _runWriteSave(_PendingWrite job) async {
     final source = job.reminder.event.source!;
     try {
       await _gate.runShared(source.resource.href, () async {
-        if (job.status == _DoseStatus.done ||
+        if (job.status == _WriteStatus.done ||
             _closing ||
             _identity != job.identity) {
           return;
         }
-        job.status = _DoseStatus.saving;
+        job.status = _WriteStatus.saving;
         ReminderProfile? profile;
         try {
-          final loaded = await _doseProfile(job);
+          final loaded = await _writeProfile(job);
           if (loaded == null) {
-            _abandonDose(job);
+            _abandonWrite(job);
             sync();
             return;
           }
           final (loadedProfile, account) = loaded;
           profile = loadedProfile;
-          if (job.status == _DoseStatus.undoing) {
-            _abandonDose(job);
-            _evaluate(_now(), restore: {job.reminder.key});
+          if (job.status == _WriteStatus.undoing) {
+            _abandonWrite(job);
+            _evaluate(_now(), restore: job.restore);
             return;
           }
           final undo = await _calendar.write(
             account,
             _zone,
-            (writer) => writer.setMedicationDoseTaken(source, true),
+            (writer) => job.action.save(writer, source),
           );
           if (_closing || _identity != job.identity) return;
-          _committedTaken[job.reminder.occurrence] = ++_writeEpoch;
+          final endsSeries = job.action == _WriteAction.endSeries;
+          if (endsSeries && undo == null) {
+            final ownsUndo = _undo?.write == job;
+            final undoRequested = job.status == _WriteStatus.undoing;
+            _abandonWrite(job);
+            if (undoRequested) {
+              _evaluate(_now(), restore: job.restore);
+            } else {
+              _apply(
+                [job.reminder],
+                ReminderMark.dismissed,
+                offerUndo: ownsUndo,
+              );
+            }
+            return;
+          }
+          _committedWrites[job.reminder.occurrence] = ++_writeEpoch;
           _clearInFlight(job);
           if (undo == null) {
             unawaited(_notifyWindow());
-            job.status = _DoseStatus.done;
-            if (_undo?.dose == job) _clearUndo();
+            job.status = _WriteStatus.done;
+            if (_undo?.write == job) _clearUndo();
             _deferredReload = true;
             return;
           }
-          job.undoResult = undo;
-          if (job.status == _DoseStatus.undoing) {
-            await _performDoseUndo(job, account, profile);
+          job.undoWrite = undo;
+          if (endsSeries) {
+            final keys = {...job.keys, ..._occurrenceKeys(job.reminder)};
+            job.dismissedMarks = {for (final key in keys) key: _marks[key]};
+            _saveJobMarks(job, {
+              for (final key in keys) key: ReminderMark.dismissed,
+            });
+          }
+          if (job.status == _WriteStatus.undoing) {
+            final current = endsSeries
+                ? await _writeProfile(job)
+                : (profile, account);
+            if (current == null) {
+              _abandonWrite(job);
+              sync();
+            } else {
+              await _performWriteUndo(job, current.$2, current.$1);
+            }
             return;
           }
           unawaited(_notifyWindow());
-          job.status = _DoseStatus.saved;
+          job.status = _WriteStatus.saved;
           _deferredReload = true;
-          if (_undo?.dose == job && _undoTimer == null) _armUndoTimer();
+          if (_undo?.write == job && _undoTimer == null) _armUndoTimer();
         } catch (error) {
           if (_closing || _identity != job.identity) return;
-          final undoRequested = job.status == _DoseStatus.undoing;
-          job.status = _DoseStatus.done;
-          if (_undo?.dose == job) _clearUndo();
+          if (job.undoWrite != null) {
+            _failWriteUndo(job, error, reload: true);
+            return;
+          }
+          final undoRequested = job.status == _WriteStatus.undoing;
+          job.status = _WriteStatus.done;
+          if (_undo?.write == job) _clearUndo();
           final cacheUpdated =
               (error is ResourceConflict || error is EventMissing) &&
               profile != null;
@@ -1013,14 +1135,14 @@ class ReminderService {
               (!undoRequested || uncertain || cacheUpdated)) {
             sync();
           }
-          if (cacheUpdated) {
+          if (cacheUpdated && job.action == _WriteAction.takeDose) {
             final epoch = ++_writeEpoch;
-            _committedTaken[job.reminder.occurrence] = epoch;
+            _committedWrites[job.reminder.occurrence] = epoch;
             try {
-              await _reloadSchedule(profile, restore: {job.reminder.key});
+              await _reloadSchedule(profile, restore: job.restore);
             } on Exception catch (reloadError) {
-              if (_committedTaken[job.reminder.occurrence] == epoch) {
-                _committedTaken.remove(job.reminder.occurrence);
+              if (_committedWrites[job.reminder.occurrence] == epoch) {
+                _committedWrites.remove(job.reminder.occurrence);
               }
               if (!undoRequested) {
                 _error = error;
@@ -1028,7 +1150,7 @@ class ReminderService {
               } else {
                 _error ??= reloadError;
               }
-              _evaluate(_now(), restore: {job.reminder.key});
+              _evaluate(_now(), restore: job.restore);
               return;
             }
             if (!undoRequested &&
@@ -1040,85 +1162,107 @@ class ReminderService {
             }
           } else {
             if (!undoRequested || uncertain) {
-              _error = error;
-              _savingDismissed = false;
+              if (job.action == _WriteAction.endSeries) {
+                for (final reminder in job.visible) {
+                  _failedSeriesReminders[reminder.key] = reminder;
+                }
+              }
+              _showWriteError(job, error);
             }
-            _evaluate(_now(), restore: {job.reminder.key});
+            if (cacheUpdated) _deferredReload = true;
+            _evaluate(_now(), restore: job.restore);
           }
         }
       });
     } finally {
-      _finishDoseJob(job);
+      _finishWriteJob(job);
     }
   }
 
-  Future<void> _runDoseUndo(_PendingDose job) async {
+  Future<void> _runWriteUndo(_PendingWrite job) async {
     final source = job.reminder.event.source!;
     try {
       await _gate.runShared(source.resource.href, () async {
         if (_closing || _identity != job.identity) return;
         final (ReminderProfile, Account)? loaded;
         try {
-          loaded = await _doseProfile(job);
+          loaded = await _writeProfile(job);
         } catch (error) {
           if (_closing || _identity != job.identity) return;
-          _failDoseUndo(job, error);
+          _failWriteUndo(job, error);
           return;
         }
         if (loaded == null) {
-          if (_undo?.dose == job) _clearUndo();
+          if (_undo?.write == job) _clearUndo();
           sync();
           return;
         }
-        await _performDoseUndo(job, loaded.$2, loaded.$1);
+        await _performWriteUndo(job, loaded.$2, loaded.$1);
       });
     } finally {
-      _finishDoseJob(job);
+      _finishWriteJob(job);
     }
   }
 
-  Future<void> _performDoseUndo(
-    _PendingDose job,
+  Future<void> _performWriteUndo(
+    _PendingWrite job,
     Account account,
     ReminderProfile profile,
   ) async {
-    job.status = _DoseStatus.undoing;
+    job.status = _WriteStatus.undoing;
     try {
-      await _calendar.write(
-        account,
-        _zone,
-        (writer) => writer.undoMedicationDose(job.undoResult!),
-      );
+      await _calendar.write(account, _zone, job.undoWrite!);
       if (_closing || _identity != job.identity) return;
-      job.status = _DoseStatus.done;
-      _committedTaken.remove(job.reminder.occurrence);
+      job.status = _WriteStatus.done;
+      _committedWrites.remove(job.reminder.occurrence);
       _clearInFlight(job);
-      if (_undo?.dose == job) _clearUndo();
+      if (_undo?.write == job) _clearUndo();
+      _saveJobMarks(job, job.dismissedMarks);
       unawaited(_notifyWindow());
       try {
-        await _reloadSchedule(profile, restore: {job.reminder.key});
+        await _reloadSchedule(profile, restore: job.restore);
       } on Exception catch (error) {
         _error ??= error;
       }
     } catch (error) {
       if (_closing || _identity != job.identity) return;
-      _failDoseUndo(job, error, reload: true);
+      _failWriteUndo(job, error, reload: true);
     }
   }
 
-  void _failDoseUndo(_PendingDose job, Object error, {bool reload = false}) {
-    job.status = _DoseStatus.saved;
-    _error = error;
-    _savingDismissed = false;
+  void _failWriteUndo(_PendingWrite job, Object error, {bool reload = false}) {
+    job.status = _WriteStatus.saved;
+    _showWriteError(job, error);
     _clearPreview();
     if (error is PartialCalendarWrite) unawaited(_notifyWindow());
     if (error is! MedicationDoseProblem) sync();
-    if (_undo?.dose == job && _undo!.showStrip) {
+    if (_undo?.write == job && _undo!.showStrip) {
       if (_undoTimer == null) _armUndoTimer();
     } else {
-      _offerUndo(dose: job);
+      _offerUndo(write: job);
     }
     if (reload) _deferredReload = true;
+  }
+
+  void _saveJobMarks(_PendingWrite job, Map<String, ReminderMark?> marks) {
+    if (marks.isEmpty) return;
+    try {
+      _saveMarks(marks, _now());
+    } on Exception catch (error) {
+      _updateMarks(marks);
+      _showWriteError(job, error);
+    }
+  }
+
+  void _showWriteError(_PendingWrite job, Object error) {
+    _error = job.action == _WriteAction.takeDose
+        ? error
+        : ReminderSeriesWriteError(switch (error) {
+            http.ClientException() ||
+            TimeoutException() => CalendarError.network,
+            _ => error,
+          });
+    _savingDismissed = false;
   }
 
   void _maybeStop() {

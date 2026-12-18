@@ -4,12 +4,18 @@ import 'dart:io';
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/event_mutation.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
+import 'package:easycalendar/core/reminder_history.dart';
 import 'package:easycalendar/core/reminders.dart';
+import 'package:easycalendar/data/account_service.dart';
 import 'package:easycalendar/data/caldav.dart';
+import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/reminder_calendar.dart';
+import 'package:easycalendar/data/reminder_store.dart';
 import 'package:easycalendar/reminder_service.dart';
+import 'package:easycalendar/ui/reminder_card.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -228,12 +234,19 @@ class _DavServer {
 }
 
 class _Harness {
-  _Harness._(this.directory, this.server, this.service, this._invokeHandler);
+  _Harness._(
+    this.directory,
+    this.server,
+    this.service,
+    this._invokeHandler,
+    this.profile,
+  );
 
   final Directory directory;
   final _DavServer server;
   final ReminderService service;
   final Future<dynamic> Function(MethodCall call) Function() _invokeHandler;
+  ReminderProfile profile;
   var sounds = 0;
   var windowNotifies = 0;
   var expands = 0;
@@ -258,6 +271,15 @@ class _Harness {
 
   Future<void> waitIdle() =>
       waitFor(() => !service.hasActiveWork, reason: 'Service remained busy');
+
+  Map<String, ReminderMark> marks() {
+    final store = ReminderStore('${directory.path}/reminders/state.sqlite');
+    try {
+      return store.marks(reminderAccountId(profile.account!));
+    } finally {
+      store.close();
+    }
+  }
 
   Future<void> dispose() async {
     if (quitCalls.isEmpty) {
@@ -317,7 +339,7 @@ class _Harness {
     final service = ReminderService(
       directory.path,
       zone,
-      readProfile: (_) async => profile,
+      readProfile: (_) async => harness.profile,
       calendar: reminderCalendar,
       expand: (snapshot, location, from, until) async {
         harness.expands++;
@@ -346,30 +368,44 @@ class _Harness {
       scheduleWarmUpFrame: () {},
       startTimers: false,
     );
-    harness = _Harness._(directory, server, service, () => channelHandler!);
+    harness = _Harness._(
+      directory,
+      server,
+      service,
+      () => channelHandler!,
+      profile,
+    );
     await service.start();
     await harness.waitIdle();
     return harness;
   }
 }
 
-CalendarResource _ordinaryEvent(String uid, String title, String dtstart) =>
-    CalendarResource(
-      calendar: medicationCalendar.href,
-      href: medicationCalendar.href.resolve('$uid.ics'),
-      etag: '"event-$uid"',
-      raw: vcalendar(
-        vevent(uid, [
-          'SUMMARY:$title',
-          'DTSTART;TZID=Europe/Prague:$dtstart',
-          'DURATION:PT1H',
-          'BEGIN:VALARM',
-          'ACTION:DISPLAY',
-          'TRIGGER:PT0S',
-          'END:VALARM',
-        ]),
-      ),
-    );
+CalendarResource _ordinaryEvent(
+  String uid,
+  String title,
+  String dtstart, {
+  List<String> properties = const [],
+  List<String> siblingTriggers = const [],
+}) => CalendarResource(
+  calendar: medicationCalendar.href,
+  href: medicationCalendar.href.resolve('$uid.ics'),
+  etag: '"event-$uid"',
+  raw: vcalendar(
+    vevent(uid, [
+      'SUMMARY:$title',
+      'DTSTART;TZID=Europe/Prague:$dtstart',
+      'DURATION:PT1H',
+      ...properties,
+      for (final trigger in ['PT0S', ...siblingTriggers]) ...[
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:$trigger',
+        'END:VALARM',
+      ],
+    ]),
+  ),
+);
 
 void main() {
   late tz.Location prague;
@@ -381,6 +417,314 @@ void main() {
 
   List<CalendarResource> doseResources() =>
       medicationResources(medicationChange(isoprinosin(callLead: null)));
+
+  group('ending a series from the reminder card', () {
+    final now = DateTime.utc(2026, 12, 3, 7, 5);
+    final series = _ordinaryEvent(
+      'recurring',
+      'Pick up medicine',
+      '20261203T080000',
+      properties: ['RRULE:FREQ=DAILY;COUNT=4'],
+      siblingTriggers: ['-PT5M', 'PT15M'],
+    );
+
+    test('dismisses the occurrence and its future alarm, notifies, reloads and undoes', () async {
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [series],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      final due = service.state.value.due;
+      expect(due, hasLength(2));
+      final siblings = scheduleReminders(
+        CalendarSnapshot([medicationCalendar], [series]),
+        prague,
+        from: now.subtract(const Duration(hours: 1)),
+        until: now.add(const Duration(hours: 1)),
+      );
+      final future = siblings.singleWhere((r) => r.trigger.isAfter(now));
+      final expansions = harness.expands;
+      service.doneForGood(due.first);
+      expect(service.state.value.due, isEmpty);
+      expect(service.state.value.saving, isTrue);
+      await harness.waitIdle();
+
+      expect(harness.server.puts, [series.href]);
+      expect(harness.server.live[series.href]!.$1, contains('COUNT=1'));
+      expect(harness.windowNotifies, 1);
+      expect(harness.expands, expansions + 1);
+      expect(service.state.value.canUndo, isTrue);
+      final dismissed = harness.marks();
+      expect(siblings, hasLength(3));
+      for (final reminder in siblings) {
+        expect(
+          dismissed[reminder.key]?.disposition,
+          ReminderDisposition.dismissed,
+        );
+      }
+
+      service.undo();
+      await harness.waitIdle();
+      expect(harness.server.puts, [series.href, series.href]);
+      expect(harness.server.live[series.href]!.$1, series.raw);
+      expect(harness.windowNotifies, 2);
+      expect(service.state.value.due.map((r) => r.key), due.map((r) => r.key));
+      expect(service.state.value.canUndo, isFalse);
+      expect(harness.marks().containsKey(future.key), isFalse);
+    });
+
+    test('acts like Done at the last occurrence, with a local undo', () async {
+      final last = _ordinaryEvent(
+        'last',
+        'Last',
+        '20261203T080000',
+        properties: ['RRULE:FREQ=DAILY;COUNT=1'],
+        siblingTriggers: ['-PT5M'],
+      );
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [last],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      final due = service.state.value.due;
+      expect(due, hasLength(2));
+      service.doneForGood(due.first);
+      await harness.waitIdle();
+      expect(harness.server.puts, isEmpty);
+      expect(harness.windowNotifies, 0);
+      expect(service.state.value.due.map((r) => r.key), [due.last.key]);
+      expect(service.state.value.canUndo, isTrue);
+      service.undo();
+      expect(service.state.value.due.map((r) => r.key), due.map((r) => r.key));
+    });
+
+    for (final name in [
+      'conflict',
+      'missing',
+      'unsupported',
+      'offline',
+      'uncertain',
+    ]) {
+      test('$name restores the reminder and reports the failure', () async {
+        final resource = name == 'unsupported'
+            ? _ordinaryEvent(
+                'multi',
+                'Multiple rules',
+                '20261203T080000',
+                properties: ['RRULE:FREQ=DAILY;COUNT=4', 'RRULE:FREQ=WEEKLY'],
+              )
+            : series;
+        final harness = await _Harness.start(
+          zone: prague,
+          now: () => now,
+          resources: [resource],
+        );
+        addTearDown(harness.dispose);
+        final service = harness.service;
+        final before = service.state.value.due.map((r) => r.key).toList();
+        switch (name) {
+          case 'conflict':
+            harness.server.setRemote(
+              resource.href,
+              resource.raw.replaceFirst('COUNT=4', 'COUNT=5'),
+              '"outside"',
+            );
+          case 'missing':
+            harness.server.live.remove(resource.href);
+          case 'offline':
+            harness.server.intercept = (request) async {
+              if (request.method == 'GET') {
+                throw http.ClientException('offline');
+              }
+              return null;
+            };
+          case 'uncertain':
+            harness.server.intercept = (request) async =>
+                request.method == 'PUT' ? http.Response('', 503) : null;
+        }
+        final expected = switch (name) {
+          'conflict' => isA<ResourceConflict>(),
+          'missing' => isA<EventMissing>(),
+          'unsupported' => isA<UnsupportedEventEdit>(),
+          'offline' => equals(CalendarError.network),
+          _ => isA<PartialCalendarWrite>(),
+        };
+
+        service.doneForGood(service.state.value.due.first);
+        await harness.waitIdle();
+        expect(harness.server.puts, isEmpty);
+        expect(service.state.value.canUndo, isFalse);
+        expect(service.state.value.due.map((r) => r.key), before);
+        expect(
+          service.state.value.error,
+          isA<ReminderSeriesWriteError>().having(
+            (e) => e.cause,
+            'cause',
+            expected,
+          ),
+        );
+        expect(harness.windowNotifies, name == 'uncertain' ? 1 : 0);
+      });
+    }
+
+    test(
+      'undo while queued restores the selection without a second write',
+      () async {
+        final resource = _ordinaryEvent(
+          'daily',
+          'Daily',
+          '20261203T080000',
+          properties: ['RRULE:FREQ=DAILY;COUNT=4'],
+          siblingTriggers: ['-P1D'],
+        );
+        final harness = await _Harness.start(
+          zone: prague,
+          now: () => now,
+          resources: [resource],
+        );
+        addTearDown(harness.dispose);
+        final service = harness.service;
+        final due = service.state.value.due;
+        final current = due.singleWhere((r) => r.event.start.day == 3);
+        final tomorrow = due.singleWhere((r) => r.event.start.day == 4);
+        final started = Completer<void>();
+        final release = Completer<void>();
+        addTearDown(() {
+          if (!release.isCompleted) release.complete();
+        });
+        harness.server.intercept = (request) async {
+          if (request.method == 'PUT' && !started.isCompleted) {
+            started.complete();
+            await release.future;
+          }
+          return null;
+        };
+
+        service.doneForGood(current);
+        await started.future.timeout(const Duration(seconds: 2));
+        service.doneForGood(tomorrow);
+        expect(service.state.value.due, isEmpty);
+        service.undo();
+        expect(service.state.value.due.single.key, tomorrow.key);
+        release.complete();
+        await harness.waitIdle();
+        expect(harness.server.puts, [resource.href]);
+        expect(service.state.value.due, isEmpty);
+      },
+    );
+
+    for (final changeAccount in [false, true]) {
+      test(
+        changeAccount
+            ? 'undo does not cross an account change during save'
+            : 'undo during save restores the series and reminder marks',
+        () async {
+          final harness = await _Harness.start(
+            zone: prague,
+            now: () => now,
+            resources: [series],
+          );
+          addTearDown(harness.dispose);
+          final service = harness.service;
+          final due = service.state.value.due;
+          final started = Completer<void>();
+          final release = Completer<void>();
+          addTearDown(() {
+            if (!release.isCompleted) release.complete();
+          });
+          final writeAccounts = <String>[];
+          harness.server.intercept = (request) async {
+            if (request.method == 'PUT') {
+              writeAccounts.add(
+                utf8.decode(
+                  base64Decode(request.headers['authorization']!.substring(6)),
+                ),
+              );
+              if (!started.isCompleted) {
+                started.complete();
+                await release.future;
+              }
+            }
+            return null;
+          };
+
+          service.doneForGood(due.first);
+          await started.future.timeout(const Duration(seconds: 2));
+          service.undo();
+          expect(service.state.value.undoing, isTrue);
+          if (changeAccount) {
+            harness.profile = (
+              account: Account(
+                secretKey: 'fixture-second',
+                url: harness.profile.account!.url,
+                username: 'second',
+              ),
+              calendars: harness.profile.calendars,
+              preferences: harness.profile.preferences,
+            );
+            service.sync();
+          }
+          release.complete();
+          await harness.waitIdle();
+          expect(service.state.value.error, isNull);
+          expect(service.state.value.canUndo, isFalse);
+          if (changeAccount) {
+            expect(writeAccounts, ['fixture:fixture-password']);
+            expect(harness.server.live[series.href]!.$1, contains('COUNT=1'));
+            expect(
+              harness.marks().values.any(
+                (mark) => mark.disposition == ReminderDisposition.dismissed,
+              ),
+              isFalse,
+            );
+          } else {
+            expect(writeAccounts, [
+              'fixture:fixture-password',
+              'fixture:fixture-password',
+            ]);
+            expect(harness.server.live[series.href]!.$1, series.raw);
+            expect(
+              service.state.value.due.map((r) => r.key),
+              due.map((r) => r.key),
+            );
+          }
+        },
+      );
+    }
+
+    test('undo reports an outside edit without overwriting it', () async {
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [series],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      service.doneForGood(service.state.value.due.first);
+      await harness.waitIdle();
+      final changed = harness.server.live[series.href]!.$1.replaceFirst(
+        'Pick up medicine',
+        'Outside edit',
+      );
+      harness.server.setRemote(series.href, changed, '"outside"');
+      service.undo();
+      await harness.waitIdle();
+      expect(harness.server.live[series.href]!.$1, changed);
+      expect(harness.server.puts, [series.href]);
+      expect(
+        service.state.value.error,
+        isA<ReminderSeriesWriteError>().having(
+          (e) => e.cause,
+          'cause',
+          isA<ResourceConflict>(),
+        ),
+      );
+    });
+  });
 
   test('taking one dose immediately frees remaining reminders while saving in background', () async {
     // 2026-12-03 08:30 Prague: Dec 2 19:00 and Dec 3 07:00 doses + an 08:00 meeting.

@@ -33,12 +33,16 @@ class Reminder {
   ];
 
   late final String occurrence = jsonEncode(_occurrence);
+  late final String _occurrencePrefix =
+      '${occurrence.substring(0, occurrence.length - 1)},';
 
   late final String key = jsonEncode([
     ..._occurrence,
     alarmIdentity,
     trigger.toUtc().toIso8601String(),
   ]);
+
+  bool ownsAlarmKey(String key) => key.startsWith(_occurrencePrefix);
 
   static DateTime? triggerInKey(String key) {
     try {
@@ -55,6 +59,14 @@ class Reminder {
       !isEvening &&
       event.source != null &&
       isMedicationDose(event.source!.master);
+
+  bool get canEndSeries =>
+      event.kind == EventKind.event &&
+      event.calendar.writable &&
+      !isDose &&
+      !isEvening &&
+      event.source?.recurring == true &&
+      !event.source!.hasParticipants;
 
   DateTime eventEnd(tz.Location zone) => event.allDay
       ? IcalDate(dayOf(event.end), zone, allDay: false).instant()!.toUtc()

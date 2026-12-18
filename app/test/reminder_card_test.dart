@@ -3,10 +3,13 @@ import 'dart:ui' as ui;
 
 import 'package:easycalendar/core/calendar.dart';
 import 'package:easycalendar/core/calendar_preferences.dart';
+import 'package:easycalendar/core/event_edit.dart';
 import 'package:easycalendar/core/medication_metadata.dart';
 import 'package:easycalendar/core/medication_plan.dart';
 import 'package:easycalendar/core/event_index.dart';
 import 'package:easycalendar/core/reminders.dart';
+import 'package:easycalendar/data/account_service.dart';
+import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/platform/desktop.dart';
 import 'package:easycalendar/ui/presentation.dart';
 import 'package:easycalendar/ui/reminder_card.dart';
@@ -42,6 +45,10 @@ Reminder _reminder(CalendarEvent event) =>
 Reminder _event({
   String title = 'Porada o novém projektu',
   bool birthday = false,
+  bool recurring = false,
+  bool allDay = false,
+  bool participants = false,
+  bool readOnly = false,
 }) {
   final resource = CalendarResource(
     calendar: _calendar.href,
@@ -56,18 +63,30 @@ Reminder _event({
           'DTSTART;VALUE=DATE:20261203',
           'CATEGORIES:Birthday',
           'X-EASYCALENDAR-BIRTH-YEAR:1986',
+        ] else if (allDay) ...[
+          'DTSTART;VALUE=DATE:20261203',
         ] else ...[
           'DTSTART:20261203T071500',
           'DURATION:PT45M',
           'LOCATION:Zasedací místnost 2',
           r'DESCRIPTION:Přineste návrh programu.\nProjdeme další kroky.\nTřetí řádek poznámek.\nČtvrtý řádek zůstane ve zdroji.',
         ],
+        if (recurring) 'RRULE:FREQ=DAILY;COUNT=3',
+        if (participants) 'ATTENDEE:mailto:guest@example.invalid',
       ]),
     ),
   );
   return _reminder(
     EventIndex(
-      CalendarSnapshot([_calendar], [resource]),
+      CalendarSnapshot(
+        [
+          if (readOnly)
+            CalendarInfo(href: _calendar.href, name: _calendar.name)
+          else
+            _calendar,
+        ],
+        [resource],
+      ),
       _zone,
     ).between(DateTime.utc(2026, 12, 3), DateTime.utc(2026, 12, 4)).single,
   );
@@ -124,6 +143,7 @@ class _Card {
 
   final ValueNotifier<ReminderCardState> state;
   final primary = <Reminder>[];
+  final ended = <Reminder>[];
   final dismissed = <Reminder>[];
   final snoozed = <(Reminder, Duration)>[];
   final surfaces = <(bool, int)>[];
@@ -149,6 +169,7 @@ class _Card {
         state: state,
         onSurfaceChanged: (visible, height) => surfaces.add((visible, height)),
         onPrimary: primary.add,
+        onDoneForGood: ended.add,
         onDismiss: dismissed.add,
         onSnooze: (reminder, duration) => snoozed.add((reminder, duration)),
         onEscape: () => escaped++,
@@ -188,9 +209,12 @@ Future<void> _press(
   WidgetTester tester,
   LogicalKeyboardKey key, {
   bool control = false,
+  bool shift = false,
 }) async {
   if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
   await tester.sendKeyEvent(key);
+  if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
   if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   await tester.pumpAndSettle();
 }
@@ -265,6 +289,112 @@ void main() {
     expect(card.primary, [dose]);
     expect(tester.platformDispatcher.testFocusEvents, isEmpty);
   });
+
+  testWidgets(
+    'only a selected ordinary writable recurring event can end its series',
+    (tester) async {
+      final recurring = _event(title: 'Recurring', recurring: true);
+      final [dose, call] = _medication();
+      final evening = Reminder(
+        event: dose.event,
+        trigger: _now,
+        alarmIdentity: 'evening',
+        isEvening: true,
+      );
+      final ineligible = [
+        _event(),
+        dose,
+        evening,
+        _event(recurring: true, birthday: true),
+        call,
+        _event(title: 'Meeting', recurring: true, participants: true),
+        _event(title: 'Read only', recurring: true, readOnly: true),
+      ];
+      final card = _Card(due: [recurring, ...ineligible]);
+      await card.paint(tester);
+      final button = find.byKey(const Key('reminder-done-for-good'));
+      expect(tester.widget(button), isA<OutlinedButton>());
+      await _press(tester, LogicalKeyboardKey.enter, shift: true);
+      expect(card.ended, isEmpty);
+      await _nativeFocus(tester, card, true);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await _press(tester, LogicalKeyboardKey.enter, shift: true);
+      await _press(tester, LogicalKeyboardKey.numpadEnter, shift: true);
+      expect(card.ended, [recurring, recurring, recurring]);
+      expect(card.primary, isEmpty);
+      for (final _ in ineligible) {
+        await _press(tester, LogicalKeyboardKey.arrowDown);
+        expect(button, findsNothing);
+        await _press(tester, LogicalKeyboardKey.enter, shift: true);
+      }
+      expect(card.ended, hasLength(3));
+      expect(card.primary, isEmpty);
+    },
+  );
+
+  for (final (error, message) in [
+    (const EventMissing(), 'Another client removed this event.'),
+    (const ResourceConflict(), 'Another client changed this event'),
+    (
+      const UnsupportedEventEdit(),
+      'EasyCalendar cannot safely apply this change to this event.',
+    ),
+    (
+      CalendarError.network,
+      'The server is unavailable. Changes need a connection.',
+    ),
+    (
+      const PartialCalendarWrite(),
+      'The server may have saved part or all of the change. Sync to check the result.',
+    ),
+    (StateError('fixture'), 'The change could not be saved. Try again.'),
+  ]) {
+    testWidgets('a series write error shows ${error.runtimeType}', (
+      tester,
+    ) async {
+      final card = _Card(
+        language: 'en',
+        due: [_event(recurring: true)],
+        error: ReminderSeriesWriteError(error),
+      );
+      await card.paint(tester);
+      expect(find.text(message), findsOneWidget);
+    });
+  }
+
+  for (final (language, title, action) in [
+    ('cs', 'Vyzvednout léky', 'Hotovo, už nepřipomínat'),
+    ('en', 'Pick up medicine', "Done, don't remind again"),
+  ]) {
+    for (final points in [12.0, 18.0]) {
+      testWidgets(
+        'ending a recurring event fits at ${points.toInt()} pt in $language',
+        (tester) async {
+          final card = _Card(
+            due: [_event(title: title, recurring: true, allDay: true)],
+            language: language,
+          );
+          await card.paint(tester, points: points);
+          final bounds = tester.getRect(
+            find.byKey(const Key('reminder-surface')),
+          );
+          final button = tester.getRect(
+            find.byKey(const Key('reminder-done-for-good')),
+          );
+          expect(bounds.width, 440);
+          expect(button.left, greaterThan(bounds.left));
+          expect(button.right, lessThan(bounds.right));
+          expect(find.text('$action (Shift+Enter)'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          await _shot(
+            tester,
+            'reminder-done-for-good-$language-${points.toInt()}pt',
+          );
+        },
+      );
+    }
+  }
 
   for (final (language, title, relativeTime, done, doseTitle) in [
     ('cs', 'Připomenutí léku', 'Dnes, 07:00–07:30', 'Hotovo', 'Čas na lék'),

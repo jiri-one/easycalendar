@@ -18,6 +18,14 @@ import 'calendar_views.dart' show revealFocus;
 import 'event_editor.dart' show eventWriteError;
 import 'presentation.dart';
 
+const doneForGoodKeys = 'Shift+Enter';
+
+class ReminderSeriesWriteError {
+  const ReminderSeriesWriteError(this.cause);
+
+  final Object cause;
+}
+
 class ReminderCardState {
   const ReminderCardState({
     required this.now,
@@ -55,6 +63,7 @@ class ReminderApp extends StatelessWidget {
     required this.state,
     required this.onSurfaceChanged,
     required this.onPrimary,
+    required this.onDoneForGood,
     required this.onDismiss,
     required this.onSnooze,
     required this.onEscape,
@@ -65,6 +74,7 @@ class ReminderApp extends StatelessWidget {
   final ValueListenable<ReminderCardState> state;
   final void Function(bool visible, int height) onSurfaceChanged;
   final void Function(Reminder) onPrimary;
+  final void Function(Reminder) onDoneForGood;
   final void Function(Reminder) onDismiss;
   final void Function(Reminder, Duration) onSnooze;
   final VoidCallback onEscape;
@@ -189,6 +199,12 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     if (_current case final reminder?) action(reminder);
   }
 
+  void _doneForGood() {
+    if (_current case final reminder? when reminder.canEndSeries) {
+      widget.app.onDoneForGood(reminder);
+    }
+  }
+
   void _key(VoidCallback action) {
     if (state.focused && _visible) action();
   }
@@ -214,6 +230,12 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     ])
       SingleActivator(key, includeRepeats: false): () =>
           _key(() => _act(widget.app.onPrimary)),
+    for (final key in [
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+    ])
+      SingleActivator(key, shift: true, includeRepeats: false): () =>
+          _key(_doneForGood),
     for (final (index, keys) in [
       [LogicalKeyboardKey.digit1, LogicalKeyboardKey.numpad1],
       [LogicalKeyboardKey.digit2, LogicalKeyboardKey.numpad2],
@@ -349,11 +371,15 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
         if (state.error case final error?)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              error is MedicationDoseProblem
-                  ? eventWriteError(l, error)
-                  : l.reminderActionError,
-            ),
+            child: Text(switch (error) {
+              MedicationDoseProblem() => eventWriteError(l, error),
+              ReminderSeriesWriteError(:final cause) => eventWriteError(
+                l,
+                cause,
+                fallback: l.reminderActionError,
+              ),
+              _ => l.reminderActionError,
+            }),
           ),
         if (current != null) ...[
           const Divider(height: 1),
@@ -377,6 +403,15 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                     ),
                   ),
                 ),
+                if (current.canEndSeries)
+                  OutlinedButton(
+                    key: const Key('reminder-done-for-good'),
+                    onPressed: _doneForGood,
+                    child: Text(
+                      withKeys(l.reminderDoneForGood, doneForGoodKeys),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 if (current.isDose)
                   OutlinedButton(
                     key: const Key('reminder-dismiss'),

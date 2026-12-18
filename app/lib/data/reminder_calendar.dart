@@ -83,6 +83,7 @@ class ReminderCalendar {
   final http.Client httpClient;
   final DateTime Function() now;
   CalendarCache? _cache;
+  var _history = WriteHistory();
   Set<String> _principalAddresses = {};
 
   static const _addressPreference = 'reminderPrincipalAddresses';
@@ -97,7 +98,10 @@ class ReminderCalendar {
       final replace =
           previous == null ||
           reminderAccountId(previous) != reminderAccountId(account);
-      if (replace) await cache.setPreferences({_addressPreference: '[]'});
+      if (replace) {
+        _history = WriteHistory();
+        await cache.setPreferences({_addressPreference: '[]'});
+      }
       await cache.setAccount(account, [], replace: replace);
     }
     _principalAddresses = _decodeAddresses(
@@ -171,7 +175,15 @@ class ReminderCalendar {
     Account account,
     tz.Location zone,
     Future<T> Function(EventWriter) change,
-  ) async => change(EventWriter(_cache!, await _dav(account), zone, now: now));
+  ) async => change(
+    EventWriter(
+      _cache!,
+      await _dav(account),
+      zone,
+      now: now,
+      history: _history,
+    ),
+  );
 
   Future<void> close() async => _cache?.close();
 }

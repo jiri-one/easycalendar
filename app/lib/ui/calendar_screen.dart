@@ -31,6 +31,7 @@ import 'settings_screen.dart';
 import 'event_popover.dart';
 import 'invitation_dialog.dart';
 import 'presentation.dart';
+import 'reminder_card.dart' show doneForGoodKeys;
 import 'window_header.dart';
 
 class CalendarEditing {
@@ -1928,6 +1929,7 @@ class CalendarScreenState extends State<CalendarScreen> {
       (l.resetCalendarZoom, 'Ctrl+0'),
       (l.reminders, ''),
       (l.reminderPrimaryShortcut, 'Enter'),
+      (l.reminderDoneForGood, doneForGoodKeys),
       (l.reminderSnoozeShortcut, '1 / 2 / 3 / 4'),
       (l.reminderDismissDose, 'Delete'),
       (l.reminderChoose, '↑ / ↓'),

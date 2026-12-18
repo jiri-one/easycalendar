@@ -7094,7 +7094,9 @@ void main() {
       final table = find.byKey(const Key('shortcuts-table'));
       final texts = find.descendant(of: table, matching: find.byType(Text));
       final count = texts.evaluate().length;
-      expect(count, 72);
+      expect(count, 74);
+      expect(find.text("Done, don't remind again"), findsOneWidget);
+      expect(find.text('Shift+Enter'), findsOneWidget);
       expect(find.text('Snooze for 5 / 15 / 30 / 60 minutes'), findsOneWidget);
       expect(find.text('Close a dose without recording it'), findsOneWidget);
       expect(find.text('Record or clear a dose'), findsOneWidget);

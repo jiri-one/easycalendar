@@ -535,6 +535,7 @@
   "reminderDismissDoseAt": "Close the {time} dose without recording it",
   "@reminderDismissDoseAt": {"placeholders": {"time": {"type": "String"}}},
   "reminderPrimaryShortcut": "Done / Taken",
+  "reminderDoneForGood": "Done, don't remind again",
   "reminderSnoozeShortcut": "Snooze for 5 / 15 / 30 / 60 minutes",
   "reminderEscapeShortcut": "Snooze all for 5 minutes / close preview",
   "reminderUndoShortcut": "Undo the last reminder action",

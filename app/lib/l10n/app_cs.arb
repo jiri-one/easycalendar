@@ -387,6 +387,7 @@
   "reminderDoseTaken": "Dávka {time} vzata",
   "reminderDismissDoseAt": "Zavřít dávku {time} bez záznamu",
   "reminderPrimaryShortcut": "Hotovo / Vzato",
+  "reminderDoneForGood": "Hotovo, už nepřipomínat",
   "reminderSnoozeShortcut": "Odložit o 5 / 15 / 30 / 60 minut",
   "reminderEscapeShortcut": "Odložit vše o 5 minut / zavřít náhled",
   "reminderUndoShortcut": "Vrátit poslední akci připomínky",
