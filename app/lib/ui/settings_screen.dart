@@ -44,10 +44,13 @@ class _CalendarSettingsScreenState extends State<CalendarSettingsScreen>
       preferences.fontPoints,
     }.toList()..sort();
     final enabled = !busy && display?.save != null;
-    final back = IconButton(
-      tooltip: l.close,
-      onPressed: () => Navigator.pop(context),
-      icon: const Icon(Icons.arrow_back),
+    final back = calendarTooltip(
+      l.close,
+      control: true,
+      child: IconButton(
+        onPressed: () => Navigator.pop(context),
+        icon: const Icon(Icons.arrow_back),
+      ),
     );
     final title = Text(l.settings);
     return Scaffold(

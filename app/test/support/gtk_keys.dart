@@ -34,14 +34,89 @@ enum GtkKey {
     0x2f,
     LogicalKeyboardKey.slash,
   ),
+  enEqual(0x15, PhysicalKeyboardKey.equal, 0x3d, LogicalKeyboardKey.equal),
+  enPlus(0x15, PhysicalKeyboardKey.equal, 0x2b, LogicalKeyboardKey.add),
+  enMinus(0x14, PhysicalKeyboardKey.minus, 0x2d, LogicalKeyboardKey.minus),
+  enUnderscore(
+    0x14,
+    PhysicalKeyboardKey.minus,
+    0x5f,
+    LogicalKeyboardKey.underscore,
+  ),
+  zero(
+    0x13,
+    PhysicalKeyboardKey.digit0,
+    0x30,
+    LogicalKeyboardKey.digit0,
+    layoutGoal: true,
+  ),
+  enParenRight(
+    0x13,
+    PhysicalKeyboardKey.digit0,
+    0x29,
+    LogicalKeyboardKey.digit0,
+    layoutGoal: true,
+  ),
+  czPlus(
+    0x0a,
+    PhysicalKeyboardKey.digit1,
+    0x2b,
+    LogicalKeyboardKey.digit1,
+    layoutGoal: true,
+  ),
+  czOne(
+    0x0a,
+    PhysicalKeyboardKey.digit1,
+    0x31,
+    LogicalKeyboardKey.digit1,
+    layoutGoal: true,
+  ),
+  czEacute(
+    0x13,
+    PhysicalKeyboardKey.digit0,
+    0xe9,
+    LogicalKeyboardKey.digit0,
+    layoutGoal: true,
+  ),
+  czMinus(0x3d, PhysicalKeyboardKey.slash, 0x2d, LogicalKeyboardKey.minus),
+  keypadAdd(
+    0x56,
+    PhysicalKeyboardKey.numpadAdd,
+    0xffab,
+    LogicalKeyboardKey.numpadAdd,
+    character: '+',
+  ),
+  keypadSubtract(
+    0x52,
+    PhysicalKeyboardKey.numpadSubtract,
+    0xffad,
+    LogicalKeyboardKey.numpadSubtract,
+    character: '-',
+  ),
+  keypad0(
+    0x5a,
+    PhysicalKeyboardKey.numpad0,
+    0xffb0,
+    LogicalKeyboardKey.numpad0,
+    character: '0',
+  ),
   delete(0x77, PhysicalKeyboardKey.delete, 0xffff, LogicalKeyboardKey.delete);
 
-  const GtkKey(this.scanCode, this.physical, this.keyval, this.logical);
+  const GtkKey(
+    this.scanCode,
+    this.physical,
+    this.keyval,
+    this.logical, {
+    this.character,
+    this.layoutGoal = false,
+  });
 
   final int scanCode;
   final PhysicalKeyboardKey physical;
   final int keyval;
   final LogicalKeyboardKey logical;
+  final String? character;
+  final bool layoutGoal;
 }
 
 // For Shift+/, sendKeyEvent sends a slash where GTK sends a question mark.
@@ -81,9 +156,9 @@ class GtkKeyboard {
       GtkKey.shiftLeft => 1,
       _ => 0,
     };
-    final character = key.keyval < 0x100
-        ? String.fromCharCode(key.keyval)
-        : null;
+    final character =
+        key.character ??
+        (key.keyval < 0x100 ? String.fromCharCode(key.keyval) : null);
     tester.binding.platformDispatcher.onKeyData!(
       ui.KeyData(
         type: repeat
@@ -107,7 +182,8 @@ class GtkKeyboard {
         'keyCode': key.keyval,
         'scanCode': key.scanCode,
         'modifiers': _state,
-        if (character != null) 'unicodeScalarValues': key.keyval,
+        if (character != null) 'unicodeScalarValues': character.runes.first,
+        if (key.layoutGoal) 'specifiedLogicalKey': key.logical.keyId,
       }),
       (_) {},
     );

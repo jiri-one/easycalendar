@@ -456,6 +456,13 @@ Future<void> _press(
   await tester.pumpAndSettle();
 }
 
+Future<void> _hold(WidgetTester tester, Finder target) async {
+  final finger = await tester.startGesture(tester.getCenter(target));
+  await tester.pump(const Duration(milliseconds: 800));
+  await finger.up();
+  await tester.pumpAndSettle();
+}
+
 Future<void> _wheel(
   WidgetTester tester,
   Offset point,
@@ -1561,6 +1568,96 @@ void main() {
     expect(tester.widget<Text>(longLines.last).data, 'pole');
     expect(tester.takeException(), isNull);
     await _shot(tester, 'month-bar-and-wrapped-titles-640-18pt');
+  });
+
+  group('zoom keys with the events GTK sends', () {
+    Future<List<Map<String, String>>> open(
+      WidgetTester tester, [
+      CalendarPreferences initial = const CalendarPreferences(),
+    ]) async {
+      final prefs = ValueNotifier(initial);
+      addTearDown(prefs.dispose);
+      final saved = <Map<String, String>>[];
+      await _size(tester);
+      await _paint(
+        tester,
+        screen(),
+        preferences: prefs,
+        savePreferences: _storeIn(prefs, saved),
+      );
+      return saved;
+    }
+
+    int? monthZoom(WidgetTester tester) =>
+        tester.widget<MonthView>(find.byType(MonthView)).zoom;
+
+    testWidgets(
+      'Ctrl zooms the month on the English layout, keypad and Czech layout',
+      (tester) async {
+        final saved = await open(tester);
+        final keyboard = GtkKeyboard(tester);
+        const steps = [
+          (GtkKey.enEqual, false, 3),
+          (GtkKey.enPlus, true, 4),
+          (GtkKey.enMinus, false, 3),
+          (GtkKey.zero, false, 2),
+          (GtkKey.keypadAdd, false, 3),
+          (GtkKey.keypadAdd, false, 4),
+          (GtkKey.keypadSubtract, false, 3),
+          (GtkKey.keypad0, false, 2),
+          (GtkKey.czPlus, false, 3),
+          (GtkKey.czPlus, false, 4),
+          (GtkKey.czMinus, false, 3),
+          (GtkKey.czEacute, false, 2),
+          (GtkKey.czMinus, false, 1),
+          (GtkKey.zero, true, 2),
+        ];
+        for (final (key, shift, level) in steps) {
+          await keyboard.chord(key, shift: shift);
+          expect(monthZoom(tester), level, reason: key.name);
+        }
+        expect(saved, [
+          for (final (_, _, level) in steps) {'monthZoom': '$level'},
+        ]);
+      },
+      variant: linux,
+    );
+
+    testWidgets(
+      'zoom ignores the agenda and unrelated keys, then Ctrl+Shift+é resets it',
+      (tester) async {
+        final saved = await open(
+          tester,
+          const CalendarPreferences({'view': 'agenda', 'monthZoom': '3'}),
+        );
+        final keyboard = GtkKeyboard(tester);
+        expect(find.byType(AgendaView), findsOneWidget);
+        await keyboard.chord(GtkKey.czPlus);
+        await keyboard.chord(GtkKey.czMinus);
+        await keyboard.chord(GtkKey.zero, shift: true);
+        expect(find.byType(AgendaView), findsOneWidget);
+        expect(saved, isEmpty);
+
+        await selectView(tester, LogicalKeyboardKey.digit1);
+        expect(monthZoom(tester), 3);
+        await keyboard.chord(GtkKey.czOne, shift: true);
+        await keyboard.chord(GtkKey.enUnderscore, shift: true);
+        await keyboard.chord(GtkKey.enParenRight, shift: true);
+        await keyboard.chord(GtkKey.enEqual, control: false);
+        await keyboard.chord(GtkKey.czPlus, control: false);
+        await keyboard.chord(GtkKey.enMinus, control: false);
+        await keyboard.chord(GtkKey.zero, control: false);
+        expect(monthZoom(tester), 3);
+
+        await keyboard.chord(GtkKey.zero, shift: true);
+        expect(monthZoom(tester), 2);
+        expect(saved, [
+          {'view': 'month'},
+          {'monthZoom': '2'},
+        ]);
+      },
+      variant: linux,
+    );
   });
 
   testWidgets(
@@ -2738,6 +2835,28 @@ void main() {
       expect(find.text('Účet CalDAV'), findsOneWidget);
       await _press(tester, LogicalKeyboardKey.escape);
     },
+  );
+
+  testWidgets(
+    'holding Minimize shows its own tooltip without minimizing the window',
+    (tester) async {
+      await _size(tester);
+      final platform = _WindowChannel();
+      await _paint(
+        tester,
+        screen(),
+        locale: const Locale('en'),
+        window: DesktopWindow(),
+      );
+      final minimize = find.widgetWithIcon(IconButton, Icons.remove);
+      final data = tester.getSemantics(minimize).getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.tooltip, 'Minimize window');
+      await _hold(tester, minimize);
+      expect(platform.count('minimize'), 0);
+      expect(find.text('Minimize window'), findsOneWidget);
+    },
+    variant: linux,
   );
 
   testWidgets('only empty header space moves and maximizes the window', (
@@ -4881,6 +5000,21 @@ void main() {
       expect(markedMonthDays(tester), ['15']);
     }, variant: linux);
 
+    testWidgets('the focused row announces its read-only status and marker', (
+      tester,
+    ) async {
+      await paintFeedback(tester, sample: snapshot);
+      await _press(tester, LogicalKeyboardKey.f9);
+      await _press(tester, LogicalKeyboardKey.tab);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      final row = tester
+          .getSemantics(inSidebar(find.text(work.name)))
+          .getSemanticsData();
+      expect(row.flagsCollection.isFocused, ui.Tristate.isTrue);
+      expect(row.label, contains('Read-only'));
+      expect(row.tooltip, 'W · Work');
+    }, variant: linux);
+
     testWidgets('Tab switches to the calendars, which remember their row', (
       tester,
     ) async {
@@ -5562,6 +5696,20 @@ void main() {
     ));
     await dismiss();
   });
+
+  testWidgets('the agenda announces its selected date on the date button', (
+    tester,
+  ) async {
+    await _size(tester);
+    await _paint(tester, screen(), locale: const Locale('en'));
+    await selectView(tester, LogicalKeyboardKey.digit3);
+    final date = tester.semantics
+        .simulatedAccessibilityTraversal()
+        .map((node) => node.getSemanticsData())
+        .singleWhere((data) => data.tooltip == 'Wednesday, September 16');
+    expect(date.flagsCollection.isButton, isTrue);
+    expect(date.flagsCollection.isSelected, ui.Tristate.isTrue);
+  }, variant: linux);
 
   testWidgets('agenda arrows move through events and Enter opens one', (
     tester,
@@ -7004,6 +7152,19 @@ void main() {
     );
   }
 
+  testWidgets('holding Cancel shows Esc and keeps the draft in the editor', (
+    tester,
+  ) async {
+    await paintFeedback(tester, editing: canEdit);
+    await control(tester, LogicalKeyboardKey.keyN);
+    await tester.enterText(find.byType(TextField), 'Dentist');
+    await tapText(tester, 'Edit Details');
+    await _hold(tester, find.text('Cancel'));
+    expect(find.byType(EventEditor), findsOneWidget);
+    expect(find.text('Dentist'), findsOneWidget);
+    expect(find.text('Esc'), findsOneWidget);
+  }, variant: linux);
+
   testWidgets('Esc closes dialogs but asks before dropping unsaved edits', (
     tester,
   ) async {
@@ -7057,6 +7218,31 @@ void main() {
     expect(editor, findsNothing);
     expect(created, hasLength(1));
   });
+
+  Future<void> hover(WidgetTester tester, Finder target) async {
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(target.hitTestable()));
+    await tester.pumpAndSettle(const Duration(milliseconds: 600));
+  }
+
+  testWidgets(
+    'one Esc leaves a focused month event with a header tooltip open',
+    (tester) async {
+      await paintFeedback(tester);
+      expect(find.byType(Tooltip), findsNothing);
+      await _press(tester, LogicalKeyboardKey.tab);
+      expect(focusedEvent(), 'Tankování');
+      final tooltip = find.text('Toggle sidebar (F9)');
+      await hover(tester, find.byIcon(Icons.view_sidebar_outlined));
+      expect(tooltip, findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(tooltip, findsNothing);
+      expect(focusLabel(), 'calendar');
+    },
+    variant: linux,
+  );
 
   group('shortcut list', () {
     final table = find.byKey(const Key('shortcuts-table'));
@@ -7232,6 +7418,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(field, findsNothing);
+    }, variant: linux);
+
+    testWidgets('one Esc closes the shortcut list with its tooltip open', (
+      tester,
+    ) async {
+      await open(tester);
+      await hover(tester, find.byTooltip('Close (Esc)'));
+      expect(find.text('Close (Esc)'), findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(table, findsNothing);
     }, variant: linux);
 
     testWidgets('one Escape closes a nonempty filter and it reopens empty', (

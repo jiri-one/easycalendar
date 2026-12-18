@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
@@ -149,7 +150,7 @@ ThemeData calendarTheme(String? font, {double controlScale = 1}) {
     menuButtonTheme: const MenuButtonThemeData(
       style: ButtonStyle(foregroundBuilder: _focusLayer),
     ),
-    // Passing the mouse over the header should not redraw the e-ink panel.
+    // Passing the mouse over the date picker should not redraw the e-ink panel.
     tooltipTheme: const TooltipThemeData(
       waitDuration: Duration(milliseconds: 500),
     ),
@@ -387,8 +388,8 @@ class WeekNumber extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-    child: Tooltip(
-      message: Dates(context).l10n.weekNumberLabel(number),
+    child: calendarTooltip(
+      Dates(context).l10n.weekNumberLabel(number),
       child: Text(
         '$number',
         style: const TextStyle(color: secondaryInk, fontSize: 12),
@@ -543,38 +544,53 @@ class CalendarMarker extends StatelessWidget {
   }
 }
 
+KeyEventResult closeTooltipsOnEscape(KeyEvent event) {
+  if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+      event.logicalKey == LogicalKeyboardKey.escape) {
+    // RawTooltip consumes Escape while any tooltip is open.
+    Tooltip.dismissAllToolTips();
+  }
+  return KeyEventResult.ignored;
+}
+
 Widget calendarTooltip(
   String message, {
   required Widget child,
   bool announce = true,
-}) => RawTooltip(
-  semanticsTooltip: announce ? message : null,
-  hoverDelay: const Duration(milliseconds: 500),
-  triggerMode: TooltipTriggerMode.manual,
-  animationStyle: AnimationStyle.noAnimation,
-  ignorePointer: true,
-  positionDelegate: (details) => positionDependentBox(
-    size: details.overlaySize,
-    childSize: details.tooltipSize,
-    target: details.target,
-    verticalOffset: details.targetSize.height / 2 + 5,
-    preferBelow: true,
-  ),
-  tooltipBuilder: (context, _) => Container(
-    margin: const EdgeInsets.symmetric(horizontal: 8),
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    decoration: BoxDecoration(
-      color: ink,
-      borderRadius: BorderRadius.circular(4),
+  bool control = false,
+}) {
+  final tooltip = RawTooltip(
+    semanticsTooltip: announce ? message : null,
+    hoverDelay: const Duration(milliseconds: 500),
+    triggerMode: control
+        ? TooltipTriggerMode.longPress
+        : TooltipTriggerMode.manual,
+    animationStyle: AnimationStyle.noAnimation,
+    ignorePointer: true,
+    positionDelegate: (details) => positionDependentBox(
+      size: details.overlaySize,
+      childSize: details.tooltipSize,
+      target: details.target,
+      verticalOffset: details.targetSize.height / 2 + 5,
+      preferBelow: true,
     ),
-    child: Text(
-      message,
-      style: Theme.of(context).textTheme.bodyMedium
-          ?.copyWith(color: Colors.white, fontSize: 13),
+    tooltipBuilder: (context, _) => Container(
+      margin: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: ink,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        message,
+        style: Theme.of(context).textTheme.bodyMedium
+            ?.copyWith(color: Colors.white, fontSize: 13),
+      ),
     ),
-  ),
-  child: child,
-);
+    child: child,
+  );
+  return control && announce ? MergeSemantics(child: tooltip) : tooltip;
+}
 
 Future<T?> showInstantDialog<T>(
   BuildContext context,
@@ -596,11 +612,14 @@ class CloseDialogButton extends StatelessWidget {
   final bool enabled;
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: withKeys(AppLocalizations.of(context).close, 'Esc'),
-    onPressed: enabled ? () => Navigator.pop(context) : null,
-    visualDensity: visualDensity,
-    icon: const Icon(Icons.close),
+  Widget build(BuildContext context) => calendarTooltip(
+    withKeys(AppLocalizations.of(context).close, 'Esc'),
+    control: true,
+    child: IconButton(
+      onPressed: enabled ? () => Navigator.pop(context) : null,
+      visualDensity: visualDensity,
+      icon: const Icon(Icons.close),
+    ),
   );
 }
 

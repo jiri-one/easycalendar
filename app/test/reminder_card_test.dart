@@ -290,6 +290,24 @@ void main() {
     expect(tester.platformDispatcher.testFocusEvents, isEmpty);
   });
 
+  testWidgets('one Esc reaches the focused card with its marker tooltip open', (
+    tester,
+  ) async {
+    final card = _Card(due: [_event()]);
+    await card.paint(tester);
+    await _nativeFocus(tester, card, true);
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byType(CalendarMarker)));
+    await tester.pumpAndSettle(const Duration(milliseconds: 600));
+    final tooltip = find.text('OS · Osobní');
+    expect(tooltip, findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(tooltip, findsNothing);
+    expect(card.escaped, 1);
+  });
+
   testWidgets(
     'only a selected ordinary writable recurring event can end its series',
     (tester) async {

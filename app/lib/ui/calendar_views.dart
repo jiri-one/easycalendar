@@ -1228,18 +1228,24 @@ class _DayEventsState extends State<_DayEvents> {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                IconButton(
-                  tooltip: dates.l10n.previousPage,
-                  onPressed: _page == 0 ? null : () => _step(-1),
-                  icon: const Icon(Icons.chevron_left),
+                calendarTooltip(
+                  dates.l10n.previousPage,
+                  control: true,
+                  child: IconButton(
+                    onPressed: _page == 0 ? null : () => _step(-1),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
                 ),
                 Text('${first + 1}–$last / ${widget.events.length}'),
-                IconButton(
-                  tooltip: dates.l10n.nextPage,
-                  onPressed: last == widget.events.length
-                      ? null
-                      : () => _step(1),
-                  icon: const Icon(Icons.chevron_right),
+                calendarTooltip(
+                  dates.l10n.nextPage,
+                  control: true,
+                  child: IconButton(
+                    onPressed: last == widget.events.length
+                        ? null
+                        : () => _step(1),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
                 ),
               ],
             ),
@@ -2121,15 +2127,21 @@ class AgendaViewState extends State<AgendaView> {
           padding: const EdgeInsets.symmetric(horizontal: 9),
           child: Row(
             children: [
-              IconButton(
-                tooltip: withKeys(l.previousWeek, '←'),
-                onPressed: () => stepWeek(-1),
-                icon: const Icon(Icons.chevron_left),
+              calendarTooltip(
+                withKeys(l.previousWeek, '←'),
+                control: true,
+                child: IconButton(
+                  onPressed: () => stepWeek(-1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
               ),
-              IconButton(
-                tooltip: withKeys(l.nextWeek, '→'),
-                onPressed: () => stepWeek(1),
-                icon: const Icon(Icons.chevron_right),
+              calendarTooltip(
+                withKeys(l.nextWeek, '→'),
+                control: true,
+                child: IconButton(
+                  onPressed: () => stepWeek(1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
               ),
               Expanded(
                 child: Text(
@@ -2137,13 +2149,14 @@ class AgendaViewState extends State<AgendaView> {
                   textAlign: TextAlign.center,
                 ),
               ),
-              IconButton(
-                tooltip: widget.collapsed
-                    ? l.expandAgendaWeek
-                    : l.collapseAgendaWeek,
-                onPressed: widget.onToggle,
-                icon: Icon(
-                  widget.collapsed ? Icons.expand_more : Icons.expand_less,
+              calendarTooltip(
+                widget.collapsed ? l.expandAgendaWeek : l.collapseAgendaWeek,
+                control: true,
+                child: IconButton(
+                  onPressed: widget.onToggle,
+                  icon: Icon(
+                    widget.collapsed ? Icons.expand_more : Icons.expand_less,
+                  ),
                 ),
               ),
             ],
@@ -2323,10 +2336,11 @@ class AgendaViewState extends State<AgendaView> {
         ],
       ),
     );
-    return Semantics(
-      selected: selected,
-      child: Tooltip(
-        message: tooltip,
+    return calendarTooltip(
+      tooltip,
+      control: true,
+      child: Semantics(
+        selected: selected,
         child: holiday == null
             ? button
             : Stack(

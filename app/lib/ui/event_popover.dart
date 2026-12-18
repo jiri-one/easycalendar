@@ -260,8 +260,9 @@ class EventDetails extends StatelessWidget {
               runSpacing: 8,
               children: [
                 if (record != null)
-                  Tooltip(
-                    message: withKeys(recordLabel, medicationTakenKeys),
+                  calendarTooltip(
+                    withKeys(recordLabel, medicationTakenKeys),
+                    control: true,
                     child: OutlinedButton.icon(
                       onPressed: record,
                       icon: Icon(event.doseTaken ? Icons.undo : Icons.check),
@@ -269,8 +270,9 @@ class EventDetails extends StatelessWidget {
                     ),
                   ),
                 if (editable)
-                  Tooltip(
-                    message: 'Enter',
+                  calendarTooltip(
+                    'Enter',
+                    control: true,
                     child: OutlinedButton.icon(
                       autofocus: keyboard,
                       onPressed: () {

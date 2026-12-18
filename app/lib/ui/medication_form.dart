@@ -372,8 +372,9 @@ class MedicationFormState extends State<MedicationForm> {
           ),
         Align(
           alignment: AlignmentDirectional.centerStart,
-          child: Tooltip(
-            message: withKeys(l.medicationAddPack, 'Alt+A'),
+          child: calendarTooltip(
+            withKeys(l.medicationAddPack, 'Alt+A'),
+            control: true,
             child: OutlinedButton.icon(
               onPressed: enabled && _packs.length < medicationPackLimit
                   ? addPack
@@ -424,8 +425,9 @@ class MedicationFormState extends State<MedicationForm> {
             _field(_lead, l.medicationLead),
             _field(_callTime, l.medicationCallTime, hint: _clock(480)),
           ),
-        Tooltip(
-          message: withKeys(l.medicationSummary, 'Alt+S'),
+        calendarTooltip(
+          withKeys(l.medicationSummary, 'Alt+S'),
+          control: true,
           child: Focus(
             focusNode: _summary,
             onFocusChange: (focused) {
@@ -533,23 +535,27 @@ class MedicationFormState extends State<MedicationForm> {
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                  IconButton(
-                    tooltip: withKeys(
+                  calendarTooltip(
+                    withKeys(
                       pack.continuesPreviousPack
                           ? l.medicationRemoveDoseChange
                           : l.medicationRemovePack(number),
                       'Enter',
                     ),
-                    onPressed: widget.enabled && removable
-                        ? () => _removePack(index)
-                        : null,
-                    icon: const Icon(Icons.remove_circle_outline),
+                    control: true,
+                    child: IconButton(
+                      onPressed: widget.enabled && removable
+                          ? () => _removePack(index)
+                          : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
                   ),
                 ],
               ),
               if (index > 0)
-                Tooltip(
-                  message: withKeys(l.medicationContinuePack, 'Space'),
+                calendarTooltip(
+                  withKeys(l.medicationContinuePack, 'Space'),
+                  control: true,
                   child: CalendarToggleTile(
                     title: Text(l.medicationContinuePack),
                     checkbox: true,

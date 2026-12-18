@@ -92,7 +92,7 @@ KeyEventResult _dismissDialog(FocusNode _, KeyEvent event) {
   return KeyEventResult.handled;
 }
 
-class EasyCalendarApp extends StatelessWidget {
+class EasyCalendarApp extends StatefulWidget {
   const EasyCalendarApp({
     super.key,
     required this.home,
@@ -113,8 +113,25 @@ class EasyCalendarApp extends StatelessWidget {
   final DesktopWindow? window;
 
   @override
+  State<EasyCalendarApp> createState() => _EasyCalendarAppState();
+}
+
+class _EasyCalendarAppState extends State<EasyCalendarApp> {
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(closeTooltipsOnEscape);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(closeTooltipsOnEscape);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final preferences = this.preferences;
+    final preferences = widget.preferences;
     if (preferences == null) return _app(const CalendarPreferences());
     return ValueListenableBuilder(
       valueListenable: preferences,
@@ -123,6 +140,8 @@ class EasyCalendarApp extends StatelessWidget {
   }
 
   Widget _app(CalendarPreferences preferences) {
+    final desktop = widget.desktop;
+    final window = widget.window;
     final family = preferences.fontFamily;
     final factor = desktop.textScaleFor(preferences);
     final app = MaterialApp(
@@ -134,23 +153,26 @@ class EasyCalendarApp extends StatelessWidget {
         ...GlobalMaterialLocalizations.delegates,
       ],
       supportedLocales: AppLocalizations.supportedLocales,
-      locale: desktop.localeFor(preferences.language, systemOverride: locale),
+      locale: desktop.localeFor(
+        preferences.language,
+        systemOverride: widget.locale,
+      ),
       theme: calendarTheme(
-        family ?? font ?? desktop.family,
+        family ?? widget.font ?? desktop.family,
         controlScale: factor < 1 ? 1 : factor,
       ),
       themeAnimationDuration: Duration.zero,
       builder: (context, child) => CalendarDisplay(
         desktop: desktop,
         preferences: preferences,
-        save: savePreferences,
+        save: widget.savePreferences,
         child: MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(factor)),
           child: window == null
               ? child!
               : DesktopWindowFrame(
-                  window: window!,
+                  window: window,
                   child: CallbackShortcuts(
                     bindings: {
                       const SingleActivator(
@@ -167,7 +189,7 @@ class EasyCalendarApp extends StatelessWidget {
                 ),
         ),
       ),
-      home: home,
+      home: widget.home,
     );
     return Focus(
       canRequestFocus: false,

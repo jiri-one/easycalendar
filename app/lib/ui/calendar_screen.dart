@@ -111,6 +111,43 @@ class _ShortcutsKey extends ShortcutActivator {
   String debugDescribeKeys() => 'Ctrl+?';
 }
 
+class _ZoomKey extends ShortcutActivator {
+  const _ZoomKey(this.characters, this.keys);
+
+  static const larger = _ZoomKey(
+    ['+', '='],
+    [
+      LogicalKeyboardKey.add,
+      LogicalKeyboardKey.equal,
+      LogicalKeyboardKey.numpadAdd,
+    ],
+  );
+  static const smaller = _ZoomKey(
+    ['-'],
+    [LogicalKeyboardKey.minus, LogicalKeyboardKey.numpadSubtract],
+  );
+  static const reset = _ZoomKey(
+    ['0'],
+    [LogicalKeyboardKey.digit0, LogicalKeyboardKey.numpad0],
+  );
+
+  final List<String> characters;
+  final List<LogicalKeyboardKey> keys;
+
+  // On the Czech layout, the 1 key types "+" and Shift+é types "0".
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) =>
+      event is KeyDownEvent &&
+      state.isControlPressed &&
+      !state.isAltPressed &&
+      !state.isMetaPressed &&
+      (characters.contains(event.character) ||
+          (!state.isShiftPressed && keys.contains(event.logicalKey)));
+
+  @override
+  String debugDescribeKeys() => 'Ctrl+${characters.first}';
+}
+
 const _headerGap = 12.0;
 const _headerLabelPadding = EdgeInsets.symmetric(horizontal: 12);
 const _viewKeys = [
@@ -1422,8 +1459,9 @@ class CalendarScreenState extends State<CalendarScreen> {
     final label = repair
         ? dates.l10n.medicationRepairPlan(pending.name)
         : dates.l10n.medicationRetryPlan(pending.name);
-    return Tooltip(
-      message: withKeys(label, index == 0 ? 'Alt+P, Enter' : 'Tab, Enter'),
+    return calendarTooltip(
+      withKeys(label, index == 0 ? 'Alt+P, Enter' : 'Tab, Enter'),
+      control: true,
       child: OutlinedButton(
         focusNode: index == 0 ? _medicationRecoveryFocus : null,
         onPressed: _retryingMedication != null
@@ -2105,21 +2143,9 @@ class CalendarScreenState extends State<CalendarScreen> {
     const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
         _setView(CalendarView.agenda),
     if (_view.zoom != null) ...{
-      for (final key in [
-        LogicalKeyboardKey.equal,
-        LogicalKeyboardKey.add,
-        LogicalKeyboardKey.numpadAdd,
-      ])
-        SingleActivator(key, control: true): () => _changeZoom(1),
-      for (final key in [LogicalKeyboardKey.equal, LogicalKeyboardKey.add])
-        SingleActivator(key, control: true, shift: true): () => _changeZoom(1),
-      for (final key in [
-        LogicalKeyboardKey.minus,
-        LogicalKeyboardKey.numpadSubtract,
-      ])
-        SingleActivator(key, control: true): () => _changeZoom(-1),
-      for (final key in [LogicalKeyboardKey.digit0, LogicalKeyboardKey.numpad0])
-        SingleActivator(key, control: true): () => _changeZoom(null),
+      _ZoomKey.larger: () => _changeZoom(1),
+      _ZoomKey.smaller: () => _changeZoom(-1),
+      _ZoomKey.reset: () => _changeZoom(null),
     },
     if (_view == CalendarView.agenda) ...{
       const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
@@ -2496,8 +2522,9 @@ class CalendarScreenState extends State<CalendarScreen> {
                   ),
                 ),
               const SizedBox(width: 4),
-              Tooltip(
-                message: withKeys(l.today, 'Home'),
+              calendarTooltip(
+                withKeys(l.today, 'Home'),
+                control: true,
                 child: SizedBox(
                   width: todayWidth,
                   height: control,
@@ -2730,36 +2757,39 @@ class CalendarScreenState extends State<CalendarScreen> {
     Size buttonSize, {
     bool selected = false,
     bool dropdown = false,
-  }) => IconButton(
-    onPressed: onPressed,
-    tooltip: tooltip,
-    isSelected: selected,
-    style: IconButton.styleFrom(
-      foregroundColor: ink,
-      backgroundColor: Colors.white,
-      side: selected || dropdown
-          ? BorderSide(color: ink, width: selected ? 2 : 1)
-          : BorderSide.none,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      minimumSize: buttonSize,
-      fixedSize: buttonSize,
-      padding: dropdown || buttonSize.width < buttonSize.height
-          ? EdgeInsets.zero
-          : null,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  }) => calendarTooltip(
+    tooltip,
+    control: true,
+    child: IconButton(
+      onPressed: onPressed,
+      isSelected: selected,
+      style: IconButton.styleFrom(
+        foregroundColor: ink,
+        backgroundColor: Colors.white,
+        side: selected || dropdown
+            ? BorderSide(color: ink, width: selected ? 2 : 1)
+            : BorderSide.none,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        minimumSize: buttonSize,
+        fixedSize: buttonSize,
+        padding: dropdown || buttonSize.width < buttonSize.height
+            ? EdgeInsets.zero
+            : null,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: dropdown
+          ? FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 17),
+                  const Icon(Icons.arrow_drop_down, size: 12),
+                ],
+              ),
+            )
+          : Icon(icon, size: 21),
     ),
-    icon: dropdown
-        ? FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 17),
-                const Icon(Icons.arrow_drop_down, size: 12),
-              ],
-            ),
-          )
-        : Icon(icon, size: 21),
   );
 }
 
@@ -2884,8 +2914,9 @@ class _ViewSwitcher extends StatelessWidget {
           SizedBox(
             width: widths[i],
             height: height - 2,
-            child: Tooltip(
-              message: withKeys(entry.value, 'Alt+${i + 1}'),
+            child: calendarTooltip(
+              withKeys(entry.value, 'Alt+${i + 1}'),
+              control: true,
               child: Semantics(
                 selected: entry.key == current,
                 child: TextButton(
@@ -3017,19 +3048,25 @@ class _MiniMonthState extends State<_MiniMonth> {
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
-            IconButton(
-              tooltip: l.previous,
-              onPressed: () =>
-                  widget.onMonth(DateTime.utc(shown.year, shown.month - 1)),
-              icon: const Icon(Icons.chevron_left, size: 17),
-              visualDensity: VisualDensity.compact,
+            calendarTooltip(
+              l.previous,
+              control: true,
+              child: IconButton(
+                onPressed: () =>
+                    widget.onMonth(DateTime.utc(shown.year, shown.month - 1)),
+                icon: const Icon(Icons.chevron_left, size: 17),
+                visualDensity: VisualDensity.compact,
+              ),
             ),
-            IconButton(
-              tooltip: l.next,
-              onPressed: () =>
-                  widget.onMonth(DateTime.utc(shown.year, shown.month + 1)),
-              icon: const Icon(Icons.chevron_right, size: 17),
-              visualDensity: VisualDensity.compact,
+            calendarTooltip(
+              l.next,
+              control: true,
+              child: IconButton(
+                onPressed: () =>
+                    widget.onMonth(DateTime.utc(shown.year, shown.month + 1)),
+                icon: const Icon(Icons.chevron_right, size: 17),
+                visualDensity: VisualDensity.compact,
+              ),
             ),
           ],
         ),
@@ -3261,8 +3298,8 @@ class _Sidebar extends StatelessWidget {
           ),
         ),
         if (!calendar.available)
-          Tooltip(
-            message: unavailable,
+          calendarTooltip(
+            unavailable,
             child: Icon(
               Icons.cloud_off_outlined,
               size: 16,
@@ -3270,8 +3307,8 @@ class _Sidebar extends StatelessWidget {
             ),
           )
         else if (calendar.readOnly)
-          Tooltip(
-            message: readOnly,
+          calendarTooltip(
+            readOnly,
             child: Icon(Icons.lock_outline, size: 14, semanticLabel: readOnly),
           ),
       ],

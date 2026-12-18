@@ -164,8 +164,9 @@ class _QuickAddState extends State<QuickAdd> with BusyAction {
                       : () => Navigator.pop(context, _draft),
                   child: Text(l.editDetails),
                 ),
-                Tooltip(
-                  message: 'Enter',
+                calendarTooltip(
+                  'Enter',
+                  control: true,
                   child: FilledButton(
                     onPressed: blocked || _title.text.trim().isEmpty
                         ? null
@@ -332,8 +333,9 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
               child: Text(l.discardChanges),
             ),
             const SizedBox(height: 5),
-            Tooltip(
-              message: 'Esc',
+            calendarTooltip(
+              'Esc',
+              control: true,
               child: FilledButton(
                 autofocus: true,
                 onPressed: () => Navigator.pop(dialog, false),
@@ -759,8 +761,9 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
                         l.cancel,
                         busy ? null : () => Navigator.pop(context),
                       ),
-                      Tooltip(
-                        message: 'Ctrl+Enter',
+                      calendarTooltip(
+                        'Ctrl+Enter',
+                        control: true,
                         child: FilledButton(
                           focusNode: _saveFocus,
                           onPressed: busy || syncFirst && !retryingPlan
@@ -860,14 +863,17 @@ class _EventEditorState extends State<EventEditor> with BusyAction {
 
   Widget _pickerButton(IconData icon, String tooltip, VoidCallback open) =>
       ExcludeFocusTraversal(
-        child: IconButton(
-          tooltip: tooltip,
-          onPressed: busy ? null : open,
-          style: IconButton.styleFrom(
-            minimumSize: const Size.square(48),
-            padding: EdgeInsets.zero,
+        child: calendarTooltip(
+          tooltip,
+          control: true,
+          child: IconButton(
+            onPressed: busy ? null : open,
+            style: IconButton.styleFrom(
+              minimumSize: const Size.square(48),
+              padding: EdgeInsets.zero,
+            ),
+            icon: Icon(icon, size: 20),
           ),
-          icon: Icon(icon, size: 20),
         ),
       );
 

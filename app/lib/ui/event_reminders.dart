@@ -69,8 +69,9 @@ Widget escButton(
   String label,
   VoidCallback? onPressed, {
   bool autofocus = false,
-}) => Tooltip(
-  message: 'Esc',
+}) => calendarTooltip(
+  'Esc',
+  control: true,
   child: TextButton(
     autofocus: autofocus,
     onPressed: onPressed,
@@ -286,15 +287,21 @@ class ReminderList extends StatelessWidget {
               const Icon(Icons.notifications_none, size: 19),
               const SizedBox(width: 10),
               Expanded(child: Text(alarmLabel(context, alarms[i], allDay))),
-              IconButton(
-                tooltip: l.editReminder,
-                onPressed: () => _change(context, i),
-                icon: const Icon(Icons.edit_outlined, size: 18),
+              calendarTooltip(
+                l.editReminder,
+                control: true,
+                child: IconButton(
+                  onPressed: () => _change(context, i),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                ),
               ),
-              IconButton(
-                tooltip: l.removeReminder,
-                onPressed: () => onChanged([...alarms]..removeAt(i)),
-                icon: const Icon(Icons.close, size: 18),
+              calendarTooltip(
+                l.removeReminder,
+                control: true,
+                child: IconButton(
+                  onPressed: () => onChanged([...alarms]..removeAt(i)),
+                  icon: const Icon(Icons.close, size: 18),
+                ),
               ),
             ],
           ),
@@ -432,43 +439,47 @@ Widget selectField(
   GlobalKey<PopupMenuButtonState<int>>? menuKey,
   String? tooltip,
 }) => LayoutBuilder(
-  builder: (context, size) => PopupMenuButton<int>(
-    key: menuKey,
-    enabled: onChange != null,
-    onSelected: onChange,
-    tooltip: tooltip ?? label,
-    initialValue: value,
-    elevation: 0,
-    color: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    popUpAnimationStyle: AnimationStyle.noAnimation,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(4),
-      side: const BorderSide(color: ink),
-    ),
-    constraints: BoxConstraints.tightFor(width: size.maxWidth),
-    menuPadding: EdgeInsets.zero,
-    itemBuilder: (_) => [
-      for (var i = 0; i < labels.length; i++)
-        _FocusMenuItem(
-          value: i,
-          child: Text(labels[i], overflow: TextOverflow.ellipsis),
-        ),
-    ],
-    child: Builder(
-      builder: (context) => InputDecorator(
-        isFocused: Focus.maybeOf(context)?.hasFocus ?? false,
-        decoration: InputDecoration(
-          labelText: label,
-          enabled: onChange != null,
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(labels[value], overflow: TextOverflow.ellipsis),
-            ),
-            const Icon(Icons.arrow_drop_down, size: 20),
-          ],
+  builder: (context, size) => calendarTooltip(
+    tooltip ?? label,
+    control: true,
+    child: PopupMenuButton<int>(
+      key: menuKey,
+      enabled: onChange != null,
+      onSelected: onChange,
+      tooltip: '',
+      initialValue: value,
+      elevation: 0,
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(4),
+        side: const BorderSide(color: ink),
+      ),
+      constraints: BoxConstraints.tightFor(width: size.maxWidth),
+      menuPadding: EdgeInsets.zero,
+      itemBuilder: (_) => [
+        for (var i = 0; i < labels.length; i++)
+          _FocusMenuItem(
+            value: i,
+            child: Text(labels[i], overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      child: Builder(
+        builder: (context) => InputDecorator(
+          isFocused: Focus.maybeOf(context)?.hasFocus ?? false,
+          decoration: InputDecoration(
+            labelText: label,
+            enabled: onChange != null,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(labels[value], overflow: TextOverflow.ellipsis),
+              ),
+              const Icon(Icons.arrow_drop_down, size: 20),
+            ],
+          ),
         ),
       ),
     ),

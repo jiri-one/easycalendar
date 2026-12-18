@@ -112,10 +112,13 @@ class _CalendarManagementState extends State<CalendarManagement>
                 ),
                 if (widget.setMarker != null ||
                     calendar.writable && widget.update != null)
-                  IconButton(
-                    tooltip: l.editCalendar,
-                    onPressed: busy ? null : () => _edit(calendar),
-                    icon: const Icon(Icons.edit_outlined),
+                  calendarTooltip(
+                    l.editCalendar,
+                    control: true,
+                    child: IconButton(
+                      onPressed: busy ? null : () => _edit(calendar),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
                   ),
               ],
             ),

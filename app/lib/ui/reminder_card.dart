@@ -144,6 +144,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(closeTooltipsOnEscape);
     _focus.addListener(_focusChanged);
     _selectCurrent();
     if (state.focused) _requestCardFocus();
@@ -176,6 +177,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(closeTooltipsOnEscape);
     _focus.dispose();
     super.dispose();
   }

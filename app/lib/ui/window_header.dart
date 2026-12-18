@@ -136,25 +136,28 @@ class WindowControls extends StatelessWidget {
   }
 
   Widget _button(IconData icon, String label, VoidCallback action, Size size) =>
-      IconButton(
-        tooltip: label,
-        onPressed: action,
-        style:
-            IconButton.styleFrom(
-              foregroundColor: ink,
-              padding: EdgeInsets.zero,
-              fixedSize: size,
-              minimumSize: size,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ).copyWith(
-              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-              side: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.hovered)
-                    ? const BorderSide(color: ink)
-                    : BorderSide.none,
+      calendarTooltip(
+        label,
+        control: true,
+        child: IconButton(
+          onPressed: action,
+          style:
+              IconButton.styleFrom(
+                foregroundColor: ink,
+                padding: EdgeInsets.zero,
+                fixedSize: size,
+                minimumSize: size,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ).copyWith(
+                overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+                side: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.hovered)
+                      ? const BorderSide(color: ink)
+                      : BorderSide.none,
+                ),
               ),
-            ),
-        icon: Icon(icon, size: 18),
+          icon: Icon(icon, size: 18),
+        ),
       );
 }
 
