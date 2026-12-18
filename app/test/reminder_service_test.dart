@@ -474,32 +474,89 @@ void main() {
       expect(harness.marks().containsKey(future.key), isFalse);
     });
 
-    test('acts like Done at the last occurrence, with a local undo', () async {
-      final last = _ordinaryEvent(
-        'last',
-        'Last',
-        '20261203T080000',
-        properties: ['RRULE:FREQ=DAILY;COUNT=1'],
-        siblingTriggers: ['-PT5M'],
-      );
-      final harness = await _Harness.start(
-        zone: prague,
-        now: () => now,
-        resources: [last],
-      );
-      addTearDown(harness.dispose);
-      final service = harness.service;
-      final due = service.state.value.due;
-      expect(due, hasLength(2));
-      service.doneForGood(due.first);
-      await harness.waitIdle();
-      expect(harness.server.puts, isEmpty);
-      expect(harness.windowNotifies, 0);
-      expect(service.state.value.due.map((r) => r.key), [due.last.key]);
-      expect(service.state.value.canUndo, isTrue);
-      service.undo();
-      expect(service.state.value.due.map((r) => r.key), due.map((r) => r.key));
-    });
+    test(
+      'silences the last occurrence without a write, with a local undo',
+      () async {
+        final last = _ordinaryEvent(
+          'last',
+          'Last',
+          '20261203T080000',
+          properties: ['RRULE:FREQ=DAILY;COUNT=1'],
+          siblingTriggers: ['-PT5M', 'PT15M'],
+        );
+        final harness = await _Harness.start(
+          zone: prague,
+          now: () => now,
+          resources: [last],
+        );
+        addTearDown(harness.dispose);
+        final service = harness.service;
+        final due = service.state.value.due;
+        expect(due, hasLength(2));
+        final later = scheduleReminders(
+          CalendarSnapshot([medicationCalendar], [last]),
+          prague,
+          from: now,
+          until: now.add(const Duration(hours: 1)),
+        ).single;
+        service.doneForGood(due.first);
+        await harness.waitIdle();
+        expect(harness.server.puts, isEmpty);
+        expect(harness.windowNotifies, 0);
+        expect(service.state.value.due, isEmpty);
+        expect(
+          harness.marks()[later.key]?.disposition,
+          ReminderDisposition.dismissed,
+        );
+        expect(service.state.value.canUndo, isTrue);
+        service.undo();
+        expect(
+          service.state.value.due.map((r) => r.key),
+          due.map((r) => r.key),
+        );
+        expect(harness.marks().containsKey(later.key), isFalse);
+      },
+    );
+
+    test(
+      'silences an alarm of the occurrence beyond the schedule horizon',
+      () async {
+        final early = _ordinaryEvent(
+          'early',
+          'Pay the rent',
+          '20261203T080000',
+          properties: ['RRULE:FREQ=DAILY;COUNT=5'],
+          siblingTriggers: ['-P3D'],
+        );
+        final harness = await _Harness.start(
+          zone: prague,
+          now: () => now,
+          resources: [early],
+        );
+        addTearDown(harness.dispose);
+        final service = harness.service;
+        final ahead = service.state.value.due.singleWhere(
+          (r) => r.event.start.day == 6,
+        );
+        final onTheDay = scheduleReminders(
+          CalendarSnapshot([medicationCalendar], [early]),
+          prague,
+          from: DateTime.utc(2026, 12, 6),
+          until: DateTime.utc(2026, 12, 7),
+        ).singleWhere((r) => r.occurrence == ahead.occurrence);
+        service.doneForGood(ahead);
+        await harness.waitIdle();
+        expect(harness.server.puts, [early.href]);
+        expect(
+          harness.marks()[onTheDay.key]?.disposition,
+          ReminderDisposition.dismissed,
+        );
+        service.undo();
+        await harness.waitIdle();
+        expect(harness.server.live[early.href]!.$1, early.raw);
+        expect(harness.marks().containsKey(onTheDay.key), isFalse);
+      },
+    );
 
     for (final (name, resource, arrange, cause)
         in <(String, CalendarResource, void Function(_DavServer), Matcher)>[

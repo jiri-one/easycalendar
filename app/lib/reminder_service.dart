@@ -203,7 +203,7 @@ class _PendingWrite {
 }
 
 typedef _ReminderUndo = ({
-  Map<String, ReminderMark> marks,
+  Map<String, ReminderMark?> marks,
   _PendingWrite? write,
   bool showStrip,
 });
@@ -823,7 +823,7 @@ class ReminderService {
   }
 
   void _offerUndo({
-    Map<String, ReminderMark> marks = const {},
+    Map<String, ReminderMark?> marks = const {},
     _PendingWrite? write,
     bool showStrip = true,
   }) {
@@ -883,12 +883,22 @@ class ReminderService {
     unawaited(_runWriteSave(job));
   }
 
-  Set<String> _occurrenceKeys(Reminder reminder) => {
-    reminder.key,
-    for (final entry in _candidates)
-      if (entry.occurrence == reminder.occurrence) entry.key,
-    ..._marks.keys.where(reminder.ownsAlarmKey),
-  };
+  Set<String> _occurrenceKeys(Reminder reminder) {
+    final event = reminder.event;
+    // Later alarms of the occurrence can lie beyond the schedule's horizon.
+    final ahead = scheduleReminders(
+      CalendarSnapshot([event.calendar], [event.source!.resource]),
+      _zone,
+      from: _now(),
+      until: reminder.eventEnd(_zone).add(const Duration(days: 1)),
+    );
+    return {
+      reminder.key,
+      for (final entry in [..._candidates, ...ahead])
+        if (entry.occurrence == reminder.occurrence) entry.key,
+      ..._marks.keys.where(reminder.ownsAlarmKey),
+    };
+  }
 
   bool _isActive(Reminder reminder) =>
       !_closing &&
@@ -930,7 +940,6 @@ class ReminderService {
     List<Reminder> reminders,
     ReminderMark mark, {
     bool showStrip = true,
-    bool offerUndo = true,
   }) {
     final now = _now();
     try {
@@ -939,10 +948,8 @@ class ReminderService {
           reminder.key: _marks[reminder.key] ?? ReminderMark.shown,
       };
       _saveMarks({for (final key in previous.keys) key: mark}, now);
-      if (offerUndo) {
-        _error = null;
-        _offerUndo(marks: previous, showStrip: showStrip);
-      }
+      _error = null;
+      _offerUndo(marks: previous, showStrip: showStrip);
       _evaluate(now);
     } on Exception catch (error) {
       _error = error;
@@ -1062,13 +1069,19 @@ class ReminderService {
             _abandonWrite(job);
             if (undoRequested) {
               _evaluate(_now(), restore: job.restore);
-            } else {
-              _apply(
-                [job.reminder],
-                ReminderMark.dismissed,
-                offerUndo: ownsUndo,
-              );
+              return;
             }
+            final keys = {...job.keys, ..._occurrenceKeys(job.reminder)};
+            final previous = {for (final key in keys) key: _marks[key]};
+            try {
+              _saveMarks({
+                for (final key in keys) key: ReminderMark.dismissed,
+              }, _now());
+              if (ownsUndo) _offerUndo(marks: previous);
+            } on Exception catch (error) {
+              _error = error;
+            }
+            _evaluate(_now());
             return;
           }
           _committedWrites[job.reminder.occurrence] = ++_writeEpoch;

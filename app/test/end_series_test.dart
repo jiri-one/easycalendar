@@ -208,6 +208,62 @@ void main() {
     },
   );
 
+  for (final (label, raw) in [
+    (
+      'an excluded RDATE',
+      vcalendar(
+        vevent(_uid, [
+          'DTSTART;VALUE=DATE:20261219',
+          'RDATE;VALUE=DATE:20261220',
+          'EXDATE;VALUE=DATE:20261220',
+        ]),
+      ),
+    ),
+    (
+      'a cancelled override',
+      vcalendar([
+        ...vevent(_uid, [
+          'DTSTART;VALUE=DATE:20261219',
+          'RRULE:FREQ=DAILY;COUNT=2',
+        ]),
+        ...vevent(_uid, [
+          'RECURRENCE-ID;VALUE=DATE:20261220',
+          'DTSTART;VALUE=DATE:20261220',
+          'STATUS:CANCELLED',
+        ]),
+      ]),
+    ),
+  ]) {
+    test('the last occurrence with only $label after it is a no-op', () {
+      final event = _events(raw, _december, _afterDecember).single;
+      expect(_resource(event).endAfterOccurrence(_now), isNull);
+    });
+  }
+
+  for (final (start, rule, anchor) in [
+    ('DTSTART:20260328T023000', 'FREQ=DAILY', DateTime.utc(2026, 3, 28, 1, 30)),
+    (
+      'DTSTART;TZID=Europe/Prague:20260329T014000',
+      'FREQ=MINUTELY;INTERVAL=40;COUNT=6',
+      DateTime.utc(2026, 3, 29, 1),
+    ),
+  ]) {
+    test('a cut the spring clock change would misplace is refused: $rule', () {
+      final raw = vcalendar(
+        vevent(_uid, [start, 'RRULE:$rule', 'DURATION:PT10M']),
+      );
+      final event = _events(
+        raw,
+        DateTime.utc(2026, 3, 28),
+        DateTime.utc(2026, 4),
+      ).singleWhere((event) => event.source!.anchor == anchor);
+      expect(
+        () => _resource(event).endAfterOccurrence(_now),
+        throwsA(isA<UnsupportedEventEdit>()),
+      );
+    });
+  }
+
   test('an alarm the day before keeps the occurrence that owns it', () {
     final raw = _allDay('-PT13H');
     final reminders = _reminders(raw);

@@ -341,7 +341,7 @@ class _Series {
   late final _Timing _timing = _parseTiming(_master!, _start!);
   late final _loose = [
     for (final node in [?_master, ..._exceptions])
-      if (!_cancelled(node))
+      if (!hiddenAsCancelled(node))
         if (_date(node, 'DTSTART') ?? _date(node, 'RECURRENCE-ID')
             case final start?)
           (
@@ -413,10 +413,6 @@ class _Series {
       notes: text('DESCRIPTION'),
     );
   });
-
-  bool _cancelled(IcalComponent node) =>
-      node.property('STATUS')?.rawValue.toUpperCase() == 'CANCELLED' &&
-      node.property('X-EASYCALENDAR-KEEP-CANCELLED')?.rawValue != 'TRUE';
 
   IcalDate? _date(IcalComponent node, String name) {
     final property = node.property(name);
@@ -608,7 +604,7 @@ class _Series {
           : standaloneEvents().where((event) => event.source!.anchor == anchor);
       return;
     }
-    if (_cancelled(master)) return;
+    if (hiddenAsCancelled(master)) return;
     final timing = _timing;
     final start = timing.start;
     final duration = timing.duration;
@@ -666,13 +662,13 @@ class _Series {
     for (final MapEntry(key: key, value: (node, date, own))
         in timing.exact.entries) {
       if (anchor != null && anchor != key) continue;
-      if (_cancelled(node) ||
+      if (hiddenAsCancelled(node) ||
           timing.exclusions.contains(key) &&
               node.property('RECURRENCE-ID')?.parameter('RANGE') != null) {
         continue;
       }
       final range = timing.rangeAt(key);
-      if (range != null && _cancelled(range.$2)) continue;
+      if (range != null && hiddenAsCancelled(range.$2)) continue;
       final span = own ?? occurrences[key]?.$2 ?? duration;
       if (_event(anchor == null ? query : null, node, date, span, anchor: key)
           case final event?) {
@@ -685,7 +681,7 @@ class _Series {
         continue;
       }
       final range = timing.rangeAt(key);
-      if (range != null && _cancelled(range.$2)) continue;
+      if (range != null && hiddenAsCancelled(range.$2)) continue;
       final event = range == null
           ? _event(anchor == null ? query : null, master, date, span)
           : _event(
@@ -736,3 +732,7 @@ v:ṽṿ w:ŵẁẃẅẇẉẘ x:ẋẍ y:ýÿŷȳẏẙỳỵỷỹ z:źżž�
 ク:グ ケ:ゲ コ:ゴ サ:ザ シ:ジ ス:ズ セ:ゼ ソ:ゾ タ:ダ チ:ヂ ツ:ヅ テ:デ ト:ド ハ:バパ ヒ:ビピ フ:ブプ ヘ:ベペ
 ホ:ボポ ワ:ヷ ヰ:ヸ ヱ:ヹ ヲ:ヺ ヽ:ヾ 𐗒:𐗉 𐗚:𐗤 𑂙:𑂚 𑂛:𑂜 𑂥:𑂫 𑎄:𑎅 𑒹:𑒻
 ''';
+
+bool hiddenAsCancelled(IcalComponent node) =>
+    node.property('STATUS')?.rawValue.toUpperCase() == 'CANCELLED' &&
+    node.property('X-EASYCALENDAR-KEEP-CANCELLED')?.rawValue != 'TRUE';

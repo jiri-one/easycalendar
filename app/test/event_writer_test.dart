@@ -312,14 +312,23 @@ void main() {
       final raw = _ics(recurring: true);
       final server = await _Server.withCache(raw);
       server.intercept = (request) {
-        if (request.method == 'GET' && server.mutations.length == 1) {
-          server.remote(
-            server.live[_href]!.$1.replaceFirst('Room A', 'Room B'),
-          );
+        if (request.method != 'GET' ||
+            server.mutations.length != 1 ||
+            server.live[_href]!.$2 == '"remote"') {
+          return null;
         }
-        return null;
+        server.remote(server.live[_href]!.$1.replaceFirst('Room A', 'Room B'));
+        return http.Response.bytes(
+          utf8.encode(server.live[_href]!.$1),
+          200,
+          headers: {'etag': '"remote"'},
+        );
       };
       final undo = (await server.writer.endSeriesAfter(_event(raw).source!))!;
+      expect(
+        (await server.writer.cache.snapshot()).resources.single.raw,
+        contains('LOCATION:Room B'),
+      );
       await expectLater(
         server.writer.undoEndSeries(undo),
         throwsA(isA<ResourceConflict>()),

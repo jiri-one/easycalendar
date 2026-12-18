@@ -4,6 +4,7 @@ import 'calendar.dart';
 import 'calendar_time.dart';
 import 'calendar_zones.dart';
 import 'event_edit.dart';
+import 'event_index.dart' show hiddenAsCancelled;
 import 'icalendar.dart';
 import 'medication_metadata.dart';
 import 'invitation.dart' show MeetingInvitation, calendarAddress, eventSequence;
@@ -981,36 +982,65 @@ class EventResource {
       if (!_occurrencePresent) throw const ResourceConflict();
       final next = _nextAnchor();
       if (next == null) return null;
-      final following = EventResource(
-        _resource,
-        EventSource(_resource, master, master, next),
-        local,
-        addresses: addresses,
-      );
-      return following.mutate(null, EditScope.following, now).original ??
+      final raw =
+          EventResource(
+            _resource,
+            EventSource(_resource, master, master, next),
+            local,
+            addresses: addresses,
+          ).mutate(null, EditScope.following, now).original ??
           (throw const UnsupportedEventEdit());
+      final ended = CalendarResource(
+        calendar: _resource.calendar,
+        href: _resource.href,
+        etag: _resource.etag,
+        raw: raw,
+      );
+      final check = EventResource(
+        ended,
+        EventSource(ended, master, master, anchor),
+        local,
+      );
+      // The shared truncation can miss the boundary around a clock gap.
+      if (!check._occurrencePresent || check._nextAnchor() != null) {
+        throw const UnsupportedEventEdit();
+      }
+      return raw;
     } on FormatException {
       throw const UnsupportedEventEdit();
     }
   }
 
   DateTime? _nextAnchor() {
-    final exdates = master.properties('EXDATE');
-    bool excluded(DateTime id) => _zones.lists(exdates, id, local);
-    final start = date.instant()!;
+    final excluded = {
+      for (final property in master.properties('EXDATE'))
+        for (final item in icalDateList(property))
+          ?_zones.date(property, local, item.value).instant(),
+    };
+    final exact = {for (final (id, node) in overrides) id: node};
     DateTime? next;
-    for (final id in [
-      if (!excluded(start)) start,
-      for (final entry in _rdates) entry.$1.instant()!,
-      for (final (id, _) in overrides) id,
-    ]) {
-      if (id.isAfter(anchor) && (next == null || id.isBefore(next))) next = id;
+    var hasFollowing = false;
+    void consider(DateTime id) {
+      if (!id.isAfter(anchor)) return;
+      if (next == null || id.isBefore(next!)) next = id;
+      hasFollowing |= switch (exact[id]) {
+        final node? => !hiddenAsCancelled(node),
+        null => !excluded.contains(id),
+      };
+    }
+
+    final start = date.instant()!;
+    if (!excluded.contains(start)) consider(start);
+    for (final entry in _rdates) {
+      consider(entry.$1.instant()!);
+    }
+    for (final (id, _) in overrides) {
+      consider(id);
     }
     final property = master.property('RRULE');
-    if (property == null) return next;
+    if (property == null) return hasFollowing ? next : null;
     final rule = EventRule.parse(property.rawValue, date);
-    final limit = next ?? DateTime.utc(10000);
-    var hasFollowing = next != null;
+    final limit = hasFollowing ? next! : DateTime.utc(10000);
     final latestOffset = date.allDay
         ? Duration.zero
         : date.zone.zones.fold(Duration.zero, (offset, period) {
@@ -1021,12 +1051,10 @@ class EventResource {
       anchor.add(const Duration(seconds: 1)),
       limit,
     )) {
-      final id = candidate.instant()!;
-      if (next == null || id.isBefore(next)) next = id;
-      hasFollowing |= !excluded(id);
+      consider(candidate.instant()!);
       // Through a clock gap, a later wall time may map to an earlier instant.
       if (hasFollowing &&
-          !candidate.wall.subtract(latestOffset).isBefore(next)) {
+          !candidate.wall.subtract(latestOffset).isBefore(next!)) {
         break;
       }
     }
