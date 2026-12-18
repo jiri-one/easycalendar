@@ -239,6 +239,96 @@ String _ack(String raw, String stamp) => raw.replaceFirst(
 void main() {
   setUpAll(zones.initializeTimeZones);
 
+  test('undoing a series end restores the original resource bytes', () async {
+    final raw = _ics(recurring: true).replaceFirst(
+      'SUMMARY:Before\r\n',
+      'SUMMARY:Vyzvednout léky\r\nX-EXAMPLE:Unchanged\r\n folded\r\n',
+    );
+    final server = await _Server.withCache(raw);
+    final source = _event(raw, DateTime.utc(2026, 12, 3)).source!;
+    final undo = await server.writer.endSeriesAfter(source);
+    expect(undo, isNotNull);
+    final truncated = server.live[_href]!.$1;
+    expect(truncated, contains('RRULE:FREQ=DAILY;COUNT=3'));
+    expect(truncated, contains('X-EXAMPLE:Unchanged\r\n folded\r\n'));
+    expect(
+      (await server.writer.cache.snapshot()).resources.single.raw,
+      truncated,
+    );
+
+    await server.writer.undoEndSeries(undo!);
+    expect(utf8.encode(server.live[_href]!.$1), source.resource.bytes);
+    expect(
+      (await server.writer.cache.snapshot()).resources.single.bytes,
+      source.resource.bytes,
+    );
+    expect(server.mutations, ['PUT $_href', 'PUT $_href']);
+  });
+
+  test('ending at the last occurrence makes no request to write', () async {
+    final raw = _ics(recurring: true);
+    final server = await _Server.withCache(raw);
+    final source = _event(raw, DateTime.utc(2026, 12, 5)).source!;
+    expect(await server.writer.endSeriesAfter(source), isNull);
+    expect(server.mutations, isEmpty);
+    expect(server.live[_href]!.$1, raw);
+  });
+
+  test('ending a series refuses a concurrent schedule change', () async {
+    final raw = _ics(recurring: true);
+    final server = await _Server.withCache(raw);
+    final remote = raw.replaceFirst('COUNT=5', 'COUNT=6');
+    server.remote(remote);
+    await expectLater(
+      server.writer.endSeriesAfter(_event(raw).source!),
+      throwsA(isA<ResourceConflict>()),
+    );
+    expect(server.mutations, isEmpty);
+    expect((await server.writer.cache.snapshot()).resources.single.raw, remote);
+  });
+
+  test('series undo refuses an outside change and caches it', () async {
+    final raw = _ics(recurring: true);
+    final server = await _Server.withCache(raw);
+    final undo = (await server.writer.endSeriesAfter(_event(raw).source!))!;
+    final otherEdit = server.live[_href]!.$1.replaceFirst('Room A', 'Room B');
+    server.remote(otherEdit);
+
+    await expectLater(
+      server.writer.undoEndSeries(undo),
+      throwsA(isA<ResourceConflict>()),
+    );
+    expect(server.mutations, ['PUT $_href']);
+    expect(server.live[_href]!.$1, otherEdit);
+    expect(
+      (await server.writer.cache.snapshot()).resources.single.raw,
+      otherEdit,
+    );
+  });
+
+  test(
+    'series undo uses the PUT validator when readback sees an outside edit',
+    () async {
+      final raw = _ics(recurring: true);
+      final server = await _Server.withCache(raw);
+      server.intercept = (request) {
+        if (request.method == 'GET' && server.mutations.length == 1) {
+          server.remote(
+            server.live[_href]!.$1.replaceFirst('Room A', 'Room B'),
+          );
+        }
+        return null;
+      };
+      final undo = (await server.writer.endSeriesAfter(_event(raw).source!))!;
+      await expectLater(
+        server.writer.undoEndSeries(undo),
+        throwsA(isA<ResourceConflict>()),
+      );
+      expect(server.mutations, ['PUT $_href']);
+      expect(server.live[_href]!.$1, contains('LOCATION:Room B'));
+    },
+  );
+
   test(
     'medication updates keep past occurrences and other plans intact',
     () async {

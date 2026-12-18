@@ -219,6 +219,13 @@ class MedicationDoseUndo {
   final CalendarResource saved;
 }
 
+class RecurringEventUndo {
+  const RecurringEventUndo._(this._before, this._savedEtag);
+
+  final CalendarResource _before;
+  final String _savedEtag;
+}
+
 class EventWriter {
   EventWriter(
     this.cache,
@@ -246,6 +253,75 @@ class EventWriter {
         newCalendarEvent(draft, uid, now(), zone).serialize(),
       ),
     );
+  }
+
+  Future<RecurringEventUndo?> endSeriesAfter(EventSource source) async {
+    final before = source.resource;
+    await _writable(before.calendar);
+    final baseline = EventResource(before, source, zone);
+    final fresh = await _fresh(before);
+    final String? raw;
+    try {
+      final latest = EventResource(fresh, source, zone, addresses: addresses);
+      if (strictEtags && before.etag != fresh.etag ||
+          _changedElsewhere(before, fresh) &&
+              baseline.conflicts(latest, null, EditScope.following)) {
+        throw const ResourceConflict();
+      }
+      raw = latest.endAfterOccurrence(now());
+    } on ResourceConflict {
+      await cache.applyWrite(fresh.calendar, {fresh.href: fresh});
+      rethrow;
+    }
+    if (raw == null) {
+      await cache.applyWrite(fresh.calendar, {fresh.href: fresh});
+      return null;
+    }
+    final etag = await _writeSeries(fresh, encodeIcalendar(raw));
+    return RecurringEventUndo._(fresh, etag);
+  }
+
+  Future<void> undoEndSeries(RecurringEventUndo undo) async {
+    final before = undo._before;
+    await _writable(before.calendar);
+    final fresh = await _fresh(before);
+    if (fresh.etag != undo._savedEtag) {
+      await cache.applyWrite(fresh.calendar, {fresh.href: fresh});
+      throw const ResourceConflict();
+    }
+    await _writeSeries(fresh, before.bytes);
+  }
+
+  Future<String> _writeSeries(CalendarResource fresh, List<int> bytes) async {
+    final calendar = fresh.calendar;
+    final href = fresh.href;
+    final (String?, List<int>) written;
+    try {
+      written = (await _replaceBytes(fresh, bytes))!;
+    } on ResourceConflict {
+      final current = await client.getResourceForWrite(calendar, href);
+      await cache.applyWrite(calendar, {href: current});
+      rethrow;
+    } on Exception catch (error) {
+      if (_uncertain(error)) throw const PartialCalendarWrite();
+      if (error is DavFailure && (error.status == 404 || error.status == 410)) {
+        await _fresh(fresh);
+      }
+      rethrow;
+    }
+    final saved = await _refresh(calendar, href, written: written);
+    if (saved == null) throw const PartialCalendarWrite();
+    final String etag;
+    if (ResourcePrecondition.usableEtag(written.$1)) {
+      etag = written.$1!;
+    } else if (ResourcePrecondition.usableEtag(saved.etag) &&
+        sameDavCalendarContent(saved.bytes, bytes)) {
+      etag = saved.etag;
+    } else {
+      throw const PartialCalendarWrite();
+    }
+    history.record(href, fresh.etag, etag);
+    return etag;
   }
 
   Future<MedicationDoseUndo?> setMedicationDoseTaken(
@@ -281,7 +357,7 @@ class EventWriter {
     for (var attempt = 0; ; attempt++) {
       final CalendarResource fresh;
       try {
-        fresh = await _fresh(source);
+        fresh = await _fresh(source.resource);
       } on EventMissing {
         if (attempt != 0) throw const ResourceConflict();
         rethrow;
@@ -945,17 +1021,15 @@ class EventWriter {
     final baseline = EventResource(source.resource, source, zone);
     final uid = randomCalendarUid();
     final stamp = now();
-    var fresh = await _fresh(source);
+    var fresh = await _fresh(source.resource);
     for (var attempt = 0; attempt < 2; attempt++) {
       ResourcePrecondition.existing(fresh);
       if (strictEtags && fresh.etag != source.resource.etag) {
         throw const ResourceConflict();
       }
       final latest = EventResource(fresh, source, zone, addresses: addresses);
-      // This app's own writes since the source was read are not conflicts.
       if (!overwrite &&
-          fresh.etag != source.resource.etag &&
-          !history.onlyOwnChanges(href, source.resource.etag, fresh.etag) &&
+          _changedElsewhere(source.resource, fresh) &&
           baseline.conflicts(latest, patch, scope)) {
         throw const ResourceConflict();
       }
@@ -996,7 +1070,7 @@ class EventWriter {
       } on ResourceConflict {
         if (strictEtags || attempt > 0) rethrow;
         final previous = fresh;
-        fresh = await _fresh(source);
+        fresh = await _fresh(source.resource);
         if (overwrite &&
             EventResource(previous, source, zone).conflicts(
               EventResource(fresh, source, zone, addresses: addresses),
@@ -1040,9 +1114,13 @@ class EventWriter {
     }
   }
 
-  Future<CalendarResource> _fresh(EventSource source) async {
-    final calendar = source.resource.calendar;
-    final href = source.resource.href;
+  bool _changedElsewhere(CalendarResource before, CalendarResource fresh) =>
+      fresh.etag != before.etag &&
+      !history.onlyOwnChanges(fresh.href, before.etag, fresh.etag);
+
+  Future<CalendarResource> _fresh(CalendarResource resource) async {
+    final calendar = resource.calendar;
+    final href = resource.href;
     final fresh = await client.getResourceForWrite(calendar, href);
     if (fresh == null) {
       await cache.applyWrite(calendar, {href: null});

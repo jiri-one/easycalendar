@@ -967,6 +967,85 @@ class EventResource {
   String get _overrideContents =>
       _futureOverrides.map((node) => node.serialize()).join();
 
+  String? endAfterOccurrence(DateTime now) {
+    final rules = master.properties('RRULE');
+    if (!_recurring ||
+        eventKindOf(master) != EventKind.event ||
+        isMedicationDose(master) ||
+        _doseCancelled ||
+        rules.length > 1 ||
+        root
+            .components('VEVENT')
+            .any(
+              (node) =>
+                  node.property('ORGANIZER') != null ||
+                  node.property('ATTENDEE') != null,
+            )) {
+      throw const UnsupportedEventEdit();
+    }
+    try {
+      _checkRanges();
+      _checkAnchor();
+      if (occurrence == null &&
+          _zones.lists(master.properties('EXDATE'), anchor, local)) {
+        throw const ResourceConflict();
+      }
+      final next = _nextAnchor(rules.singleOrNull);
+      if (next == null) return null;
+      final following = EventResource(
+        _resource,
+        EventSource(_resource, master, master, next),
+        local,
+        addresses: addresses,
+      );
+      return following.mutate(null, EditScope.following, now).original ??
+          (throw const UnsupportedEventEdit());
+    } on FormatException {
+      throw const UnsupportedEventEdit();
+    }
+  }
+
+  DateTime? _nextAnchor(IcalProperty? property) {
+    final start = date.instant()!;
+    final excluded = {
+      for (final property in master.properties('EXDATE'))
+        for (final item in icalDateList(property))
+          _zones.date(property, local, item.value).instant()!,
+    };
+    DateTime? next;
+    for (final id in [
+      if (!excluded.contains(start)) start,
+      for (final entry in _rdates) entry.$1.instant()!,
+      for (final (id, _) in overrides) id,
+    ]) {
+      if (id.isAfter(anchor) && (next == null || id.isBefore(next))) next = id;
+    }
+    if (property == null) return next;
+    final rule = EventRule.parse(property.rawValue, date);
+    final limit = next ?? DateTime.utc(10000);
+    var hasFollowing = next != null;
+    final latestOffset = date.allDay
+        ? Duration.zero
+        : date.zone.zones.fold(Duration.zero, (offset, period) {
+            return period.offset > offset ? period.offset : offset;
+          });
+    for (final candidate in rule.starts(
+      date,
+      anchor.add(const Duration(seconds: 1)),
+      limit,
+    )) {
+      final id = candidate.instant()!;
+      if (next == null || id.isBefore(next)) next = id;
+      hasFollowing |= !excluded.contains(id);
+      // Through a clock gap, a later wall time may map to an earlier instant.
+      if (hasFollowing &&
+          !candidate.wall.subtract(latestOffset).isBefore(next)) {
+        break;
+      }
+    }
+    return hasFollowing ? next : null;
+  }
+
   ({String? original, String? next}) mutate(
     EventPatch? patch,
     EditScope scope,
@@ -1493,12 +1572,17 @@ class EventResource {
     return (original: original, next: _serialize(nextRoot));
   }
 
+  Iterable<(IcalDate, IcalProperty, String)> get _rdates sync* {
+    for (final property in master.properties('RDATE')) {
+      for (final item in icalDateList(property)) {
+        yield (_zones.date(property, local, item.start), property, item.start);
+      }
+    }
+  }
+
   List<(IcalDate, IcalProperty, String)> get _earlierRdates => [
-    for (final property in master.properties('RDATE'))
-      for (final item in icalDateList(property))
-        if (_zones.date(property, local, item.start) case final start
-            when start.instant()!.isBefore(anchor))
-          (start, property, item.start),
+    for (final entry in _rdates)
+      if (entry.$1.instant()!.isBefore(anchor)) entry,
   ]..sort((a, b) => a.$1.instant()!.compareTo(b.$1.instant()!));
 
   IcalComponent _partitionDates(IcalComponent node, {required bool past}) =>
