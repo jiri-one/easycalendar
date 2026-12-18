@@ -27,7 +27,7 @@ import 'window_header.dart';
 String eventWriteError(
   AppLocalizations l,
   Object error, {
-  String? fallback,
+  String? fallbackMessage,
 }) => switch (error) {
   CalendarError.network => l.writeOffline,
   CalendarInputLimit() => l.calendarInputLimit,
@@ -53,11 +53,9 @@ String eventWriteError(
     source.path,
     destination.path,
   ].join('\n'),
-  PartialCalendarWrite() => l.writeNeedsSync,
   CalendarImportStopped(:final completed) => l.importStopped(completed),
   UnsupportedEventEdit() => l.unsupportedEdit,
   ResourceConflict() => l.eventConflict,
-  UnusableResourceEtag() => calendarErrorText(l, CalendarError.unusableEtag),
   TakenDoseAtCutoff() => MedicationText(
     l.localeName,
     l.localeName,
@@ -71,7 +69,7 @@ String eventWriteError(
     l.localeName,
   ).doseProblem(error),
   MedicationProblem() => medicationProblemMessage(l.localeName, error),
-  _ => fallback ?? l.storageError,
+  _ => fallbackMessage ?? l.storageError,
 };
 
 class QuickAdd extends StatefulWidget {

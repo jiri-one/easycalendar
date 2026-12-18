@@ -11,6 +11,8 @@ import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
 import '../core/medication_metadata.dart';
 import '../core/reminders.dart';
+import '../data/account_service.dart';
+import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
 import '../platform/desktop.dart';
 import 'calendar_display.dart';
@@ -375,8 +377,12 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
               MedicationDoseProblem() => eventWriteError(l, error),
               ReminderSeriesWriteError(:final cause) => eventWriteError(
                 l,
-                cause,
-                fallback: l.reminderActionError,
+                switch (cause) {
+                  PartialCalendarWrite() => CalendarError.writeNeedsSync,
+                  UnusableResourceEtag() => CalendarError.unusableEtag,
+                  _ => cause,
+                },
+                fallbackMessage: l.reminderActionError,
               ),
               _ => l.reminderActionError,
             }),
