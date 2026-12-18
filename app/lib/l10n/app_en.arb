@@ -541,6 +541,7 @@
   "reminderUndoShortcut": "Undo the last reminder action",
   "reminderSaving": "Saving…",
   "reminderActionError": "The change could not be saved. Try again.",
+  "reminderConflict": "Another client changed this event. Check it and try again.",
   "reminderUndoAvailable": "Last action",
   "holidayNewYearShort": "New Year",
   "holidayNewYear": "New Year’s Day · Restoration Day",

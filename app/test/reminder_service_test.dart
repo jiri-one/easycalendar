@@ -647,6 +647,47 @@ void main() {
       expect(service.state.value.error, isNull);
     });
 
+    test('undo brings back a later occurrence that the cut hid', () async {
+      var clock = DateTime.utc(2026, 12, 2, 7, 5);
+      final daily = _ordinaryEvent(
+        'daily',
+        'Water the plants',
+        '20261202T080000',
+        properties: ['RRULE:FREQ=DAILY;COUNT=4'],
+      );
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => clock,
+        resources: [daily],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      final earlier = service.state.value.due.single;
+      service.snooze(earlier, const Duration(hours: 25));
+      clock = DateTime.utc(2026, 12, 3, 7, 5);
+      await service.tick();
+      await harness.waitIdle();
+      final later = service.state.value.due.single;
+      expect(later.event.start.day, 3);
+      clock = DateTime.utc(2026, 12, 3, 8, 10);
+      await service.tick();
+      await harness.waitIdle();
+      final before = {earlier.key, later.key};
+      expect(service.state.value.due.map((r) => r.key).toSet(), before);
+
+      service.doneForGood(
+        service.state.value.due.singleWhere((r) => r.key == earlier.key),
+      );
+      await harness.waitIdle();
+      expect(harness.server.live[daily.href]!.$1, contains('COUNT=1'));
+      expect(service.state.value.due, isEmpty);
+
+      service.undo();
+      await harness.waitIdle();
+      expect(harness.server.live[daily.href]!.$1, daily.raw);
+      expect(service.state.value.due.map((r) => r.key).toSet(), before);
+    });
+
     test(
       'undo while queued restores the selection without a second write',
       () async {

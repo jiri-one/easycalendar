@@ -866,12 +866,7 @@ class ReminderService {
       current,
       identity,
       action,
-      endsSeries
-          ? {
-              for (final entry in _due)
-                if (entry.occurrence == current.occurrence) entry.key,
-            }
-          : {current.key},
+      endsSeries ? {for (final entry in _due) entry.key} : {current.key},
       endsSeries ? _occurrenceKeys(current) : const {},
     );
     _inFlightWrites[current.occurrence] = job;

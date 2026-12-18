@@ -287,6 +287,48 @@ void main() {
     expect((await server.writer.cache.snapshot()).resources.single.raw, remote);
   });
 
+  test('ending a series keeps an unrelated outside edit', () async {
+    final raw = _ics(recurring: true);
+    for (final day in [1, 3]) {
+      final server = await _Server.withCache(raw);
+      server.remote(
+        _ack(raw.replaceFirst('Room A', 'Room B'), '20261201T093000Z'),
+      );
+      final source = _event(raw, DateTime.utc(2026, 12, day)).source!;
+      expect(await server.writer.endSeriesAfter(source), isNotNull);
+      final written = server.live[_href]!.$1;
+      expect(written, contains('RRULE:FREQ=DAILY;COUNT=$day'));
+      expect(written, contains('LOCATION:Room B'));
+      expect(written, contains('X-MOZ-LASTACK:20261201T093000Z'));
+    }
+  });
+
+  test('ending a series refuses an outside edit of a deleted day', () async {
+    final raw = _ics(recurring: true);
+    final server = await _Server.withCache(raw);
+    server.remote(
+      raw.replaceFirst(
+        'END:VCALENDAR',
+        [
+          'BEGIN:VEVENT',
+          'UID:test-meeting',
+          'DTSTAMP:20261101T100000Z',
+          'RECURRENCE-ID:20261202T100000Z',
+          'DTSTART:20261202T120000Z',
+          'DURATION:PT1H',
+          'SUMMARY:Moved',
+          'END:VEVENT',
+          'END:VCALENDAR',
+        ].join('\r\n'),
+      ),
+    );
+    await expectLater(
+      server.writer.endSeriesAfter(_event(raw).source!),
+      throwsA(isA<ResourceConflict>()),
+    );
+    expect(server.mutations, isEmpty);
+  });
+
   test('series undo refuses an outside change and caches it', () async {
     final raw = _ics(recurring: true);
     final server = await _Server.withCache(raw);
@@ -304,6 +346,27 @@ void main() {
       (await server.writer.cache.snapshot()).resources.single.raw,
       otherEdit,
     );
+  });
+
+  test('series undo accepts a restore whose reply was lost', () async {
+    final raw = _ics(recurring: true);
+    final server = await _Server.withCache(raw);
+    final undo = (await server.writer.endSeriesAfter(_event(raw).source!))!;
+    server.intercept = (request) {
+      if (request.method != 'PUT') return null;
+      server.remote(request.body);
+      throw http.ClientException('connection reset');
+    };
+    await expectLater(
+      server.writer.undoEndSeries(undo),
+      throwsA(isA<PartialCalendarWrite>()),
+    );
+    server.intercept = null;
+
+    await server.writer.undoEndSeries(undo);
+    expect(server.mutations, ['PUT $_href']);
+    expect(server.live[_href]!.$1, raw);
+    expect((await server.writer.cache.snapshot()).resources.single.raw, raw);
   });
 
   test(

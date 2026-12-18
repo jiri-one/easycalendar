@@ -371,6 +371,8 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Text(switch (error) {
               MedicationDoseProblem() => eventWriteError(l, error),
+              ReminderSeriesWriteError(cause: ResourceConflict()) =>
+                l.reminderConflict,
               ReminderSeriesWriteError(:final cause) => eventWriteError(
                 l,
                 cause,
@@ -542,7 +544,20 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
                             event.logicalKey != LogicalKeyboardKey.tab
                         ? KeyEventResult.handled
                         : KeyEventResult.ignored,
-                    child: _content(context),
+                    // Enter on a focused button presses it, not the primary action.
+                    child: Shortcuts(
+                      shortcuts: const {
+                        SingleActivator(
+                          LogicalKeyboardKey.enter,
+                          includeRepeats: false,
+                        ): ActivateIntent(),
+                        SingleActivator(
+                          LogicalKeyboardKey.numpadEnter,
+                          includeRepeats: false,
+                        ): ActivateIntent(),
+                      },
+                      child: _content(context),
+                    ),
                   ),
                 ),
               ),

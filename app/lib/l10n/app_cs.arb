@@ -393,6 +393,7 @@
   "reminderUndoShortcut": "Vrátit poslední akci připomínky",
   "reminderSaving": "Ukládání…",
   "reminderActionError": "Změnu se nepodařilo uložit. Zkuste to znovu.",
+  "reminderConflict": "Událost mezitím změnil jiný klient. Zkontrolujte ji a zkuste to znovu.",
   "reminderUndoAvailable": "Poslední akce",
   "holidayNewYearShort": "Nový rok",
   "holidayNewYear": "Nový rok · Den obnovy samostatného českého státu",

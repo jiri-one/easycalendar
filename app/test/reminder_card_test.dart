@@ -333,9 +333,34 @@ void main() {
     },
   );
 
+  testWidgets('Enter presses the focused card button', (tester) async {
+    final recurring = _event(title: 'Recurring', recurring: true);
+    final card = _Card(due: [recurring]);
+    await card.paint(tester);
+    await _nativeFocus(tester, card, true);
+    final button = find.byKey(const Key('reminder-done-for-good'));
+    for (final key in [
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+    ]) {
+      Focus.of(
+        tester.element(
+          find.descendant(of: button, matching: find.byType(Text)),
+        ),
+      ).requestFocus();
+      await tester.pump();
+      await _press(tester, key);
+    }
+    expect(card.ended, [recurring, recurring]);
+    expect(card.primary, isEmpty);
+  });
+
   for (final (error, message) in [
     (const EventMissing(), 'Another client removed this event.'),
-    (const ResourceConflict(), 'Another client changed this event'),
+    (
+      const ResourceConflict(),
+      'Another client changed this event. Check it and try again.',
+    ),
     (
       const UnsupportedEventEdit(),
       'EasyCalendar cannot safely apply this change to this event.',

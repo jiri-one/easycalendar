@@ -262,13 +262,14 @@ class EventWriter {
     final fresh = await _fresh(before);
     final String? raw;
     try {
-      final latest = EventResource(fresh, source, zone, addresses: addresses);
-      if (strictEtags && before.etag != fresh.etag ||
-          _changedElsewhere(before, fresh) &&
-              baseline.conflicts(latest, null, EditScope.following)) {
+      if (strictEtags && before.etag != fresh.etag) {
         throw const ResourceConflict();
       }
-      raw = latest.endAfterOccurrence(now());
+      raw = EventResource(fresh, source, zone, addresses: addresses)
+          .endAfterOccurrence(
+            now(),
+            baseline: _changedElsewhere(before, fresh) ? baseline : null,
+          );
     } on ResourceConflict {
       await cache.applyWrite(fresh.calendar, {fresh.href: fresh});
       rethrow;
@@ -287,6 +288,8 @@ class EventWriter {
     final fresh = await _fresh(before);
     if (fresh.etag != undo._savedEtag) {
       await cache.applyWrite(fresh.calendar, {fresh.href: fresh});
+      // An earlier undo can land although its reply was lost.
+      if (sameDavCalendarContent(fresh.bytes, before.bytes)) return;
       throw const ResourceConflict();
     }
     await _writeSeries(fresh, before.bytes);

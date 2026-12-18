@@ -961,7 +961,7 @@ class EventResource {
   String get _overrideContents =>
       _futureOverrides.map((node) => node.serialize()).join();
 
-  String? endAfterOccurrence(DateTime now) {
+  String? endAfterOccurrence(DateTime now, {EventResource? baseline}) {
     final rules = master.properties('RRULE');
     if (!_recurring ||
         eventKindOf(master) != EventKind.event ||
@@ -982,13 +982,13 @@ class EventResource {
       if (!_occurrencePresent) throw const ResourceConflict();
       final next = _nextAnchor();
       if (next == null) return null;
+      final following = _at(next);
+      if (baseline != null &&
+          baseline._at(next).conflicts(following, null, EditScope.following)) {
+        throw const ResourceConflict();
+      }
       final raw =
-          EventResource(
-            _resource,
-            EventSource(_resource, master, master, next),
-            local,
-            addresses: addresses,
-          ).mutate(null, EditScope.following, now).original ??
+          following.mutate(null, EditScope.following, now).original ??
           (throw const UnsupportedEventEdit());
       final ended = CalendarResource(
         calendar: _resource.calendar,
@@ -1010,6 +1010,13 @@ class EventResource {
       throw const UnsupportedEventEdit();
     }
   }
+
+  EventResource _at(DateTime anchor) => EventResource(
+    _resource,
+    EventSource(_resource, master, master, anchor),
+    local,
+    addresses: addresses,
+  );
 
   DateTime? _nextAnchor() {
     final excluded = {
