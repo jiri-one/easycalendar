@@ -513,7 +513,7 @@ class EventResource {
           .toUpperCase() ==
       'CANCELLED';
 
-  bool get _dosePresent =>
+  bool get _occurrencePresent =>
       occurrence != null ||
       _produces(master, anchor) &&
           !_zones.lists(master.properties('EXDATE'), anchor, local);
@@ -526,7 +526,7 @@ class EventResource {
     if (_recurring != latest._recurring ||
         _properties(master, _doseSchedule) !=
             latest._properties(latest.master, _doseSchedule) ||
-        _dosePresent != latest._dosePresent ||
+        _occurrencePresent != latest._occurrencePresent ||
         _doseCancelled != latest._doseCancelled ||
         _doseStart(_doseTarget, anchor) !=
             latest._doseStart(latest._doseTarget, anchor) ||
@@ -576,11 +576,7 @@ class EventResource {
       throw MedicationDoseProblem.notDose;
     }
     _checkRanges();
-    _checkAnchor();
-    if (occurrence == null &&
-        _zones.lists(master.properties('EXDATE'), anchor, local)) {
-      throw const ResourceConflict();
-    }
+    if (!_occurrencePresent) throw const ResourceConflict();
     if (taken && _afterToday(_doseStart(_doseTarget, anchor), now, plan.zone)) {
       throw MedicationDoseProblem.futureDay;
     }
@@ -771,11 +767,8 @@ class EventResource {
           rule.rawValue,
           date,
         ).starts(date, anchor, DateTime.utc(10000)).firstOrNull?.instant(),
-      for (final property in master.properties('RDATE'))
-        for (final item in icalDateList(property))
-          if (_zones.date(property, local, item.start).instant() case final at?
-              when !at.isBefore(anchor))
-            at,
+      for (final (rdate, _, _) in _rdates)
+        if (rdate.instant() case final at? when !at.isBefore(anchor)) at,
       for (final (id, _) in overrides)
         if (!id.isBefore(anchor)) id,
     ]..sort();
@@ -985,12 +978,8 @@ class EventResource {
     }
     try {
       _checkRanges();
-      _checkAnchor();
-      if (occurrence == null &&
-          _zones.lists(master.properties('EXDATE'), anchor, local)) {
-        throw const ResourceConflict();
-      }
-      final next = _nextAnchor(rules.singleOrNull);
+      if (!_occurrencePresent) throw const ResourceConflict();
+      final next = _nextAnchor();
       if (next == null) return null;
       final following = EventResource(
         _resource,
@@ -1005,21 +994,19 @@ class EventResource {
     }
   }
 
-  DateTime? _nextAnchor(IcalProperty? property) {
+  DateTime? _nextAnchor() {
+    final exdates = master.properties('EXDATE');
+    bool excluded(DateTime id) => _zones.lists(exdates, id, local);
     final start = date.instant()!;
-    final excluded = {
-      for (final property in master.properties('EXDATE'))
-        for (final item in icalDateList(property))
-          _zones.date(property, local, item.value).instant()!,
-    };
     DateTime? next;
     for (final id in [
-      if (!excluded.contains(start)) start,
+      if (!excluded(start)) start,
       for (final entry in _rdates) entry.$1.instant()!,
       for (final (id, _) in overrides) id,
     ]) {
       if (id.isAfter(anchor) && (next == null || id.isBefore(next))) next = id;
     }
+    final property = master.property('RRULE');
     if (property == null) return next;
     final rule = EventRule.parse(property.rawValue, date);
     final limit = next ?? DateTime.utc(10000);
@@ -1036,7 +1023,7 @@ class EventResource {
     )) {
       final id = candidate.instant()!;
       if (next == null || id.isBefore(next)) next = id;
-      hasFollowing |= !excluded.contains(id);
+      hasFollowing |= !excluded(id);
       // Through a clock gap, a later wall time may map to an earlier instant.
       if (hasFollowing &&
           !candidate.wall.subtract(latestOffset).isBefore(next)) {

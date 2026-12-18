@@ -39,10 +39,7 @@ void main() {
       final calendar = testCalendar('personal', base: base);
       final uid = randomCalendarUid();
       final href = calendar.resolve('$uid.ics');
-      addTearDown(() async {
-        final stored = await dav.getResourceForWrite(calendar, href);
-        if (stored != null) await dav.deleteResource(stored);
-      });
+      addTearDown(() => removeEvent(dav, calendar, uid));
       await putNewEvent(
         httpClient,
         href,

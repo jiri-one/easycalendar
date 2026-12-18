@@ -11,8 +11,6 @@ import '../core/calendar_preferences.dart';
 import '../core/calendar_time.dart';
 import '../core/medication_metadata.dart';
 import '../core/reminders.dart';
-import '../data/account_service.dart';
-import '../data/event_writer.dart';
 import '../l10n/app_localizations.dart';
 import '../platform/desktop.dart';
 import 'calendar_display.dart';
@@ -201,11 +199,9 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
     if (_current case final reminder?) action(reminder);
   }
 
-  void _doneForGood() {
-    if (_current case final reminder? when reminder.canEndSeries) {
-      widget.app.onDoneForGood(reminder);
-    }
-  }
+  void _doneForGood() => _act((reminder) {
+    if (reminder.canEndSeries) widget.app.onDoneForGood(reminder);
+  });
 
   void _key(VoidCallback action) {
     if (state.focused && _visible) action();
@@ -377,11 +373,7 @@ class _ReminderSurfaceState extends State<_ReminderSurface> {
               MedicationDoseProblem() => eventWriteError(l, error),
               ReminderSeriesWriteError(:final cause) => eventWriteError(
                 l,
-                switch (cause) {
-                  PartialCalendarWrite() => CalendarError.writeNeedsSync,
-                  UnusableResourceEtag() => CalendarError.unusableEtag,
-                  _ => cause,
-                },
+                cause,
                 fallbackMessage: l.reminderActionError,
               ),
               _ => l.reminderActionError,

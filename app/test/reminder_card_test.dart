@@ -345,7 +345,7 @@ void main() {
       'The server is unavailable. Changes need a connection.',
     ),
     (
-      const PartialCalendarWrite(),
+      CalendarError.writeNeedsSync,
       'The server may have saved part or all of the change. Sync to check the result.',
     ),
     (StateError('fixture'), 'The change could not be saved. Try again.'),

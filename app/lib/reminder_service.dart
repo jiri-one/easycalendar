@@ -188,16 +188,15 @@ class _PendingWrite {
     this.reminder,
     this.identity,
     this.action,
-    this.visible,
+    this.restore,
     this.keys,
   );
 
   final Reminder reminder;
   final String identity;
   final _WriteAction action;
-  final List<Reminder> visible;
+  final Set<String> restore;
   final Set<String> keys;
-  late final restore = visible.map((reminder) => reminder.key).toSet();
   _WriteStatus status = _WriteStatus.queued;
   _UndoWrite? undoWrite;
   Map<String, ReminderMark?> dismissedMarks = const {};
@@ -304,7 +303,6 @@ class ReminderService {
   final _committedWrites = <String, int>{};
   final _activeJobs = <_PendingWrite>{};
   final _pendingRestore = <String>{};
-  final _failedSeriesReminders = <String, Reminder>{};
   bool _savingDismissed = false;
   bool _deferredReload = false;
   bool _reloadRequested = false;
@@ -529,7 +527,6 @@ class ReminderService {
     _inFlightWrites.clear();
     _committedWrites.clear();
     _pendingRestore.clear();
-    _failedSeriesReminders.clear();
     _savingDismissed = false;
     _deferredReload = false;
     _expandedAt = null;
@@ -611,18 +608,8 @@ class ReminderService {
 
   void _evaluate(DateTime now, {Set<String> restore = const {}}) {
     if (_snapshot == null || _closing) return;
-    final recent = now.subtract(reminderCatchUp);
-    _failedSeriesReminders.removeWhere((key, reminder) {
-      return (_marks[key]?.until ?? reminder.trigger).isBefore(recent);
-    });
-    final candidates = _failedSeriesReminders.isEmpty
-        ? _candidates
-        : {
-            ..._failedSeriesReminders,
-            for (final reminder in _candidates) reminder.key: reminder,
-          }.values.toList();
     final next = dueReminders(
-      _activeCandidates(candidates),
+      _activeCandidates(_candidates),
       _marks,
       zone: _zone,
       now: now,
@@ -880,10 +867,11 @@ class ReminderService {
       identity,
       action,
       endsSeries
-          ? _due
-                .where((entry) => entry.occurrence == current.occurrence)
-                .toList()
-          : [current],
+          ? {
+              for (final entry in _due)
+                if (entry.occurrence == current.occurrence) entry.key,
+            }
+          : {current.key},
       endsSeries ? _occurrenceKeys(current) : const {},
     );
     _inFlightWrites[current.occurrence] = job;
@@ -1101,9 +1089,7 @@ class ReminderService {
             });
           }
           if (job.status == _WriteStatus.undoing) {
-            final current = endsSeries
-                ? await _writeProfile(job)
-                : (profile, account);
+            final current = await _writeProfile(job);
             if (current == null) {
               _abandonWrite(job);
               sync();
@@ -1135,7 +1121,7 @@ class ReminderService {
               (!undoRequested || uncertain || cacheUpdated)) {
             sync();
           }
-          if (cacheUpdated && job.action == _WriteAction.takeDose) {
+          if (cacheUpdated) {
             final epoch = ++_writeEpoch;
             _committedWrites[job.reminder.occurrence] = epoch;
             try {
@@ -1145,8 +1131,7 @@ class ReminderService {
                 _committedWrites.remove(job.reminder.occurrence);
               }
               if (!undoRequested) {
-                _error = error;
-                _savingDismissed = false;
+                _showWriteError(job, error);
               } else {
                 _error ??= reloadError;
               }
@@ -1157,19 +1142,10 @@ class ReminderService {
                 _due.any(
                   (entry) => entry.occurrence == job.reminder.occurrence,
                 )) {
-              _error = error;
-              _savingDismissed = false;
-            }
-          } else {
-            if (!undoRequested || uncertain) {
-              if (job.action == _WriteAction.endSeries) {
-                for (final reminder in job.visible) {
-                  _failedSeriesReminders[reminder.key] = reminder;
-                }
-              }
               _showWriteError(job, error);
             }
-            if (cacheUpdated) _deferredReload = true;
+          } else {
+            if (!undoRequested || uncertain) _showWriteError(job, error);
             _evaluate(_now(), restore: job.restore);
           }
         }
@@ -1255,13 +1231,14 @@ class ReminderService {
   }
 
   void _showWriteError(_PendingWrite job, Object error) {
-    _error = job.action == _WriteAction.takeDose
-        ? error
-        : ReminderSeriesWriteError(switch (error) {
-            http.ClientException() ||
-            TimeoutException() => CalendarError.network,
-            _ => error,
-          });
+    _error = switch (job.action) {
+      _WriteAction.takeDose => error,
+      _WriteAction.endSeries => ReminderSeriesWriteError(
+        error is PartialCalendarWrite
+            ? CalendarError.writeNeedsSync
+            : calendarFailure(error),
+      ),
+    };
     _savingDismissed = false;
   }
 

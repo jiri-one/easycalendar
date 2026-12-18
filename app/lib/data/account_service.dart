@@ -29,6 +29,23 @@ enum CalendarError {
   writeNeedsSync,
 }
 
+Object calendarFailure(Object error) => switch (error) {
+  DavFailure(status: 401 || 403) => CalendarError.authentication,
+  DavFailure(:final problem) => switch (problem) {
+    DavProblem.readOnly => CalendarError.authentication,
+    DavProblem.origin => CalendarError.origin,
+    DavProblem.unverified => CalendarError.writeNeedsSync,
+    DavProblem.homeRequired => CalendarError.calendarHomeRequired,
+    DavProblem.discovery => CalendarError.noCalendars,
+    null => CalendarError.protocol,
+  },
+  CalendarInputLimit() => CalendarError.inputLimit,
+  UnusableResourceEtag() => CalendarError.unusableEtag,
+  http.ClientException() || TimeoutException() => CalendarError.network,
+  FormatException() => CalendarError.protocol,
+  _ => error,
+};
+
 class CalendarService {
   CalendarService(this.cache, this.passwords, this.httpClient);
 
@@ -173,28 +190,10 @@ class CalendarService {
   Future<T> _network<T>(Future<T> Function() operation) async {
     try {
       return await operation();
-    } on DavFailure catch (error) {
-      if (error.status == 401 || error.status == 403) {
-        throw CalendarError.authentication;
-      }
-      throw switch (error.problem) {
-        DavProblem.readOnly => CalendarError.authentication,
-        DavProblem.origin => CalendarError.origin,
-        DavProblem.unverified => CalendarError.writeNeedsSync,
-        DavProblem.homeRequired => CalendarError.calendarHomeRequired,
-        DavProblem.discovery => CalendarError.noCalendars,
-        null => CalendarError.protocol,
-      };
-    } on CalendarInputLimit {
-      throw CalendarError.inputLimit;
-    } on UnusableResourceEtag {
-      throw CalendarError.unusableEtag;
-    } on http.ClientException {
-      throw CalendarError.network;
-    } on TimeoutException {
-      throw CalendarError.network;
-    } on FormatException {
-      throw CalendarError.protocol;
+    } catch (error) {
+      final failure = calendarFailure(error);
+      if (identical(failure, error)) rethrow;
+      throw failure;
     }
   }
 }

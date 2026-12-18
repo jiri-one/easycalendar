@@ -11,7 +11,6 @@ import 'package:easycalendar/core/reminder_history.dart';
 import 'package:easycalendar/core/reminders.dart';
 import 'package:easycalendar/data/account_service.dart';
 import 'package:easycalendar/data/caldav.dart';
-import 'package:easycalendar/data/event_writer.dart';
 import 'package:easycalendar/data/reminder_calendar.dart';
 import 'package:easycalendar/data/reminder_store.dart';
 import 'package:easycalendar/reminder_service.dart';
@@ -502,22 +501,50 @@ void main() {
       expect(service.state.value.due.map((r) => r.key), due.map((r) => r.key));
     });
 
-    for (final name in [
-      'conflict',
-      'missing',
-      'unsupported',
-      'offline',
-      'uncertain',
-    ]) {
+    for (final (name, resource, arrange, cause)
+        in <(String, CalendarResource, void Function(_DavServer), Matcher)>[
+          (
+            'conflict',
+            series,
+            (server) => server.setRemote(
+              series.href,
+              series.raw.replaceFirst('COUNT=4', 'COUNT=5'),
+              '"outside"',
+            ),
+            isA<ResourceConflict>(),
+          ),
+          (
+            'unsupported',
+            _ordinaryEvent(
+              'multi',
+              'Multiple rules',
+              '20261203T080000',
+              properties: ['RRULE:FREQ=DAILY;COUNT=4', 'RRULE:FREQ=WEEKLY'],
+            ),
+            (_) {},
+            isA<UnsupportedEventEdit>(),
+          ),
+          (
+            'offline',
+            series,
+            (server) => server.intercept = (request) async {
+              if (request.method == 'GET') {
+                throw http.ClientException('offline');
+              }
+              return null;
+            },
+            equals(CalendarError.network),
+          ),
+          (
+            'uncertain',
+            series,
+            (server) =>
+                server.intercept = (request) async =>
+                    request.method == 'PUT' ? http.Response('', 503) : null,
+            equals(CalendarError.writeNeedsSync),
+          ),
+        ]) {
       test('$name restores the reminder and reports the failure', () async {
-        final resource = name == 'unsupported'
-            ? _ordinaryEvent(
-                'multi',
-                'Multiple rules',
-                '20261203T080000',
-                properties: ['RRULE:FREQ=DAILY;COUNT=4', 'RRULE:FREQ=WEEKLY'],
-              )
-            : series;
         final harness = await _Harness.start(
           zone: prague,
           now: () => now,
@@ -526,33 +553,7 @@ void main() {
         addTearDown(harness.dispose);
         final service = harness.service;
         final before = service.state.value.due.map((r) => r.key).toList();
-        switch (name) {
-          case 'conflict':
-            harness.server.setRemote(
-              resource.href,
-              resource.raw.replaceFirst('COUNT=4', 'COUNT=5'),
-              '"outside"',
-            );
-          case 'missing':
-            harness.server.live.remove(resource.href);
-          case 'offline':
-            harness.server.intercept = (request) async {
-              if (request.method == 'GET') {
-                throw http.ClientException('offline');
-              }
-              return null;
-            };
-          case 'uncertain':
-            harness.server.intercept = (request) async =>
-                request.method == 'PUT' ? http.Response('', 503) : null;
-        }
-        final expected = switch (name) {
-          'conflict' => isA<ResourceConflict>(),
-          'missing' => isA<EventMissing>(),
-          'unsupported' => isA<UnsupportedEventEdit>(),
-          'offline' => equals(CalendarError.network),
-          _ => isA<PartialCalendarWrite>(),
-        };
+        arrange(harness.server);
 
         service.doneForGood(service.state.value.due.first);
         await harness.waitIdle();
@@ -564,12 +565,30 @@ void main() {
           isA<ReminderSeriesWriteError>().having(
             (e) => e.cause,
             'cause',
-            expected,
+            cause,
           ),
         );
         expect(harness.windowNotifies, name == 'uncertain' ? 1 : 0);
       });
     }
+
+    test('an event deleted elsewhere closes its reminder quietly', () async {
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [series],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      harness.server.live.remove(series.href);
+
+      service.doneForGood(service.state.value.due.first);
+      await harness.waitIdle();
+      expect(harness.server.puts, isEmpty);
+      expect(service.state.value.canUndo, isFalse);
+      expect(service.state.value.due, isEmpty);
+      expect(service.state.value.error, isNull);
+    });
 
     test(
       'undo while queued restores the selection without a second write',
