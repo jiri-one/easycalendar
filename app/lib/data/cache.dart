@@ -10,12 +10,10 @@ class CalendarCache {
   CalendarCache._(this._db);
 
   static Future<CalendarCache> openReadOnly(String path) async {
-    sqfliteFfiInit();
-    final db = await databaseFactoryFfi.openDatabase(
-      path,
-      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-    );
-    return _withBusyTimeout(db);
+    final cache = await openLocalSettings(path);
+    // SQLite cannot roll back an interrupted write in a file opened read-only.
+    await cache._db.execute('PRAGMA query_only = ON');
+    return cache;
   }
 
   static Future<CalendarCache> openLocalSettings(String path) async {

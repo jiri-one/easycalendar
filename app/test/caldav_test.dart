@@ -891,6 +891,44 @@ ${_token('opaque &amp; token')}''');
     },
   );
 
+  test(
+    'a reader finds the last complete state after the app was killed',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('killed-cache-');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/cache.sqlite';
+      final cache = await CalendarCache.open(path);
+      await cache.setPreferences({'language': 'en'});
+      await cache.close();
+      final app = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      addTearDown(app.close);
+      // With a tiny cache SQLite changes the file before the commit.
+      await app.rawQuery('PRAGMA cache_size = 1');
+      await app.execute('BEGIN');
+      await app.update('preference', {'value': 'cs'});
+      await app.execute(
+        'CREATE TABLE filler AS WITH RECURSIVE n(i) AS '
+        '(SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) '
+        'SELECT randomblob(500) FROM n',
+      );
+      final killed = '${directory.path}/killed.sqlite';
+      for (final suffix in ['', '-journal']) {
+        await File('$path$suffix').copy('$killed$suffix');
+      }
+
+      final reader = await CalendarCache.openReadOnly(killed);
+      addTearDown(reader.close);
+      expect(await reader.preferences(), {'language': 'en'});
+      await expectLater(
+        reader.setPreferences({'language': 'cs'}),
+        throwsA(isA<DatabaseException>()),
+      );
+    },
+  );
+
   test('reopens the offline cache with raw resources, sync state and visibility', () async {
     final scratch = await Directory('../.ai/test-cache')
         .create(recursive: true);
