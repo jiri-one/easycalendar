@@ -569,9 +569,6 @@ static void my_application_startup(GApplication* application) {
 static void my_application_shutdown(GApplication* application) {
   auto* self = MY_APPLICATION(application);
   if (self->reminders) {
-    while (GList* windows = gtk_application_get_windows(GTK_APPLICATION(self))) {
-      gtk_widget_destroy(GTK_WIDGET(windows->data));
-    }
     auto* connection = g_application_get_dbus_connection(application);
     if (self->restart && connection != nullptr &&
         !g_dbus_connection_is_closed(connection)) {
