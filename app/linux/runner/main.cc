@@ -51,13 +51,11 @@ int main(int argc, char** argv) {
   close_release_leases(true);
   g_autoptr(MyApplication) app = my_application_new(reminders);
   const int result = g_application_run(G_APPLICATION(app), count, argv);
-  const bool restart = my_application_restart_requested(app);
+  // EGL driver teardown can race Flutter's threads.
+  if (!my_application_restart_requested(app)) _exit(result);
+
   g_clear_object(&app);
   close_release_leases(false);
-  if (!reminders) return result;
-  // EGL driver teardown can race Flutter's threads during an early quit.
-  if (!restart) _exit(result);
-
   g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
   const gchar* launcher = g_getenv("EASYCALENDAR_LAUNCHER");
   if (launcher == nullptr || *launcher == '\0') launcher = executable;
