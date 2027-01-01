@@ -605,6 +605,60 @@ Future<T?> showInstantDialog<T>(
   pageBuilder: (context, _, _) => builder(context),
 );
 
+class PasswordField extends StatefulWidget {
+  const PasswordField({
+    super.key,
+    required this.controller,
+    required this.enabled,
+    required this.decoration,
+    this.autofillHints,
+    this.validator,
+    this.onFieldSubmitted,
+  });
+
+  final TextEditingController controller;
+  final bool enabled;
+  final InputDecoration decoration;
+  final Iterable<String>? autofillHints;
+  final FormFieldValidator<String>? validator;
+  final ValueChanged<String>? onFieldSubmitted;
+
+  @override
+  State<PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<PasswordField> {
+  bool _visible = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return TextFormField(
+      controller: widget.controller,
+      enabled: widget.enabled,
+      autofillHints: widget.autofillHints,
+      obscureText: !_visible,
+      enableSuggestions: false,
+      autocorrect: false,
+      validator: widget.validator,
+      onFieldSubmitted: widget.onFieldSubmitted,
+      decoration: widget.decoration.copyWith(
+        suffixIcon: IconButton(
+          tooltip: _visible ? l.hidePassword : l.showPassword,
+          onPressed: widget.enabled
+              ? () => setState(() => _visible = !_visible)
+              : null,
+          icon: Icon(
+            _visible
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class CloseDialogButton extends StatelessWidget {
   const CloseDialogButton({super.key, this.visualDensity, this.enabled = true});
 

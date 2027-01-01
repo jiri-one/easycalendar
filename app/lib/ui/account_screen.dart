@@ -153,14 +153,11 @@ class _AccountScreenState extends State<AccountScreen> with BusyAction {
                         },
                       ),
                       const SizedBox(height: 14),
-                      TextFormField(
+                      PasswordField(
                         controller: _password,
                         enabled: !busy,
                         decoration: InputDecoration(labelText: l.password),
                         autofillHints: const [AutofillHints.password],
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
                         onFieldSubmitted: (_) => _submit(),
                         validator: (value) => value == null || value.isEmpty
                             ? l.passwordRequired

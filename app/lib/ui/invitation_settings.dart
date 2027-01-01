@@ -157,12 +157,9 @@ class _InvitationSettingsState extends State<InvitationSettings> {
             ),
             field('smtpUser', l.username),
             const SizedBox(height: 14),
-            TextFormField(
+            PasswordField(
               enabled: !_saving,
               controller: _password,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
               decoration: InputDecoration(
                 labelText: l.password,
                 helperText: l.smtpPasswordHelp,

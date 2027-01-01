@@ -103,6 +103,8 @@
   "url": "Server URL",
   "username": "Username",
   "password": "Password",
+  "showPassword": "Show password",
+  "hidePassword": "Hide password",
   "passwordRequired": "Enter a password",
   "usernameRequired": "Enter a username without a colon",
   "urlRequired": "Enter an HTTPS address or a local HTTP address",

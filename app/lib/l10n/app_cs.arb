@@ -103,6 +103,8 @@
   "url": "URL serveru",
   "username": "Uživatelské jméno",
   "password": "Heslo",
+  "showPassword": "Zobrazit heslo",
+  "hidePassword": "Skrýt heslo",
   "passwordRequired": "Zadejte heslo",
   "usernameRequired": "Zadejte uživatelské jméno bez dvojtečky",
   "urlRequired": "Zadejte adresu HTTPS nebo místní adresu HTTP",
