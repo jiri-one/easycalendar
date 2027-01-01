@@ -323,6 +323,7 @@ class ReminderService {
   final _syncRetries = <Timer>[];
   bool _refreshRequested = false;
   bool _refreshing = false;
+  bool _syncWorked = false;
   bool _restartRequested = false;
   bool _quitRequested = false;
   bool _closing = false;
@@ -450,8 +451,10 @@ class ReminderService {
     _publish();
     if (_closing) return;
     var changed = true;
+    _syncWorked = false;
     try {
       changed = await _calendar.sync(account);
+      _syncWorked = true;
       _cancelSyncRetries();
     } on Exception {
       // Sync may have applied changes to other collections before one failed.
@@ -575,7 +578,13 @@ class ReminderService {
       final changedZone = zone.name != _zone.name;
       _zone = zone;
       if (jumped && startTimers) _armSyncRetries();
-      if (jumped || _profile?.account == null) sync();
+      // Another device may record a due dose, but retrying a dead server would
+      // hold up one recorded here.
+      final checkDoses =
+          _syncWorked &&
+          !_refreshing &&
+          _due.any((reminder) => reminder.isDose);
+      if (jumped || _profile?.account == null || checkDoses) sync();
       final expandedAt = _expandedAt;
       if (jumped ||
           changedZone ||

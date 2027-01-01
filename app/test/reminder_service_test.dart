@@ -1535,4 +1535,112 @@ void main() {
       );
     },
   );
+
+  test(
+    'a dose recorded on another device leaves the card at the next tick',
+    () async {
+      final now = DateTime.utc(2026, 12, 3, 7);
+      final series = doseResources().first;
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [series],
+      );
+      addTearDown(harness.dispose);
+
+      final dose = harness.service.state.value.due.single;
+      harness.server.setRemote(
+        series.href,
+        EventResource(
+          series,
+          dose.event.source!,
+          prague,
+        ).setMedicationDoseTaken(true, now),
+        '"remote-taken"',
+      );
+      await harness.service.tick();
+      await harness.waitIdle();
+
+      expect(harness.service.state.value.visible, isFalse);
+    },
+  );
+
+  test(
+    'ticks ask the server only while a dose is due and the last sync worked',
+    () async {
+      final now = DateTime.utc(2026, 12, 3, 7, 30);
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: [
+          doseResources().first,
+          _ordinaryEvent('standup', 'Standup', '20261203T080000'),
+        ],
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      var requests = 0;
+      var reachable = false;
+      harness.server.intercept = (request) async {
+        requests++;
+        return reachable ? null : http.Response('', 503);
+      };
+      Future<int> tick() async {
+        requests = 0;
+        await service.tick();
+        await harness.waitIdle();
+        return requests;
+      }
+
+      expect(await tick(), isPositive);
+      expect(await tick(), 0);
+
+      reachable = true;
+      service.sync();
+      await harness.waitIdle();
+      expect(await tick(), isPositive);
+
+      service.snooze(
+        service.state.value.due.singleWhere((reminder) => reminder.isDose),
+        const Duration(minutes: 5),
+      );
+      expect(service.state.value.due, hasLength(1));
+      expect(await tick(), 0);
+    },
+  );
+
+  test(
+    'a tick queues no second try behind a refresh that waits for a dose record',
+    () async {
+      final now = DateTime.utc(2026, 12, 3, 7, 30);
+      final harness = await _Harness.start(
+        zone: prague,
+        now: () => now,
+        resources: doseResources().take(2).toList(),
+      );
+      addTearDown(harness.dispose);
+      final service = harness.service;
+      final putStarted = Completer<void>();
+      final releasePut = Completer<void>();
+      var tries = 0;
+      harness.server.intercept = (request) async {
+        if (request.method == 'PUT') {
+          putStarted.complete();
+          await releasePut.future;
+        }
+        if (request.url != harness.server.calendar.href) return null;
+        tries++;
+        return http.Response('', 503);
+      };
+
+      service.primary(service.state.value.due.first);
+      await putStarted.future.timeout(const Duration(seconds: 2));
+      service.sync();
+      await service.tick();
+      releasePut.complete();
+      await harness.waitIdle();
+
+      expect(tries, 1);
+    },
+  );
 }
